@@ -3,7 +3,7 @@
 > **状态：P0（加载路径）+ P1（归档/清单/签名/解包）+ P2（下载 → 切换 → 健康检查 → 回滚 + 面板双段）已落地；P3 macOS 壳自更新仍是设计稿**。
 > 已实现：`desktop/runtime-store.ts`、`desktop/runtime-manifest.ts`、`desktop/runtime-updater.ts`、
 > `desktop/runtime-config.ts`（信任根/壳能力线）、`desktop/main.ts` 接线、`desktop/updater.ts` 的 runtime 通道、
-> 面板第二段（`DesktopUpdatePanel.tsx`）、`scripts/build-desktop-runtime.mjs` / `scripts/verify-desktop-runtime.mjs`。
+> 面板第二段（现为 `web/src/components/UpdateModal.tsx` 的运行时通道卡）、`scripts/build-desktop-runtime.mjs` / `scripts/verify-desktop-runtime.mjs`。
 > 未实现：macOS 壳换包（P3）、差分下载/灰度（P4）、`natives` 载荷的下载与复用（P2 只处理 `core`）。
 > **信任根已内置**：`desktop/runtime-config.ts` 的 `RUNTIME_PUBLIC_KEY_PEM`（指纹 `c144c1…`），私钥只存 CI secret
 > `DESKTOP_RUNTIME_SIGNING_KEY`（步骤见 [`release.md`](release.md#桌面运行时签名壳--运行时双层模型)）；清空公钥即回到"拒绝一切更新"。
@@ -12,6 +12,26 @@
 >
 > 参考实现：magpie 的自更新（换包 + 失败放回旧包）、Tauri updater（自有密钥签名，官方明确"签名不可关闭"）、
 > VS Code Remote（按版本下发预构建 server 归档）、Homebrew Cellar（版本目录 + `opt` 指针）、Chrome 组件更新器（壳与组件分离）。
+
+## 目录
+
+- [一、目标与非目标](#一目标与非目标)
+- [二、三平台现状与差距](#二三平台现状与差距)
+- [三、双层模型](#三双层模型)
+- [四、磁盘布局与指针](#四磁盘布局与指针)
+- [五、清单与签名](#五清单与签名)
+- [六、版本闸门](#六版本闸门)
+- [七、启动与切换流程](#七启动与切换流程)
+- [八、三平台适配矩阵](#八三平台适配矩阵)
+- [九、macOS 专项（没有 Apple 证书的三条路）](#九macos-专项没有-apple-证书的三条路)
+- [十、安全](#十安全)
+- [十一、失败分类（复用现有 `errorCode`）](#十一失败分类复用现有-errorcode)
+- [十二、发布流水线改造](#十二发布流水线改造)
+- [十三、代码落点](#十三代码落点)
+- [十四、分阶段与验收](#十四分阶段与验收)
+- [十五、测试策略](#十五测试策略)
+- [十六、风险与回退](#十六风险与回退)
+- [十七、待决策（需要拍板）](#十七待决策需要拍板)
 
 ## 一、目标与非目标
 
@@ -262,7 +282,7 @@ P3 细节：换包前把 `.app` 移到同卷临时名（`mv` 成功后写新包�
 | `desktop/runtime-manifest.ts`（新，纯函数）                                     | ✅ P1：清单解析、ed25519 校验、四道闸门、归档白名单、摘要校验（不 import electron）                            |
 | `desktop/main.ts`                                                               | ✅ P0/P2：先问 `runtime-store` 再回落包内；生命周期串行队列、重启 + 健康检查 + 回滚、启动失败计数              |
 | `desktop/updater.ts`                                                            | ✅ P2：状态机加 `runtime` 片段，`check/download/cancel` 带 `channel`，新增 `applyRuntime`；仍是一条广播通道    |
-| `desktop/preload.cts` / `web/src/desktop-updater.ts` / `DesktopUpdatePanel.tsx` | ✅ P2：面板分两段显示；新增「立即重启服务」；运行时错误码独立文案                                              |
+| `desktop/preload.cts` / `web/src/desktop-updater.ts` / `UpdateModal.tsx` | ✅ P2：面板分两段显示；新增「立即重启服务」；运行时错误码独立文案                                              |
 | `scripts/build-desktop-runtime.mjs`（新）                                       | ✅ P1：打归档（tar.zst）、写清单、签名（ed25519）、`--keygen`                                                  |
 | `desktop/runtime-updater.ts`（新）                                              | ✅ P2：清单拉取 + 验签 + 闸门 + 流式下载（进度/取消）+ 摘要校验 + 解包暂存                                     |
 | `desktop/runtime-config.ts`（新）                                               | ✅ P2：内置公钥（留空=拒绝）、`SHELL_CAPABILITY_VERSION`、默认 feed                                            |

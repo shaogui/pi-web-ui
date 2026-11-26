@@ -3,28 +3,39 @@ import {
 	agentModeIcon,
 	applySettings,
 	arrowTopRightIcon,
+	backIcon,
+	bookmarksIcon,
 	bridgeReady,
 	browserModeIcon,
 	button,
 	call,
+	clockIcon,
 	closeIcon,
 	createSvg,
+	downloadIcon,
 	element,
 	enableCrxDropTarget,
 	extensionIcon,
+	forwardIcon,
+	gearIcon,
 	globeIcon,
 	iconButton,
 	input,
 	keyIcon,
 	listenPanelEvents,
 	listenState,
+	markdownIcon,
+	notify,
 	plusIcon,
+	reloadIcon,
 	reportError,
 	searchIcon,
 	spinnerIcon,
 	splitModeIcon,
+	starIcon,
 	svgPath,
 	svgRect,
+	translateIcon,
 	type Settings,
 } from "./common.js";
 import { t } from "./i18n.js";
@@ -68,19 +79,78 @@ const bootText = element("p", "pb-boot-text", t("bootingAgent"));
 const bootError = element("p", "pb-boot-error", "");
 const bootAction = button(t("switchToBrowser"), () => call("mode", { mode: "browser" }).then(() => {}, reportError));
 bootAction.classList.add("pb-boot-action");
-boot.append(bootIcon, bootText, bootError, bootAction);
+/**
+ * “本机还没有内核”时的修复出口（纯壳包首次启动）：安装内核 / 安装 Node / 重试。
+ * 三个动作全走已有的内核通道（`kernel.upgrade` = npm i -g + 重启，`kernel.installNode` = winget/brew），
+ * 不另开一套：同一件事只能有一个实现（`docs/architecture-kernel.md` §纯壳包）。
+ */
+const bootRepair = element("div", "pb-boot-actions");
+bootRepair.hidden = true;
+let bootBusy = false;
+async function runRepair(action: "kernel.upgrade" | "kernel.installNode" | "kernel.restart"): Promise<void> {
+	if (bootBusy) return;
+	bootBusy = true;
+	bootError.textContent = t("kernelMissingBusy");
+	try {
+		const result = await call<{ ok: boolean; message: string }>(action);
+		if (!result?.ok) bootError.textContent = String(result?.message ?? t("agentUnavailable"));
+		// 成功时主进程会自己重启内核并推送新 state（`listenState`），这里不用再刷新。
+	} catch (error) {
+		bootError.textContent = error instanceof Error ? error.message : String(error);
+	} finally {
+		bootBusy = false;
+	}
+}
+const installKernelBtn = button(t("kernelMissingInstall"), () => void runRepair("kernel.upgrade"));
+const installNodeBtn = button(t("kernelMissingInstallNode"), () => void runRepair("kernel.installNode"));
+const retryBtn = button(t("kernelMissingRetry"), () => void runRepair("kernel.restart"));
+/**
+ * 退出出口：Agent 模式下壳的 chrome 整条隐藏，窗口按钮由内核界面的标题栏提供；
+ * 内核界面起不来时那些按钮就一个都不存在了，所以失败态必须自带一个能关窗的按钮。
+ */
+const exitBtn = button(t("bootExit"), () => window.piDesktop?.window.close());
+installKernelBtn.classList.add("pb-boot-action");
+installNodeBtn.classList.add("pb-boot-action");
+retryBtn.classList.add("pb-boot-action");
+exitBtn.classList.add("pb-boot-action");
+bootRepair.append(installNodeBtn, installKernelBtn, retryBtn);
+boot.append(bootIcon, bootText, bootError, bootRepair, bootAction, exitBtn);
 app.append(boot);
 
 function renderBoot(next: BrowserState, left: number): void {
-	const waiting = next.mode !== "browser" && !next.agentReady;
+	const missing = next.kernelMissing;
+	const repair = next.kernelRepair;
+	// 失败/需要修的时候覆盖层不能收：`agentReady` 只说明文档加载完了，
+	// 内核回一张 503 诊断页它也照样为真（实机白屏就是这么来的）。
+	const broken = Boolean(next.agentError || repair);
+	const waiting = next.mode !== "browser" && (!next.agentReady || broken);
 	boot.classList.toggle("pb-hidden", !waiting);
 	if (!waiting) return;
 	boot.style.left = "0px";
 	boot.style.width = next.mode === "split" ? `${Math.max(0, left)}px` : "100%";
-	boot.classList.toggle("pb-boot-failed", Boolean(next.agentError));
-	bootIcon.style.display = next.agentError ? "none" : "";
-	bootText.textContent = next.agentError ? t("agentUnavailable") : t("bootingAgent");
-	bootError.textContent = next.agentError || "";
+	boot.classList.toggle("pb-boot-failed", broken || Boolean(missing));
+	// 失败/缺东西时没有人在干活，转圈只会让人以为“它在做事”（实机就是这个观感）。
+	bootIcon.style.display = broken || missing ? "none" : "";
+	bootText.textContent = repair
+		? t("kernelRepairTitle")
+		: missing
+			? t("kernelMissingTitle")
+			: next.agentError
+				? t("agentUnavailable")
+				: t("bootingAgent");
+	// 有内核但装包不完整 = 给“修复内核 / 重试 / 退出”；还没有内核 = 再加“安装 Node”；
+	// 其它失败 = 只给“重试 + 去浏览器 + 退出”。
+	bootRepair.hidden = !missing && !repair;
+	if (missing) {
+		installNodeBtn.hidden = missing.nodeOk;
+		installKernelBtn.hidden = !missing.nodeOk;
+	}
+	if (repair) {
+		installNodeBtn.hidden = true;
+		installKernelBtn.hidden = false;
+	}
+	exitBtn.hidden = !broken && !missing;
+	if (!bootBusy) bootError.textContent = repair?.message ?? (next.agentError && !missing ? next.agentError : "");
 }
 
 const modeBtn = iconButton(splitModeIcon(13), "模式切换 (Ctrl+Alt+M)", async () => {
@@ -206,7 +276,117 @@ actionList.setAttribute("alignment", "bottom left");
 const items = element("div", "pb-tool-items");
 items.append(actionList);
 
-titlebar.append(tabs, create, dragArea, modeBtn, searchBtn, items, totpBtn, extensionsBtn, controls);
+// 第一行只放「窗框」：标签页、新建、模式、搜索、扩展动作图标、窗口按钮
+titlebar.append(tabs, create, dragArea, modeBtn, searchBtn, items, controls);
+
+/**
+ * 第二行：一条位置固定的工具栏（后退/前进/刷新 · 收藏/书签/下载/历史/翻译/复制Markdown · 验证器/扩展/设置）。
+ * 这些动作以前挂在页面右下角的悬浮圆钮上（已下线）：它跟着站点漂、会被站点层级压住、换个站就换位置，
+ * 用户经常找不到。现在全部钉在标签页下沿这一行里，位置永远不变。
+ */
+const toolRow = element("div", "pb-chrome-row pb-tool-row");
+const navGroup = element("div", "pb-tool-group");
+const pageGroup = element("div", "pb-tool-group");
+const toolGroup = element("div", "pb-tool-group pb-tool-group-end");
+
+const backBtn = iconButton(backIcon(14), `${t("back")} (Alt+←)`, () => browserAction("back"));
+const forwardBtn = iconButton(forwardIcon(14), `${t("forward")} (Alt+→)`, () => browserAction("forward"));
+const reloadBtn = iconButton(reloadIcon(14), `${t("reload")} (Ctrl+R)`, () => browserAction("reload"));
+const starBtn = iconButton(starIcon(14), `${t("addBookmark")} (Ctrl+D)`, () => addCurrentBookmark());
+const bookmarksBtn = iconButton(bookmarksIcon(14), t("bookmarks"), () => showShellPanel("bookmarks"));
+const downloadsBtn = iconButton(downloadIcon(14), t("downloads"), () => showShellPanel("downloads"));
+const downloadsCount = element("span", "pb-tool-btn-count");
+downloadsCount.hidden = true;
+downloadsBtn.append(downloadsCount);
+const historyBtn = iconButton(clockIcon(14), t("history"), () => showShellPanel("history"));
+// 翻译 / 复制 Markdown 是页面级能力（得在站点自己的文档里跑），交给宿主在活动标签页上执行
+const translateBtn = iconButton(translateIcon(14), t("translatePage"), () => runPageCommand("page.translate"));
+const markdownBtn = iconButton(markdownIcon(14), t("copyMarkdown"), () => runPageCommand("page.markdown"));
+const settingsBtn = iconButton(gearIcon(14), t("settings"), () => showShellPanel("settings"));
+
+for (const btn of [
+	backBtn,
+	forwardBtn,
+	reloadBtn,
+	starBtn,
+	bookmarksBtn,
+	downloadsBtn,
+	historyBtn,
+	translateBtn,
+	markdownBtn,
+	settingsBtn,
+])
+	btn.classList.add("pb-tool-btn");
+
+navGroup.append(backBtn, forwardBtn, reloadBtn);
+pageGroup.append(starBtn, bookmarksBtn, downloadsBtn, historyBtn, translateBtn, markdownBtn);
+toolGroup.append(totpBtn, extensionsBtn, settingsBtn);
+toolRow.append(navGroup, pageGroup, toolGroup);
+
+/** 页面级动作：宿主把结果消息回给外壳，用 toast 报一句，不做假成功。 */
+async function runPageCommand(action: "page.translate" | "page.markdown"): Promise<void> {
+	try {
+		const message = await call<string>(action);
+		if (message) notify(message);
+		if (action === "page.translate") watchPageTranslation(message);
+	} catch (error) {
+		reportError(error);
+	}
+}
+
+/**
+ * 整页翻译是页面里跑的异步活（几十段、几十秒），点完按钮后轮询页面状态：
+ * 翻译中不刷屏，完成/失败才再报一句——悬浮球下线后，这是唯一能“看见它到底成没成”的地方。
+ */
+let translatePollTimer: ReturnType<typeof setInterval> | undefined;
+function watchPageTranslation(started: string): void {
+	// 刚点的是「显示原文」或页面不支持：没有活要等
+	if (!started || started.includes("原文") || started.includes("不支持") || started.includes("进行中")) return;
+	if (translatePollTimer !== undefined) clearInterval(translatePollTimer);
+	const startedAt = Date.now();
+	translatePollTimer = setInterval(() => {
+		void (async () => {
+			const timedOut = Date.now() - startedAt > 120_000;
+			const state = await call<{ pageState?: string; done?: number; failed?: number } | null>(
+				"page.translateState",
+			).catch(() => null);
+			if (!timedOut && (!state || state.pageState === "translating")) return;
+			if (translatePollTimer !== undefined) clearInterval(translatePollTimer);
+			translatePollTimer = undefined;
+			if (timedOut) return;
+			if (state?.pageState === "translated")
+				notify(
+					state.failed ? `${t("translateDone")} · ${t("translateFailedParts")}: ${state.failed}` : t("translateDone"),
+				);
+			else notify(t("translateFailed"), true);
+		})();
+	}, 1000);
+}
+
+/** 工具栏下载计数：只有真在下的任务才亮徽标（下完不亮，翻面板看列表）。 */
+let downloadPollTimer: ReturnType<typeof setTimeout> | undefined;
+let downloadsCheckedAt = 0;
+async function refreshDownloadsCount(force = false): Promise<void> {
+	// 状态推送很密（每次加载进度都来一发），徽标不需要那个新鲜度：两秒内只问一次
+	const now = Date.now();
+	if (!force && now - downloadsCheckedAt < 2000) return;
+	downloadsCheckedAt = now;
+	try {
+		const entries = await call<{ state: string }[]>("downloads.list");
+		const active = entries.filter((entry) => entry.state === "progressing").length;
+		downloadsCount.textContent = String(active);
+		downloadsCount.hidden = active === 0;
+		if (active > 0 && downloadPollTimer === undefined) {
+			downloadPollTimer = setTimeout(() => {
+				downloadPollTimer = undefined;
+				void refreshDownloadsCount(true);
+			}, 1500);
+		}
+	} catch {
+		// 面板自己能报错，工具栏上的计数静默降级
+		downloadsCount.hidden = true;
+	}
+}
 
 // 中间可拖拽分栏线 (Direct Draggable Split Divider)
 const divider = element("div", "pb-split-divider");
@@ -297,7 +477,7 @@ const progressBarWrap = element("div", "pb-progress-bar-wrap");
 const progressBar = element("div", "pb-progress-bar");
 progressBarWrap.append(progressBar);
 
-chrome.append(titlebar, progressBarWrap);
+chrome.append(titlebar, toolRow, progressBarWrap);
 app.append(chrome);
 
 // 极简搜索浮层 (参照 E:\ai-browser\src\search.html)
@@ -452,6 +632,15 @@ function render(next: BrowserState): void {
 			if (target?.closest(".pb-tab-close, .pb-tab-activate")) return;
 			void browserAction("tabs.activate", { id: tab.id });
 		});
+		// 右键：原生菜单（引用到输入框 / 复制链接 / 重新加载 / 关闭…），菜单位置就放在鼠标那一点
+		row.addEventListener("contextmenu", (event) => {
+			event.preventDefault();
+			void call<string>("tabs.menu", { id: tab.id, x: event.clientX, y: event.clientY })
+				.then((message) => {
+					if (message) notify(message);
+				})
+				.catch(reportError);
+		});
 		row.append(activate, close);
 		tabs.append(row);
 	}
@@ -467,7 +656,13 @@ function render(next: BrowserState): void {
 	modeBtn.replaceChildren(cfg.icon());
 	modeBtn.title = `${cfg.title} (Ctrl+Alt+M)`;
 
+	// 后退/前进不可用时置灰：依旧可点（点了就是无操作），但看得出“到头了”
+	const activeTab = next.tabs.find((tab) => tab.id === next.activeTabId);
+	backBtn.disabled = !activeTab?.canGoBack;
+	forwardBtn.disabled = !activeTab?.canGoForward;
+
 	updateProgress(next);
+	void refreshDownloadsCount();
 	updateChromePosition(next);
 }
 
@@ -486,7 +681,11 @@ function updateChromePosition(next: BrowserState): void {
 		divider.style.display = "flex";
 		divider.style.left = `${left - 3}px`;
 	} else {
-		chrome.style.display = next.mode === "browser" ? "" : "none";
+		// Agent 模式下壳的 chrome 整条让位给内核界面（窗口按钮由它自己的标题栏提供）。
+		// 但内核界面起不来时它一个按钮都拿不出来，用户连关窗/最小化都做不到（实机：白页只能强杀），
+		// 所以失败态必须把壳自己的 chrome 放回来。
+		const agentBroken = Boolean(next.agentError || next.kernelRepair || next.kernelMissing);
+		chrome.style.display = next.mode === "browser" || agentBroken ? "" : "none";
 		chrome.style.left = "0px";
 		chrome.style.width = "100%";
 		chrome.style.borderLeft = "";

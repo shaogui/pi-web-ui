@@ -1,6 +1,6 @@
 import { Client, type ClientChannel, type SFTPWrapper } from "ssh2";
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, promises as fs } from "node:fs";
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
+import { existsSync, promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -9,7 +9,9 @@ import { pathToFileURL } from "node:url";
 import { resolveDefaultPkgRoot } from "./plugin-updater.js";
 // shellQuotePosix 的单源在 shell-quote.ts；这里 re-export 是为了不让 6+ 个既有 import 点全部改一遍。
 import { shellQuotePosix } from "./shell-quote.js";
-import { isAudioFile, previewKind } from "./text-sniff.js";
+import { IMAGE_SNIFF_BYTES, imageMimeOfExt, isAudioFile, previewKind, sniffImageMime } from "./text-sniff.js";
+import type { FindOperations, LsOperations, ReadOperations, WriteOperations } from "@earendil-works/pi-coding-agent";
+import { openVersionedDoc, type VersionedDoc } from "./versioned-doc.js";
 import type {
 	RemoteSshDirItem,
 	RemoteSshHostTrustOffer,
@@ -24,13 +26,26 @@ const PROBE_TIMEOUT_MS = 25_000;
 
 export { shellQuotePosix } from "./shell-quote.js";
 
-export interface ParsedRemoteUri {
-	username: string;
-	host: string;
-	port: number;
-	remotePath: string;
-	hostKey: string;
-}
+/**
+ * 远程工作区 URI 的解析/格式化已搬进 keel（`packages/keel/src/remote-workspace.ts`）：
+ * 内核的工具门禁要判「这条路径是不是远程工作区」，两边各写一份正则必然分叉。这里只再导出一遍。
+ */
+export {
+	formatRemoteWorkspaceUri,
+	isRemoteWorkspaceUri,
+	parseRemoteWorkspaceUri,
+	resolveRemoteWorkspacePath,
+	resolveWorkspaceSessionDir,
+	restoreWorkspaceUriFromSessionDir,
+	type ParsedRemoteUri,
+} from "../packages/keel/src/remote-workspace.js";
+import {
+	isRemoteWorkspaceUri,
+	parseRemoteWorkspaceUri,
+	resolveRemoteWorkspacePath,
+	restoreWorkspaceUriFromSessionDir,
+	type ParsedRemoteUri,
+} from "../packages/keel/src/remote-workspace.js";
 
 interface ActiveConnection {
 	id: string;
@@ -77,94 +92,6 @@ export function expandHome(p?: string): string | undefined {
 	return s;
 }
 
-export function isRemoteWorkspaceUri(uri?: string | null): boolean {
-	return Boolean(uri && uri.trim().startsWith("ssh://"));
-}
-
-export function parseRemoteWorkspaceUri(uri: string): ParsedRemoteUri | null {
-	if (!isRemoteWorkspaceUri(uri)) return null;
-	const trimmed = uri.trim();
-	const m = /^ssh:\/\/([^@]+)@([^:/]+)(?::(\d+))?(\/.*)?$/.exec(trimmed);
-	if (!m) return null;
-	const username = m[1];
-	const host = m[2];
-	const port = m[3] ? parseInt(m[3], 10) || 22 : 22;
-	const rawPath = m[4] ? m[4].replace(/\\/g, "/") : "/";
-	const remotePath = path.posix.normalize(rawPath).replace(/\/+$/, "") || "/";
-	return {
-		username,
-		host,
-		port,
-		remotePath,
-		hostKey: `${username}@${host}:${port}`,
-	};
-}
-
-export function formatRemoteWorkspaceUri(username: string, host: string, port: number, remotePath: string): string {
-	const cleanPath = path.posix.normalize((remotePath || "/").replace(/\\/g, "/"));
-	const normPath = cleanPath.startsWith("/") ? cleanPath : `/${cleanPath}`;
-	return `ssh://${username}@${host}:${port || 22}${normPath !== "/" ? normPath.replace(/\/+$/, "") : "/"}`;
-}
-
-export function resolveRemoteWorkspacePath(remoteRoot: string, rawPath: string): { abs: string; rel: string } | null {
-	const root = path.posix.normalize(remoteRoot.replace(/\\/g, "/")).replace(/\/+$/, "") || "/";
-	let cleaned = (rawPath || "").replace(/\\/g, "/").trim();
-	if (isRemoteWorkspaceUri(cleaned)) {
-		const parsed = parseRemoteWorkspaceUri(cleaned);
-		if (parsed) {
-			cleaned = parsed.remotePath;
-		}
-	}
-	if (!cleaned || cleaned === ".") {
-		return { abs: root, rel: "" };
-	}
-	const abs = cleaned.startsWith("/") ? path.posix.normalize(cleaned) : path.posix.resolve(root, cleaned);
-	const rel = path.posix.relative(root, abs);
-	if (rel.startsWith("..") || rel.includes("/..") || path.posix.isAbsolute(rel)) {
-		return null;
-	}
-	return { abs, rel: rel === "." ? "" : rel };
-}
-
-const REMOTE_URI_MARKER_FILE = ".pi-remote-uri";
-
-export function resolveWorkspaceSessionDir(dataDir: string | undefined, cwdOrUri: string): string {
-	const trimmed = (cwdOrUri || "").trim();
-	if (!isRemoteWorkspaceUri(trimmed)) {
-		return trimmed;
-	}
-	const safeDataDir = dataDir || process.env.PI_WEB_DATA_DIR || path.join(os.homedir(), ".pi-web");
-	const parsed = parseRemoteWorkspaceUri(trimmed);
-	const hash = createHash("sha1").update(trimmed).digest("hex").slice(0, 10);
-	const baseName = parsed
-		? `${parsed.username}_${parsed.host}_${parsed.port}_${parsed.remotePath.replace(/[^a-zA-Z0-9_-]/g, "_").replace(/^_+|_+$/g, "")}`.slice(
-				0,
-				72,
-			)
-		: trimmed.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 72);
-	const dir = path.resolve(safeDataDir, "remote-workspaces", `${baseName}_${hash}`);
-	try {
-		mkdirSync(dir, { recursive: true });
-		const markerPath = path.join(dir, REMOTE_URI_MARKER_FILE);
-		if (!existsSync(markerPath)) {
-			writeFileSync(markerPath, trimmed, "utf8");
-		}
-	} catch {}
-	return dir;
-}
-
-export function restoreWorkspaceUriFromSessionDir(dir: string): string {
-	if (!dir || isRemoteWorkspaceUri(dir)) return dir;
-	try {
-		const markerPath = path.join(dir, REMOTE_URI_MARKER_FILE);
-		if (existsSync(markerPath)) {
-			const uri = readFileSync(markerPath, "utf8").trim();
-			if (isRemoteWorkspaceUri(uri)) return uri;
-		}
-	} catch {}
-	return dir;
-}
-
 export function mapResolvedPathToRemote(
 	resolvedOrRawPath: string,
 	localSessionDir: string,
@@ -202,7 +129,7 @@ export function buildRemoteWorkspacePersona(remoteUri: string): string {
 		`- Use normal POSIX relative paths (e.g. "src/index.ts") or remote absolute paths (e.g. "${remoteDir}/src/index.ts") directly in read/write/edit/bash/ls/find/grep. Do NOT wrap bash commands in "ssh ..." and do NOT treat this workspace as the local client OS.`,
 		``,
 		`Follow these rules to avoid hanging the session:`,
-		`- ALWAYS pass a timeout parameter to the bash tool (in seconds). There is NO default timeout — a command that never finishes (servers, watchers, infinite loops, slow downloads/installs) will hang the entire conversation indefinitely. Pick a generous timeout for long-running work, but never omit it.`,
+		`- Pass an explicit timeout (in seconds) to long-running bash commands: the harness defaults to 120s, so a slow build gets killed unless you raise it. Commands that never finish (watchers, servers, infinite loops) hang the conversation — start those as background jobs and poll their log.`,
 		`- NEVER run interactive or foreground long-running commands through the bash tool (vi, less, top, python -, node -, npm run dev, sleep 10000). For servers/daemons use background execution with output redirected to a log file, then poll the log; stop them when done.`,
 		`- In the interactive terminal (TTY) — NEVER use heredocs (<<'EOF' ... EOF) or here-strings, and NEVER start interactive programs (vi, less, python -, node -, npm init): they wait for keyboard input that never arrives and hang the terminal forever. Prefer writing a temp script file (e.g. .pi-tmp.sh) and running it non-interactively. ALWAYS pass a timeout to long-running commands (e.g. \`timeout 120 npm run dev\`).`,
 		`- Many legacy Chinese text files (.html/.txt/.md/.log, exported documents) are GBK/GB2312 encoded: the read tool decodes UTF-8 only and will show mojibake (乱码) for them. If a file's content looks garbled, read it through the terminal or bash using \`iconv -f GBK -t UTF-8 file\`. Never paste mojibake into your reasoning or answer — describe the decoded content instead.`,
@@ -240,6 +167,9 @@ export function createRemoteSdkOperations(localSessionDir: string) {
 				return false;
 			}
 		},
+		// SDK 的 ops 契约是可选项演进的（read 的 detectImageMimeType / createReadStream 都是可选）：
+		// 少实现一个不会报错，只会静默降级。所以每组都写 `satisfies` 声明被实现的契约，
+		// 可选项的覆盖由 tests/unit/remote-ops-contract.test.ts 按 SDK 类型逐成员校验。
 		read: {
 			readFile: async (p: string): Promise<Buffer> => {
 				const { data } = await getSvc().sftpReadFile(remoteUri, toRemote(p));
@@ -248,7 +178,34 @@ export function createRemoteSdkOperations(localSessionDir: string) {
 			access: async (p: string): Promise<void> => {
 				await getSvc().sftpStat(remoteUri, toRemote(p));
 			},
-		},
+			// 先按扩展名判（与 UI 预览分类同一口径，命名清楚的图片不必多付 SFTP 往返）；
+			// 只有没扩展名的文件（构建产物、截图导出）才读文件头按魔数判。
+			detectImageMimeType: async (p: string): Promise<string | null> => {
+				const ext = path.extname(p).toLowerCase();
+				const byExt = imageMimeOfExt(ext);
+				if (byExt) return byExt;
+				if (ext) return null;
+				try {
+					const { data, size } = await getSvc().sftpReadFile(remoteUri, toRemote(p), IMAGE_SNIFF_BYTES);
+					return size > 0 ? sniffImageMime(data, "") : null;
+				} catch {
+					// 契约要求「不是图片」返回 null；真读不出来让随后的 readFile 自己报错。
+					return null;
+				}
+			},
+			// 少了它，SDK 会退回 readFile：远程 read 哪怕只要 20 行也会把整个文件传回内存。
+			createReadStream: async function* (p: string, options: { signal?: AbortSignal }): AsyncGenerator<Uint8Array> {
+				const stream = await getSvc().sftpCreateReadStream(remoteUri, toRemote(p));
+				const onAbort = () => stream.destroy();
+				options?.signal?.addEventListener("abort", onAbort, { once: true });
+				try {
+					for await (const chunk of stream) yield typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+				} finally {
+					options?.signal?.removeEventListener("abort", onAbort);
+					stream.destroy();
+				}
+			},
+		} satisfies ReadOperations,
 		write: {
 			writeFile: async (p: string, content: string): Promise<void> => {
 				await getSvc().sftpWriteFile(remoteUri, toRemote(p), content, { createParents: true });
@@ -256,7 +213,7 @@ export function createRemoteSdkOperations(localSessionDir: string) {
 			mkdir: async (dir: string): Promise<void> => {
 				await getSvc().sftpMkdirRecursive(remoteUri, toRemote(dir));
 			},
-		},
+		} satisfies WriteOperations,
 		edit: {
 			readFile: async (p: string): Promise<Buffer> => {
 				const { data } = await getSvc().sftpReadFile(remoteUri, toRemote(p));
@@ -286,7 +243,7 @@ export function createRemoteSdkOperations(localSessionDir: string) {
 				const entries = await getSvc().sftpReaddir(remoteUri, toRemote(p));
 				return entries.map((e) => e.name);
 			},
-		},
+		} satisfies LsOperations,
 		find: {
 			exists: async (p: string): Promise<boolean> => {
 				try {
@@ -311,7 +268,7 @@ export function createRemoteSdkOperations(localSessionDir: string) {
 					.map((l) => l.trim().replace(/^\.\//, ""))
 					.filter((l) => l && l !== ".");
 			},
-		},
+		} satisfies FindOperations,
 		grepExecute: async (params: {
 			pattern: string;
 			path?: string;
@@ -339,7 +296,7 @@ export function createRemoteSdkOperations(localSessionDir: string) {
 
 let globalRemoteSshService: RemoteSshService | null = null;
 
-export function setGlobalRemoteSshService(svc: RemoteSshService): void {
+export function setGlobalRemoteSshService(svc: RemoteSshService | null): void {
 	globalRemoteSshService = svc;
 }
 
@@ -418,35 +375,72 @@ export class RemoteSshService {
 	}
 
 	private async loadProfilesData(): Promise<StoredProfilesFile> {
+		const primary = this.profilesDoc();
+		if (existsSync(this.profilesFilePath)) return primary.read();
+		if (!existsSync(this.legacyProfilesFilePath)) {
+			primary.read();
+			return { version: 1, profiles: {} };
+		}
+		// 旧命名（`ssh-profiles.json`）自动迁移：先把旧文件读出来（认不出就不碰），再建主文件。
+		const legacy = this.profilesDoc(this.legacyProfilesFilePath);
+		const data = legacy.read();
+		if (legacy.state !== "ready") return data;
 		try {
-			if (existsSync(this.profilesFilePath)) {
-				const content = await fs.readFile(this.profilesFilePath, "utf8");
-				const parsed = JSON.parse(content) as StoredProfilesFile;
-				if (parsed && parsed.version === 1 && typeof parsed.profiles === "object") {
-					return parsed;
-				}
-			} else if (existsSync(this.legacyProfilesFilePath)) {
-				const content = await fs.readFile(this.legacyProfilesFilePath, "utf8");
-				const parsed = JSON.parse(content) as StoredProfilesFile;
-				if (parsed && parsed.version === 1 && typeof parsed.profiles === "object") {
-					await fs.mkdir(this.dataDir, { recursive: true });
-					await fs.writeFile(this.profilesFilePath, JSON.stringify(parsed, null, 2), "utf8");
-					return parsed;
-				}
-			}
-		} catch {}
-		return { version: 1, profiles: {} };
+			await primary.write(data);
+		} catch (error) {
+			console.error("[remote-ssh] 旧版 profiles 迁移到 global-hosts.json 失败:", error);
+		}
+		return data;
 	}
 
+	private profilesDoc(file: string = this.profilesFilePath): VersionedDoc<StoredProfilesFile> {
+		return openVersionedDoc<StoredProfilesFile>({
+			file,
+			label: "remote-ssh",
+			versions: [1],
+			parse: (document) =>
+				document.profiles && typeof document.profiles === "object" && !Array.isArray(document.profiles)
+					? { version: 1, profiles: document.profiles as Record<string, StoredProfile> }
+					: null,
+			serialize: (value) => ({ version: 1, profiles: value.profiles }),
+			empty: () => ({ version: 1, profiles: {} }),
+		});
+	}
+
+	/**
+	 * 写盘前先确认「当前权威文件」认得出来（issues #982：版本不认识时曾静默落成空库并覆盖全部主机
+	 * 与密封口令）。认不出就抛 `StorageBlockedError`，由调用方回成失败回执 —— 绝不许吞成保存成功。
+	 */
 	private async saveProfilesData(data: StoredProfilesFile): Promise<void> {
-		try {
-			await fs.mkdir(this.dataDir, { recursive: true });
-			const json = JSON.stringify(data, null, 2);
-			await fs.writeFile(this.profilesFilePath, json, "utf8");
-			await fs.writeFile(this.legacyProfilesFilePath, json, "utf8").catch(() => {});
-		} catch (err) {
-			console.error("[remote-ssh] 无法保存 profiles 文件:", err);
+		const primary = this.profilesDoc();
+		const hasLegacy = existsSync(this.legacyProfilesFilePath);
+		const legacy = hasLegacy ? this.profilesDoc(this.legacyProfilesFilePath) : null;
+		if (existsSync(this.profilesFilePath)) primary.assertWritable();
+		else if (legacy) legacy.assertWritable();
+		const value: StoredProfilesFile = { version: 1, profiles: data.profiles };
+		await primary.write(value);
+		if (legacy) {
+			// 旧命名仍可能被更早的内核读取：主文件成功后尽力镜像一份；失败不回滚主文件。
+			try {
+				await legacy.write(value);
+			} catch {}
 		}
+	}
+
+	/**
+	 * 当前权威文件认不出来时的原因（版本不认识 / 读不出）；正常返回 `undefined`。
+	 * 只用于回执与排查：是否允许写由 `assertWritable()` 在写路径上裁定，不看这个。
+	 */
+	profilesStorageIssue(): string | undefined {
+		const primary = this.profilesDoc();
+		primary.read();
+		if (primary.state === "foreign" || primary.state === "damaged") return primary.blockedReason;
+		if (!existsSync(this.profilesFilePath) && existsSync(this.legacyProfilesFilePath)) {
+			const legacy = this.profilesDoc(this.legacyProfilesFilePath);
+			legacy.read();
+			if (legacy.state === "foreign" || legacy.state === "damaged") return legacy.blockedReason;
+		}
+		return undefined;
 	}
 
 	async listProfiles(): Promise<RemoteSshProfileSummary[]> {
@@ -837,9 +831,16 @@ export class RemoteSshService {
 			}
 		}
 
+		let profileSaveError: string | undefined;
 		if (params.saveProfile !== false) {
 			const pName = params.profileName?.trim() || `${hydrated.username}@${hydrated.host}`;
-			await this.saveProfile(pName, hydrated);
+			try {
+				await this.saveProfile(pName, hydrated);
+			} catch (error) {
+				// 已经连上了就不能因为「配置没落盘」判失败，也绝不算保存成功：原因随回执回去。
+				profileSaveError = (error as Error).message || String(error);
+				console.error(`[remote-ssh] 已连接，但 profile 未保存：${profileSaveError}`);
+			}
 		}
 
 		const probeScript = `
@@ -877,6 +878,7 @@ done
 				tools: parsed.tools,
 				packageManager: parsed.packageManager,
 				suggestedInstall: parsed.suggestedInstall,
+				...(profileSaveError ? { profileSaveError } : {}),
 			};
 		} catch (err) {
 			return {
@@ -1422,7 +1424,7 @@ fi
 		uri: string,
 		remoteAbsPath: string,
 		opts?: { start?: number; end?: number },
-	): Promise<NodeJS.ReadableStream> {
+	): Promise<Readable> {
 		const { sftp } = await this.getOrConnectByUri(uri);
 		if (typeof sftp.createReadStream === "function") {
 			return sftp.createReadStream(remoteAbsPath, opts);

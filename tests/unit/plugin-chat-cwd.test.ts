@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
-import { checkPluginCwd } from "../../server/agent-service.js";
+import { checkPluginCwd } from "../../server/client-id-utils.js";
 import { PluginManager, type PluginChatRequest } from "../../server/plugins.js";
 
 describe("checkPluginCwd", () => {
@@ -61,8 +61,8 @@ describe("host.chat 四件套透传（issue #226）", () => {
 		dir = mkdtempSync(join(tmpdir(), "plugin-chat-test-"));
 		mgr = new PluginManager(dir, dir);
 	});
-	afterEach(() => {
-		mgr.dispose();
+	afterEach(async () => {
+		await mgr.dispose();
 		rmSync(dir, { recursive: true, force: true });
 		(globalThis as Record<string, unknown>).__chatHost = undefined;
 	});

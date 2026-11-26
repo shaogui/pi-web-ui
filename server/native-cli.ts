@@ -1,22 +1,38 @@
 import { existsSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import type { SessionManager } from "@earendil-works/pi-coding-agent";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, posix, relative, resolve, sep } from "node:path";
 import type { NativeCliConfig, PromptAttachment, ServerMessage } from "./protocol.js";
 import { isUploadDataTooLong, uploadLimitBytes, type UploadLimits } from "./payload-limits.js";
 import { CLIENT_ID_PATTERN, saveUpload, uploadsRoot } from "./uploads.js";
 import type { NativeCliDiscoveryOptions } from "./native-cli-discovery.js";
-import { ENGINE_CATALOG, isNativeCliEngineId } from "./engine-catalog.js";
+import { ENGINE_CATALOG } from "./engine-catalog.js";
 import { nativeCliModelLaunch, withClaudeSettingsEnv, type NativeCliModelConnection } from "./native-cli-model.js";
 import { resolveCliExecutableLaunch, resolveEngineCliLaunch } from "./engine-cli.js";
 import { isAbsoluteWirePath, wireToAbs } from "./files-service.js";
 
-const CONTROL_CHARACTERS = /[\x00-\x1f\x7f-\x9f]/;
-export const NATIVE_CLI_ENTRY = "webui/native-cli";
+import {
+	NATIVE_CLI_ENTRY,
+	parseNativeCliMetadata,
+	validateNativeCliConfig,
+} from "../packages/keel/src/native-cli-meta.js";
 
-export function parseNativeCliMetadata(value: unknown): NativeCliConfig {
-	const data = value as { version?: number; config?: unknown } | undefined;
-	if (data?.version !== 1) throw new Error("Unsupported native CLI conversation metadata");
-	return validateNativeCliConfig(data.config);
+/** 原生 CLI 元数据的校验与解析单源在 keel（`native-cli-meta.ts`）：这里只再导出一遍。 */
+export { NATIVE_CLI_ENTRY, parseNativeCliMetadata, validateNativeCliConfig };
+
+const CONTROL_CHARACTERS = /[\x00-\x1f\x7f-\x9f]/;
+
+export function isDefaultNativeCliTitle(title: string, preset?: string, executable?: string): boolean {
+	const trimmed = title.trim();
+	if (!trimmed) return true;
+	if (preset) {
+		const presetLower = preset.toLowerCase();
+		if (trimmed.toLowerCase() === `${presetLower} cli`) return true;
+	}
+	if (executable) {
+		const exeName = basename(executable).toLowerCase();
+		if (trimmed.toLowerCase() === exeName) return true;
+	}
+	return /^(agy|claude|pi|codex|dsh|custom)\s+cli$/i.test(trimmed);
 }
 
 export function readNativeCliConfig(manager: Pick<SessionManager, "getEntries">): NativeCliConfig | undefined {
@@ -41,65 +57,6 @@ export function persistNativeCliConfig(manager: SessionManager, config: NativeCl
 	}
 }
 export const MAX_NATIVE_CLI_PASTE = 64 * 1024 - 12;
-
-export function validateNativeCliConfig(value: unknown): NativeCliConfig {
-	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid native CLI configuration");
-	const config = value as Record<string, unknown>;
-	if (Object.keys(config).some((key) => !["preset", "executable", "args", "model", "keepAlive"].includes(key)))
-		throw new Error("Unknown native CLI configuration field");
-	if (!isNativeCliEngineId(config.preset) && config.preset !== "custom") throw new Error("Invalid native CLI preset");
-	if (
-		config.executable !== undefined &&
-		(typeof config.executable !== "string" ||
-			!config.executable.trim() ||
-			config.executable.length > 4096 ||
-			CONTROL_CHARACTERS.test(config.executable))
-	)
-		throw new Error("Invalid native CLI executable (max 4096 characters, no control characters)");
-	if (config.preset === "custom" && !config.executable) throw new Error("Custom native CLI requires an executable");
-	if (config.keepAlive !== undefined && typeof config.keepAlive !== "boolean")
-		throw new Error("Invalid native CLI keep-alive preference");
-	if (
-		config.args !== undefined &&
-		(!Array.isArray(config.args) ||
-			config.args.length > 128 ||
-			config.args.some((arg) => typeof arg !== "string" || arg.length > 4096 || CONTROL_CHARACTERS.test(arg)))
-	)
-		throw new Error("Invalid native CLI arguments (max 128 arguments, 4096 characters each, no control characters)");
-	let model: NativeCliConfig["model"];
-	if (config.model !== undefined) {
-		const selected = config.model as Record<string, unknown> | null;
-		if (
-			!selected ||
-			typeof selected !== "object" ||
-			Array.isArray(selected) ||
-			Object.keys(selected).some((key) => key !== "provider" && key !== "id") ||
-			[selected.provider, selected.id].some(
-				(part) => typeof part !== "string" || !part.trim() || part.length > 4096 || CONTROL_CHARACTERS.test(part),
-			) ||
-			config.preset === "custom" ||
-			!ENGINE_CATALOG[config.preset].cliModelArgs
-		)
-			throw new Error("Invalid native CLI model");
-		model = { provider: selected.provider as string, id: selected.id as string };
-	}
-	const args = config.args as string[] | undefined;
-	if (config.preset !== "custom") {
-		const engine = ENGINE_CATALOG[config.preset];
-		if (!engine.cliCommand) throw new Error(`${engine.name} has no standalone CLI`);
-		if (engine.cliRequiresArgs && !args?.[0]?.trim())
-			throw new Error(`${engine.name} CLI requires a configured terminal profile and its arguments`);
-	}
-	if (args && args.reduce((size, arg) => size + arg.length + 1, 0) > 32768)
-		throw new Error("Native CLI arguments are too long");
-	return {
-		preset: config.preset,
-		...(config.executable !== undefined ? { executable: config.executable as string } : {}),
-		...(args !== undefined ? { args: [...args] } : {}),
-		...(config.keepAlive !== undefined ? { keepAlive: config.keepAlive as boolean } : {}),
-		...(model ? { model } : {}),
-	};
-}
 
 export function nativeCliLaunchArgs(config: NativeCliConfig): string[] {
 	const args = config.args ?? [];
@@ -166,6 +123,50 @@ function assertWithin(root: string, path: string): void {
 		throw new Error("Attachment is outside the allowed directory");
 }
 
+export interface FormatCliFileTargetOptions {
+	isDirectory?: boolean;
+	lines?: { start: number; end: number };
+	isPosix?: boolean;
+	forceAbsolute?: boolean;
+}
+
+export function formatCliFileTarget(absPath: string, cwd: string, options?: FormatCliFileTargetOptions): string {
+	const p = options?.isPosix
+		? posix
+		: {
+				relative: (from: string, to: string) => relative(from, to).replace(/\\/g, "/"),
+				isAbsolute: (path: string) => isAbsolute(path),
+			};
+	const normalizedAbs = absPath.replace(/\\/g, "/");
+	const normalizedCwd = cwd.replace(/\\/g, "/");
+
+	const rel = options?.forceAbsolute ? "" : p.relative(normalizedCwd, normalizedAbs);
+	const isInsideCwd = !options?.forceAbsolute && !rel.startsWith("..") && !p.isAbsolute(rel);
+
+	let target: string;
+	if (isInsideCwd) {
+		target = rel || ".";
+		if (options?.isDirectory && !target.endsWith("/")) {
+			target += "/";
+		}
+	} else {
+		target = normalizedAbs;
+		if (options?.isDirectory && !target.endsWith("/")) {
+			target += "/";
+		}
+	}
+
+	if (options?.lines) {
+		const { start, end } = options.lines;
+		target += `:${start}${start !== end ? `-${end}` : ""}`;
+	}
+
+	if (/[\s"'`$*?~#&;|<>()[\]{}]/.test(target)) {
+		return `@"${target.replace(/"/g, '\\"')}"`;
+	}
+	return `@${target}`;
+}
+
 export function prepareNativeCliPaste(
 	data: unknown,
 	attachments: PromptAttachment[] | undefined,
@@ -179,7 +180,10 @@ export function prepareNativeCliPaste(
 	if (!CLIENT_ID_PATTERN.test(context.clientId)) throw new Error("Invalid upload client identity");
 	const maxBytes = uploadLimitBytes(context.settings, "chat");
 	let uploadBytes = 0;
-	const parts = [sanitizeNativeCliPaste(data)];
+	const parts: string[] = [];
+	const dataText = sanitizeNativeCliPaste(data);
+	if (dataText.trim()) parts.push(dataText);
+	const refTokens: string[] = [];
 	for (const att of attachments ?? []) {
 		if (!att || typeof att !== "object") throw new Error("Invalid native CLI attachment");
 		if (att.mode && !["reference", "inline", "lines", "quote"].includes(att.mode))
@@ -187,6 +191,10 @@ export function prepareNativeCliPaste(
 		if (att.mode === "quote") {
 			if (typeof att.quote?.text !== "string" || att.quote.text.length > MAX_NATIVE_CLI_PASTE)
 				throw new Error("Invalid native CLI text quote");
+			if (refTokens.length > 0) {
+				parts.push(refTokens.join(" "));
+				refTokens.length = 0;
+			}
 			parts.push(`Quoted text:\n${sanitizeNativeCliPaste(att.quote.text)}`);
 			continue;
 		}
@@ -225,18 +233,27 @@ export function prepareNativeCliPaste(
 			if (!stats.isFile() && !stats.isDirectory()) throw new Error("Native CLI attachment is not a file or directory");
 			if (stats.isDirectory()) pathKind = "Directory";
 		}
-		let location = JSON.stringify(abs);
-		if (att.mode === "lines") {
+		const lines = att.mode === "lines" ? att.lines : undefined;
+		if (lines) {
 			if (
-				!Number.isSafeInteger(att.lines?.start) ||
-				!Number.isSafeInteger(att.lines?.end) ||
-				att.lines!.start < 1 ||
-				att.lines!.end < att.lines!.start
+				!Number.isSafeInteger(lines.start) ||
+				!Number.isSafeInteger(lines.end) ||
+				lines.start < 1 ||
+				lines.end < lines.start
 			)
 				throw new Error("Invalid native CLI attachment line range");
-			location += ` (lines ${att.lines!.start}-${att.lines!.end})`;
 		}
-		parts.push(`${pathKind} path: ${location}`);
+		const isUpload = att.fileData !== undefined || att.imageData !== undefined || att.uploadPath !== undefined;
+		refTokens.push(
+			formatCliFileTarget(abs, cwd, {
+				isDirectory: pathKind === "Directory",
+				lines,
+				forceAbsolute: isUpload,
+			}),
+		);
+	}
+	if (refTokens.length > 0) {
+		parts.push(refTokens.join(" "));
 	}
 	const text = parts.filter(Boolean).join("\n\n");
 	if (!text.trim()) throw new Error("Native CLI prompt is empty");

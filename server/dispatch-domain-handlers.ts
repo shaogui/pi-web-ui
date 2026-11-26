@@ -1,5 +1,5 @@
 import type { ClientMessage, ServerMessage } from "./protocol.js";
-import type { DispatchSession } from "./index.js";
+import type { DispatchSession } from "./engine-service.js";
 import { SchedulerValidationError, type SchedulerStore } from "./scheduler-tasks.js";
 import { getGlobalRemoteSshService, isRemoteWorkspaceUri, type RemoteSshService } from "./remote-ssh-service.js";
 import { prepareRemoteNativeCliPaste } from "./native-cli-remote-files.js";
@@ -120,10 +120,22 @@ export function handleFileMessage(msg: ClientMessage, cs: DispatchSession): bool
 			void cs.diffSandbox?.(msg.path, msg.requestId);
 			return true;
 		case "apply_sandbox_to_source":
+			// 写回源项目只改源项目的文件，**不重绑工作区**（cwd 仍在沙盒里），所以不进工作区队列：
+			// 排队会把“写回的进度/错误帧”推后到后续命令之后，用户会以为没反应。
 			void cs.applySandboxToSource?.(msg.path, msg.expectedRevision);
 			return true;
 		case "destroy_sandbox":
-			void cs.destroySandbox?.(msg.path);
+			void runWorkspaceCommand(cs, async () => {
+				try {
+					await cs.destroySandbox?.(msg.path);
+				} catch (err) {
+					cs.emitNotice(
+						"error",
+						`销毁沙盒失败：${(err as Error).message}`,
+						`Failed to destroy sandbox: ${(err as Error).message}`,
+					);
+				}
+			});
 			return true;
 		default:
 			return false;
@@ -161,10 +173,31 @@ export function handleScmMessage(msg: ClientMessage, cs: DispatchSession, send: 
 			void cs.refreshWorktreeInfo?.();
 			return true;
 		case "switch_worktree":
-			void cs.switchWorktree?.(msg.path);
+			// 切工作树 = 换工作区，必须与 set_cwd 共用同一条队列（否则后续命令拿旧 cwd 开工）。
+			void runWorkspaceCommand(cs, async () => {
+				try {
+					await cs.switchWorktree?.(msg.path);
+				} catch (err) {
+					cs.emitNotice(
+						"error",
+						`切换工作树失败：${(err as Error).message}`,
+						`Failed to switch worktree: ${(err as Error).message}`,
+					);
+				}
+			});
 			return true;
 		case "remove_worktree":
-			void cs.removeWorktree?.(msg.path, msg.force);
+			void runWorkspaceCommand(cs, async () => {
+				try {
+					await cs.removeWorktree?.(msg.path, msg.force);
+				} catch (err) {
+					cs.emitNotice(
+						"error",
+						`移除工作树失败：${(err as Error).message}`,
+						`Failed to remove worktree: ${(err as Error).message}`,
+					);
+				}
+			});
 			return true;
 		default:
 			return false;
@@ -554,6 +587,9 @@ export function handleTerminalMessage(
 						cleanupRetained = false;
 						throw new Error("Native CLI terminal exited or was restarted before this prompt was ready");
 					}
+					if (msg.conversationId) {
+						cs.updateNativeCliTitleFromInput?.(msg.conversationId, typeof msg.data === "string" ? msg.data : text);
+					}
 					context.send({
 						type: "terminal_cli_paste_result",
 						requestId: msg.requestId,
@@ -676,7 +712,7 @@ export function handleSessionLifecycleMessage(
 				}
 				const pending =
 					msg.type === "new_cli_chat"
-						? cs.newCliChat?.(msg.config, msg.cwd, acknowledge)
+						? cs.newCliChat?.(msg.config, msg.cwd, acknowledge, msg.title)
 						: cs.newChat(msg.preset, msg.ephemeral, acknowledge, msg.independent, msg.botId);
 				await Promise.resolve(pending);
 			}).then(
@@ -775,6 +811,8 @@ export function handlePlanAndGoalMessage(msg: ClientMessage, cs: DispatchSession
 				maxRounds: msg.maxRounds,
 				locked: msg.locked,
 				execModel: msg.execModel,
+				materials: msg.materials,
+				materialBlobs: msg.materialBlobs,
 			});
 			return true;
 		case "clear_goal":
@@ -785,6 +823,8 @@ export function handlePlanAndGoalMessage(msg: ClientMessage, cs: DispatchSession
 				wizardModel: msg.wizardModel,
 				maxRounds: msg.maxRounds,
 				locked: msg.locked,
+				materials: msg.materials,
+				materialBlobs: msg.materialBlobs,
 			});
 			return true;
 		case "set_goal_prefs":
@@ -840,9 +880,8 @@ export function handleScheduleMessage(
 			}
 			return true;
 		case "schedule_save":
-			try {
-				scheduler.upsert(msg.task);
-			} catch (err) {
+			// 落盘已异步（issue #966）：让出事件循环，失败仍按原协议回 notice。
+			void scheduler.upsert(msg.task).catch((err: unknown) => {
 				const isVal = err instanceof SchedulerValidationError;
 				send({
 					type: "notice",
@@ -850,31 +889,30 @@ export function handleScheduleMessage(
 					text: `保存定时任务失败：${isVal ? err.messageZh : (err as Error).message}`,
 					textEn: `Failed to save scheduled task: ${isVal ? err.messageEn : (err as Error).message}`,
 				});
-			}
+			});
 			return true;
 		case "schedule_delete":
 		case "schedule_toggle":
-			try {
-				const found =
-					msg.type === "schedule_delete"
-						? scheduler.remove(msg.id)
-						: scheduler.setEnabled(msg.id, msg.enabled === true);
-				if (!found) {
+			void (
+				msg.type === "schedule_delete" ? scheduler.remove(msg.id) : scheduler.setEnabled(msg.id, msg.enabled === true)
+			)
+				.then((found) => {
+					if (found) return;
 					send({
 						type: "notice",
 						level: "warning",
 						text: `定时任务不存在：${msg.id}`,
 						textEn: `No such scheduled task: ${msg.id}`,
 					});
-				}
-			} catch (err) {
-				send({
-					type: "notice",
-					level: "error",
-					text: `更新定时任务失败：${(err as Error).message}`,
-					textEn: `Failed to update scheduled task: ${(err as Error).message}`,
+				})
+				.catch((err: unknown) => {
+					send({
+						type: "notice",
+						level: "error",
+						text: `更新定时任务失败：${(err as Error).message}`,
+						textEn: `Failed to update scheduled task: ${(err as Error).message}`,
+					});
 				});
-			}
 			return true;
 		case "schedule_run":
 			void scheduler
@@ -1210,16 +1248,29 @@ export function handleRemoteSshMessage(
 		case "remote_ssh_list_profiles":
 			void (async () => {
 				const profiles = await remoteSshSvc.listProfiles();
+				const error = remoteSshSvc.profilesStorageIssue();
 				send({
 					type: "remote_ssh_profiles_result",
 					reqId: msg.reqId,
 					profiles,
+					...(error ? { error } : {}),
 				});
 			})();
 			return true;
 		case "remote_ssh_delete_profile":
 			void (async () => {
-				await remoteSshSvc.deleteProfile(msg.name);
+				try {
+					await remoteSshSvc.deleteProfile(msg.name);
+				} catch (error) {
+					// 删不掉（配置文件认不出 / 写失败）也要回执，不能静默；列表按磁盘实际情况回。
+					console.error("[remote-ssh] 删除 profile 未落盘:", error);
+					send({
+						type: "remote_ssh_profiles_result",
+						profiles: await remoteSshSvc.listProfiles(),
+						error: (error as Error).message || String(error),
+					});
+					return;
+				}
 				const profiles = await remoteSshSvc.listProfiles();
 				send({
 					type: "remote_ssh_profiles_result",

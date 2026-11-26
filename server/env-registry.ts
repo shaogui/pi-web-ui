@@ -9,7 +9,7 @@
  *
  * 1. 代码里读到的每个 `PI_*` 必须在这里登记（新增变量 = 必须分类，不能悄悄出现）；
  * 2. `public` 必须能在文档里查到（用户能调的东西必须写下来）；
- * 3. `env-vars.*.md` 三种语言的变量名集合必须一致（防只改中文漏掉英文）；
+ * 3. `env-vars.md` 是中文单版本的唯一表（不再有 `env-vars.en.md` / `.zh-TW.md`）；
  * 4. `deprecated` 不允许再出现在 `env-vars.md`（不宣传待删开关）；
  * 5. `docOnly` 必须确实**不在**代码里（文档承诺了没实现的开关，反过来也提醒实现后摘标记）。
  *
@@ -22,7 +22,7 @@
  * - `deprecated`：待合并/删除的遗留名（`note` 写清归宿）。
  * - `docOnly`：文档已承诺、代码尚未实现的开关（当前实现后请摘标记并改 scope）。
  *
- * 新增变量的正确姿势：先想清楚它属于哪一档；`public` 就同时补 `docs/env-vars.md` 三语表。
+ * 新增变量的正确姿势：先想清楚它属于哪一档；`public` 就同时补 `docs/env-vars.md`。
  */
 export type EnvScope = "public" | "internal" | "plugin" | "build" | "test" | "deprecated";
 
@@ -116,6 +116,11 @@ export const ENV_SPECS: readonly EnvSpec[] = [
 	{ name: "PI_WEB_DSH_RUNTIME_BASE", scope: "internal" },
 	{ name: "PI_WEB_NATIVE_CLI_APPROVAL", scope: "internal" },
 	{ name: "PI_WEB_NATIVE_CLI_KEY", scope: "internal" },
+	{
+		name: "PI_WEB_PI_ENGINE_ATTACH",
+		scope: "internal",
+		note: "新引擎 attach 的显式开关（`PI_WEB_PI_ENGINE_ATTACH=0` 只建引擎不接连接）。",
+	},
 	{ name: "PI_WEB_PKG_ROOT", scope: "internal" },
 	{ name: "PI_WEB_PLUGIN_FORCE_REMOTE", scope: "internal" },
 	{ name: "PI_WEB_RESTART_CHILD", scope: "internal" },
@@ -125,6 +130,7 @@ export const ENV_SPECS: readonly EnvSpec[] = [
 	// ── 对外配置（用户/部署方真的要设）──────────────────────────────────────
 	{ name: "PI_CODING_AGENT_DIR", scope: "public" },
 	{ name: "PI_DESKTOP_FFMPEG", scope: "public" },
+	{ name: "PI_DESKTOP_KERNEL_SERVICE_FIRST", scope: "public" },
 	{ name: "PI_DESKTOP_RUNTIME_AUTOAPPLY", scope: "public" },
 	{ name: "PI_DESKTOP_RUNTIME_AUTOCHECK", scope: "public" },
 	{ name: "PI_DESKTOP_RUNTIME_ROOT", scope: "public" },
@@ -153,6 +159,7 @@ export const ENV_SPECS: readonly EnvSpec[] = [
 	{ name: "PI_DEVICE_TURN_USERNAME", scope: "public" },
 	{ name: "PI_MOBILE_JPUSH_APP_KEY", scope: "public" },
 	{ name: "PI_WEB_ALLOW_HOSTS", scope: "public" },
+	{ name: "PI_WEB_ALLOW_MULTI_INSTANCE", scope: "public" },
 	{ name: "PI_WEB_ALLOW_ORIGINS", scope: "public" },
 	{ name: "PI_WEB_BASH_TIMEOUT_SEC", scope: "public" },
 	{ name: "PI_WEB_CWD", scope: "public" },

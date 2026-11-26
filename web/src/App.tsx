@@ -96,8 +96,15 @@ import {
 } from "./plugin-loader";
 import { setFenceSend, syncFenceRenderers, syncMessageWidgets } from "./plugin-fence";
 import { findFileHandler, syncFileHandlers, type FileHandlerPlugin } from "./plugin-file-handlers";
+import { useChatDecorations } from "./plugin-decorations";
 const PiSetupModal = lazy(() => import("./components/PiSetupModal").then((m) => ({ default: m.PiSetupModal })));
-import { getDesktopOpenFilesBridge, isDesktopShell } from "./desktop";
+import {
+	getDesktopBrowserReferenceBridge,
+	getDesktopOpenFilesBridge,
+	isDesktopShell,
+	notifyDesktopBrowserReferenceReady,
+} from "./desktop";
+import { browserReferenceAttachments } from "./browser-tab-reference";
 const ModelConfigModal = lazy(() =>
 	import("./components/ModelConfigModal").then((m) => ({ default: m.ModelConfigModal })),
 );
@@ -506,6 +513,24 @@ export function App() {
 			}
 		});
 	}, [openFile]);
+	// 内置浏览器的标签页右键「引用到输入框」→ 主进程转一手推过来，插成「页面 chip」（和面板里引用 / @页面 同一种）
+	useEffect(() => {
+		const subscribe = getDesktopBrowserReferenceBridge();
+		if (!subscribe) return;
+		// 订阅成功就报一声：壳拿它区分「页面加载完了」与「界面真能收」（界面由内核提供，可能是旧版）
+		notifyDesktopBrowserReferenceReady();
+		return subscribe((payload) => {
+			const attachments = browserReferenceAttachments(payload);
+			if (!attachments.length) return;
+			// 输入框可能还没挂好（应用刚起来就右键）：隔一拍重试，别把用户这一次引用丢掉
+			let attempts = 3;
+			const deliver = () => {
+				if (composeToComposer({ attachments })) return;
+				if (--attempts > 0) window.setTimeout(deliver, 400);
+			};
+			deliver();
+		});
+	}, []);
 	const [lightboxImage, setLightboxImage] = useState<ImageLightboxTarget | null>(null);
 	const lightboxOpenRef = useRef(false);
 	useEffect(() => {
@@ -638,6 +663,8 @@ export function App() {
 		() => chat.plugins.filter((p) => !chat.settings?.disabledPlugins?.includes(p.id)),
 		[chat.plugins, chat.settings?.disabledPlugins],
 	);
+	// 插件声明的聊天正文装饰（manifest.chatDecorations）：纯展示层，宿主统一注入，插件不碰 DOM。
+	useChatDecorations(enabledPlugins);
 	const [uiSlots, uiDiagnostics] = useMemo(() => {
 		const diagnostics: UiDiagnostic[] = [];
 		const slots = buildUiSlots(withPluginViewItems(chat.plugins), {
@@ -819,7 +846,7 @@ export function App() {
 						jobId,
 						action: "install",
 						id: "image-ocr",
-						source: "xing-shuyin/pi-web-ui/plugins/image-ocr",
+						source: "xing-shuyin/keel/plugins/image-ocr",
 					});
 			}
 		});
@@ -3308,7 +3335,7 @@ export function App() {
 													modelsLoading={chat.modelsLoading}
 													providerKeys={chat.providerKeys}
 													providers={chat.providers}
-													defaultModel={chat.defaultModel ?? undefined}
+													defaultModel={chat.defaultModel}
 													attachments={attachments}
 													onRemoveAttachment={removeAttachmentCb}
 													onAnnotateImage={annotateImageCb}

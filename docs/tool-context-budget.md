@@ -1,5 +1,3 @@
-[English](./tool-context-budget.en.md) · **简体中文** · [繁體中文](./tool-context-budget.zh-TW.md)
-
 # 工具上下文预算（tool context budget）
 
 > 模型每轮都要吞下「全部活跃工具」的名字 + 完整参数 schema。工具一多，这是几万字符的
@@ -10,6 +8,9 @@
 > `lazyLoadingDisabledTools`）、`server/prompt-composer.ts`（提示词目录段）、
 > `server/tool-prompt-overrides.ts`（逐工具文案覆盖）、`server/agent-service.ts`
 > 的 `applyToolGating` / `lazyToolCatalog` / `promptToolCatalog` / `loadLazyTools`。
+> keel 引擎（默认引擎）的同一套语义在 `packages/keel/src/domains/tools/gate-replay.ts`（门控重放 + JIT）、
+> `domains/tools/lazy-load.ts`（`load_tools` 判定）、`adapters/tools/load-tools.ts`（工具本体）、
+> `app/tool-gating.ts`（宿主口接线）。
 
 ## 请求级只读结果去重
 
@@ -124,13 +125,13 @@ SDK 没有自动压缩指令及权限前别名解析的公开接口，分别用 
 
 一个问题对象曾经在 `ask_user_question` / `communicate` / `conversation` 各抄一遍
 （`preview` / `recommended` / `dependsOn` / `optionsMap` 这套富交互字段），下发给模型
-就是同一段结构的三份拷贝，改字段还得改三处。现在统一在 `server/question-params.ts`：
+就是同一段结构的三份拷贝，改字段还得改三处。现在统一在 `packages/keel/src/question-params.ts`：
 
 - `richQuestionsSchema()`：富弹窗的全量字段（`preview` / `dependsOn` / `optionsMap` 这些弹窗专属能力的事实源）；
 - `askQuestionsSchema()`：`ask_user_question` 下发给模型的派生视图——去掉弹窗专属字段与装饰关键字，模型只看到「问什么、给哪些选项」，字段定义仍只有富档一处；
 - **跨对话工具不再声明问题/回答结构**：`communicate` 的 `request`/`reply` 与 `conversation`
   的 `consult`/`answer` 只收纯文本 `message`，结构化提问只留在 `ask_user_question`。
-  服务端在状态机入口（`server/conversation-communication.ts` 的 `questionsFromMessage()` /
+  服务端在状态机入口（`packages/keel/src/conversation-communication.ts` 的 `questionsFromMessage()` /
   `answersFromMessage()`）把文本折成内部结构：问题包成 `[{ id: "q1", question: message }]`，
   回答按待答问题展开成 `{ id, selected: [], custom: message }`。旧的结构化
   `questions`/`answers` 仍然照收（TypeBox 不写 `additionalProperties: false`），由

@@ -33,19 +33,13 @@ describe("提示词 base 作用域", () => {
 		expect(offenders).toEqual([]);
 	});
 
-	it("composeInputs 只从目标会话的 loader 读 base", () => {
-		const service = readFileSync(join(SERVER, "agent-service.ts"), "utf8");
-		expect(service).toMatch(/readPromptBase\(src\.session\?\.resourceLoader\)/);
-		expect(service).toMatch(/session:\s*sess,?/);
-		expect(service).toMatch(/createPromptBaseObservers\(\{/);
-		expect(service).toMatch(/systemPromptOverride: promptBase\.systemPromptOverride/);
-		expect(service).toMatch(/appendSystemPromptOverride: promptBase\.appendSystemPromptOverride/);
-		expect(service).toMatch(/promptBase\.bind\(services\.resourceLoader\)/);
-	});
-
-	it("主会话 override 返回 base（组合模板未激活时 SYSTEM.md 不被丢弃）", () => {
+	it("主会话 override 返回 base / 模板；灵魂槽位与 base 有无无关（issue #999）", () => {
 		const store = readFileSync(join(SERVER, "prompt-base-store.ts"), "utf8");
-		expect(store).toMatch(/handlers\.system \? handlers\.system\(base\) : base/);
+		// 模板 replace 只在 soul handler 里决定，且不得再要求 base 非空。
+		expect(store).toMatch(/const candidate = handlers\.soul\?\.\(\);/);
+		expect(store).toMatch(/observed\.soul = override \?\? observedBase \?\? "";/);
+		expect(store).toMatch(/return override \?\? observedBase;/);
 		expect(store).toMatch(/handlers\.append \? handlers\.append\(base\) : base/);
+		expect(store).not.toMatch(/base &&/);
 	});
 });

@@ -1,7 +1,7 @@
 # 桌面应用内更新（状态机 / IPC / 发布说明）
 
-> 事实源：`desktop/updater.ts`★（状态机与能力判定）· `desktop/main.ts`（接线与落盘）· `desktop/preload.cts`（桥）· `web/src/desktop-updater.ts`★（渲染层快照）· `web/src/components/DesktopUpdatePanel.tsx`（面板）。
-> 守卫：`tests/unit/desktop-update-state.test.ts` · `tests/unit/desktop-updater.test.ts` · `tests/unit/desktop-updater-bridge.test.ts`。
+> 事实源：`desktop/updater.ts`★（状态机与能力判定）· `desktop/main.ts`（接线与落盘）· `desktop/preload.cts`（桥）· `web/src/desktop-updater.ts`★（渲染层快照）· `web/src/update-verdict.ts`★（通道 → 单一结论）· `web/src/components/UpdateModal.tsx`（更新中心弹窗）。
+> 守卫：`tests/unit/desktop-update-state.test.ts` · `tests/unit/desktop-updater.test.ts` · `tests/unit/desktop-updater-bridge.test.ts` · `tests/unit/update-verdict.test.ts` · `tests/unit/update-row-layout.test.ts`。
 
 参考模型来自 [yetone/magpie](https://github.com/yetone/magpie) 的自更新实现（`internal/update/`）：**先判断这份拷贝能不能换掉自己，再谈下载**；失败要分得出「网络不行 / 还没发布 / 没有写权限 / 系统不收这个包」，而不是一句英文错误；发布说明是更新体验的一部分。桌面壳跑的是 Electron，替换动作仍交给 `electron-updater`（NSIS / dmg+zip / AppImage），这里补齐的是它不管的那一层。
 
@@ -113,12 +113,18 @@ downloading ──cancel──▶ available（不落 error）
 
 桌面壳里有两条互不相干的路：
 
-| 通道       | 覆盖对象                              | 入口                                 |
-| ---------- | ------------------------------------- | ------------------------------------ |
-| npm        | 全局 `pi-web-ui`、pi core、插件等组件 | `check_update` / `check_updates_all` |
-| 桌面自更新 | 应用本体（含包内的 `dist/server`）    | `pi-desktop-updater:*`               |
+| 通道       | 覆盖对象                                       | 入口                                 |
+| ---------- | ---------------------------------------------- | ------------------------------------ |
+| npm        | 引擎、插件、全局包、Git 扩展（网页 / CLI 下还有 pi-web-ui 本体） | `check_update` / `check_updates_all` |
+| 桌面自更新 | 应用本体 + **运行时**（含服务端与前端）        | `pi-desktop-updater:*`               |
 
-面板在桌面壳里只显示自更新这一段（版本号、进度、说明），并把 npm 那段留给挂件更新列表；网页 / CLI 里反过来。混着显示会出现「npm 说有新版、安装包其实已经是最新」的错位，所以 `TopBar` 用 `inDesktopShell` 二选一。
+**怎么不混**：只由 `web/src/update-verdict.ts` 的 `resolveUpdateCenter()` 判定一次，顶栏 chip、badge、小黄点与弹窗标题/主按钮全读这份结果。
+
+- 桌面壳：轴 = 「应用（壳）」+「运行时」，**运行时就是 pi-web-ui 本体**，所以 `updatesAll` 里那条 `kind: "webui"` 只作为版本兜底输入，不进入组件列表（组件的口径是插件 / 全局包 / Git 扩展）。
+- 网页 / CLI：没有壳也没有运行时通道，第一条轴换成「Web 界面（npm 全局包）」，同样不会在组件里再出现一次。
+- 引擎（`@earendil-works/pi-coding-agent`）单独成轴：清单里有新版才给按钮；「机器上装了更新的全局 pi」只提示不按钮（`npm i -g pi@latest` 修不了服务正在跑的那份）。
+
+旧实现按 `inDesktopShell` 在两套 DOM 之间二选一，结果顶栏统计了 webui 行、面板又说「已是最新」，同屏自相矛盾（`updatesCount` 与面板结论不同源）。现在只留一个入口：顶栏 chip 打开 `UpdateModal`，其余位置不再各画一份。
 
 ## 九、对着本地 feed 实机测更新
 
@@ -136,7 +142,7 @@ PI_DESKTOP_UPDATE_MODE=auto PI_DESKTOP_UPDATE_FEED=http://127.0.0.1:8799 <桌面
 测试模式下主进程会自动下载（不自动安装），并把每次状态迁移打到日志：`[updater] phase=… target=… percent=…`。
 
 能验到哪一步：**检查 → 发现新版 → 下载 → 校验哈希 → downloaded**。
-验不到：**替换安装**——需要真实安装包（本机按 [`release.md`](release.md) 的口径产不出 NSIS），以及安装器能被执行。macOS 另需签名/公证，见下一节。
+验不到：**替换安装**——需要真实安装包（本机用 `npm run desktop:nsis` 产出，与 CI 的 desktop-release 同一条命令），以及安装器能被执行。macOS 另需签名/公证，见下一节。
 
 > 下一层演进（壳/运行时分离、自有密钥签名、三平台矩阵）见 [`architecture-desktop-runtime.md`](architecture-desktop-runtime.md)。
 
@@ -155,4 +161,33 @@ MSI（WiX）安装器不会主动关闭正在运行的旧版应用，用户手�
 
 - 看门狗 ps1：循环 `Get-Process -Id <pid>`（500ms 一次，最多 120 秒）→ 进程消失后 `Start-Process msiexec.exe -ArgumentList '/i', <msi>, '/passive'` → 结尾自删 ps1（`try/catch` 包住，删不掉不报错）。PowerShell 单引号转义为双写（`'` → `''`）。
 - 主进程：先过 `assertTrustedDesktopRequest`；`dialog.showOpenDialog`（filters 限 `msi`，取消返回 `{ok:false, cancelled:true}`）；`validateMsiPath` 拒绝空 / 超长（>4096）/ 控制字符 / 非 `.msi` 后缀 / 不存在的文件；ps1 原子写（`os.tmpdir()` 下 tmp+rename）；`spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1], {detached:true, stdio:"ignore", windowsHide:true})` 后 `unref()`，成功才 `app.quit()`；任何一步失败只返回 `{ok:false, error}` 且不退出；非 win32 直接返回 `{ok:false, error:"unsupported-platform"}`。
-- 三面对齐（与 §六 同一守卫思路）：`desktop/main.ts` 的通道名 `pi-desktop:update-install-local-msi` ＝ `desktop/preload.cts` 的 `updater.installLocalMsi` ＝ `web/src/desktop-updater.ts` 的桥方法（旧壳缺失时为 `undefined`，面板不显示按钮）。面板在 `web/src/components/DesktopUpdatePanel.tsx`（仅 win32 + 桌面壳）：`window.confirm` 二次确认 → 调用 → ok 即显示「正在退出并安装…」（应用随即退出，无需处理返回后的状态）。
+- 三面对齐（与 §六 同一守卫思路）：`desktop/main.ts` 的通道名 `pi-desktop:update-install-local-msi` ＝ `desktop/preload.cts` 的 `updater.installLocalMsi` ＝ `web/src/desktop-updater.ts` 的桥方法（旧壳缺失时为 `undefined`，面板不显示按钮）。面板在 `web/src/components/UpdateModal.tsx` 的壳轴「更多选项」里（仅 win32 + 桌面壳）：`window.confirm` 二次确认 → 调用 → ok 即显示「正在退出并安装…」（应用随即退出，无需处理返回后的状态）。
+
+## 十二、NSIS 覆盖安装（FilesInUse 绕行：关不掉的 helper/CLI 孤儿）
+
+NSIS 安装器自带的 `CHECK_APP_RUNNING` 在 cmd 分支（PowerShell 不可用 / 被执行策略禁掉时）只认“镜像名 = 主 exe”，漏掉三类自家人：① node-pty 解压在 `app.asar.unpacked` 下的 console helper（`winpty-agent.exe` / `OpenConsole.exe`，异镜像，主进程被强杀后 `will-quit` 来不及跑，它们成孤儿继续抱着 unpacked 原生模块）；② `resolveKernelPkgRoot()` 指回安装目录时跑起来的 `bin` CLI（服务安装/状态查询等短命进程，命令行带安装目录）；③ bundled 内核的 `ELECTRON_RUN_AS_NODE` 侧车（同镜像，PS 分支能杀、cmd 分支只能看到主 exe）。PS 分支按镜像路径前缀匹配，能看见①③，看不见“镜像在外、命令行指向安装目录”的②。结果都是覆盖写文件时 `Error opening file for writing`，安装卡在进度条。事实源：`desktop/installer.nsh`（`customInit` / `customUnInstall` 共用的清场宏）· `desktop/electron-builder.yml`（`nsis.include` 接线）。守卫：`tests/unit/nsis-installer.test.ts`。
+
+- 清场宏只动两类进程，绝不裸杀 `node.exe`（会误伤用户本机开发服务）：① 可执行路径落在 `$INSTDIR` 下的（node-pty helper 等自家文件）；② 镜像名是 `node.exe` **且**命令行包含 `$INSTDIR` 的（安装目录 `bin` CLI / 引用了安装目录的侧车；安装器自身跑在 `%TEMP%`，不可能命中，无需 pid 自排除）。
+- 先礼后兵：`Stop-Process` 优雅关 → `Sleep 800` → `-Force` → `Sleep 500`。PowerShell 被执行策略禁掉时退回 `wmic … delete`（同样两条规则）；都没有就静默跳过，股票逻辑仍兜住主 exe。
+- 注入点：`customInit`（`.onInit` 里 `initMultiUser` 之后，`$INSTDIR` 已定，目录页出来前清场；oneClick/assisted 都走）；`customUnInstall`（股票 `un.checkAppRunning` 之后，否则卸载也删不干净被锁的 asar）。
+- 用户侧即时解法（没新包时）：彻底退出旧版（确认任务管理器里没有 `pi-web-ui-desktop.exe`），再跑 `setup.exe`；`setup.exe`（assisted，per-user）与 `*-oneclick.exe` / `*.msi` 落盘位置不同，混装等于装三份，升级前先只留一种并卸载其余。
+
+### 十二补：安装器必须提权（「不能打开要写入的文件」的真实原因）
+
+2026-11-21 实机定位：NSIS 安装到一半弹「不能打开要写入的文件：`<安装目录>\Uninstall pi-web-ui-desktop.exe`」，
+换任何目录（`%LOCALAPPDATA%\Programs`、`C:\app\pwu`、`D:\t4`）都一样，**改动前的旧包同样复现** —— 与路径无关。
+
+在三处埋点后拿到决定性证据（`desktop/installer.nsh` 的 `customFiles_<arch>` 钩子写探针）：
+
+| 启动方式                 | `$TEMP`       | 写 `$INSTDIR` 探针 | 结果                           |
+| ------------------------ | ------------- | ------------------ | ------------------------------ |
+| 普通双击（非提权）       | `…\Temp\Low\` | `OPEN-FAILED`      | 装到一半报上面那句             |
+| 右键「以管理员身份运行」 | `…\Temp\`     | `ok`               | 19 个文件 + 注册表卸载项写成功 |
+
+`…\Temp\Low` 是 Windows 给**低完整性令牌**进程的临时目录 —— 也就是说非提权启动时安装器落在 Low IL，
+对中完整性的安装目录**没有写权限**，NSIS 把「拒绝访问」一律显示成「不能打开要写入的文件」。
+所以在 `nsis` 里加 `perMachine: true`（NSIS 侧的提权开关，安装器起手就 UAC），
+**不要用 `win.requestedExecutionLevel`** —— 那个作用于「应用 exe」，会让装好之后每次启动都要管理员。
+
+同处还修掉一个隐式依赖：electron-builder 把卸载器的落盘位置记成解包宏留下的 `$R0` 寄存器
+（`7z l` 产物能看到 `$R0\Uninstall …exe`），这里显式 `SetOutPath "$INSTDIR"` 钉死。

@@ -1,5 +1,3 @@
-[English](./architecture-system-prompt.en.md) · **简体中文** · [繁體中文](./architecture-system-prompt.zh-TW.md)
-
 # 系统提示词组成与组合模板（compose）
 
 > 本文档说明 SDK（`@earendil-works/pi-coding-agent`）如何组装最终发给模型的系统提示词，
@@ -49,8 +47,9 @@
         3. 都没有 → undefined → SDK 默认分支拼出内置模板（persona + tools +
            guidelines + pi_docs）。注意：这段 SDK 自带文本**不是** pi-web-ui 的内置默认，
            内置默认（六条工程准则 + 上面那套顺序）由组合渲染产出。
-    组合模式下 systemPromptOverride 恒返回 base（= SYSTEM.md 原文，没有就 undefined）
-    → 组合模板激活时 before_agent_start 整体换掉提示词（`{{soul}}` 用同一份 base），
+    组合模式下 systemPromptOverride 返回灵魂槽位（= SYSTEM.md 原文，没有就 undefined；
+    子代理模板 replace 时是模板 —— 见下一条 soul）
+    → 组合模板激活时 before_agent_start 整体换掉提示词（`{{soul}}` 用同一份），
     组合模板未激活时 SDK 默认分支据此保留 .pi/SYSTEM.md（TUI 同语义；旧实现恒返回
     undefined，于是在「全默认 + 有 SYSTEM.md」的会话里这份文件被静默丢弃）。
 
@@ -63,6 +62,9 @@
         只有恰好访问一个「空白 SYSTEM.md」的项目才会被意外重置。
         口径：
         - 记录：每次 reload **无条件覆盖**（base 缺失即写空），没文件的项目永远是空记录；
+        - 两格：`system` = loader 观察到的**原文**（SYSTEM.md）；`soul` = 灵魂槽位的
+          **实际取值**（子代理模板 replace 时是模板，否则 = system）。组装最终提示词只读
+          `soul`；设置预览 / 迁移 / 口径核对只读 `system`（见 `PromptBaseRecord`）；
         - 读取：`readPromptBase(目标会话的 session.resourceLoader)` —— 预览算哪个
           会话就读哪个会话（回顾「拿活跃会话算后台会话」的同类串账）；
         - 过户：搬的是 session 本体，记录跟着走；session 销毁后 WeakMap 自动回收；
@@ -95,9 +97,36 @@
             - 主会话：若配置了模板或任一覆盖，用本次 run 的 systemPromptOptions
               （selectedTools / toolSnippets / promptGuidelines / contextFiles /
               skills 全是当时最新）渲染组合模板，替换该 run 的 systemPrompt 主体；
-            - 子代理模板 replace：默认分支下把灵魂段换成模板提示词（自动段保留）；
-              模板 append 仍走 loader 追加段。
-        链式保留（两个分支共用）—— 我们是 before_agent_start 链上最后一个 handler
+            - 子代理模板（apply）：**整段交给 loader，hook 不拼任何文本**
+              （`if (apply) return undefined`）：
+                replace = `prompt-base-store` 的 `soul` 槽位（交给 SDK 的 `customPrompt` 语义：
+                  模板成为 preamble，`<tools>`/`<rules>`/`<docs>` 由 SDK 自动省略，
+                  `<project_context>`/技能段/`<cwd>`/追加段照常自动生成）；
+                append = loader 追加段。
+              子代理模板不进入上面的组合模板分支：一个会话只有一套组装。
+              模板语言（zh/en）在 loader 装载 / `session.reload()` 时解析一次。
+              **禁止**再按渲染文本的边界串（旧实现用 `"Available tools:"`）切段：那是 SDK 的
+              输出格式，不是契约。SDK 0.86 改成分段提示词后边界恒不存在 → 模板退化成
+              "前置拼接"（子代理仍带整段平台提示词，且与 SYSTEM.md 同时存在时模板出现两遍），
+              也就是 issue #999。守卫：`tests/unit/subagent-template-soul.test.ts`、
+              `tests/unit/prompt-render-parse-guard.test.ts`。
+              已知缺口（不在 #999 范围）：模板子代理不走组合模板，所以“按需工具目录”
+              （lazy）、双语段等组合模板特性对它们不生效；给模板子代理发目录 / 在模板里
+              收窄工具属于独立的产品判断，不要用第二套提示词拼接去补。
+        平台/模式约束（沙盒 / 远程工作区 / 计划模式 / 审查者模式）：
+            文本只在 `server/platform-constraints.ts` 生产（`buildPlatformConstraints`）。
+            两条组装路径各有一个必经仓道，两处都调同一个生产函数：
+                SDK 结构化路径（模板子代理 / 主会话回退）→ loader 的 append 段；
+                组合模板路径（主会话默认走这条）→ prompt 整体被替换，所以在 hook 出口用
+                  `appendConstraints(...)` 再追一次；设置预览（`sessionPromptSnapshot`）同口径。
+            历史事故：这四段曾只塞进 loader 的 append 段，而主会话走组合模板时 append 段
+            整体被顶掉 → 模型不知道自己处于计划模式，沙盒 / 远程约束也一起消失（只剩工具
+            闸门在拒）。与 issue #999 同一病根：没一条路径能“自己看着办”，就必须有单一生产
+            处 + 每个组装出口都显式消费。
+            仅 Windows 的 `WINDOWS_PERSONA` 已删除：它的“bash 没有默认超时”已不成立
+            （`server/bash-timeout.ts` 默认 120s），超时/后台/长任务的规矩归 bash 工具的
+            promptGuidelines（`server/tool-prompts.ts`），不再占系统提示词。
+        链式保留（主会话分支）—— 我们是 before_agent_start 链上最后一个 handler
         （resource-loader 把内联扩展排在所有文件/包扩展之后），返回 systemPrompt 即
         forceSystemPrompt 整体替换，会把别的扩展写进去的内容一起丢掉。所以先拆：
             splitAgentStartPrompt(event) → { pre, core, post }
@@ -185,13 +214,13 @@
     到该子代理的追加段。模板会话不套主会话组合模板（角色由模板定义）。主会话
     组合模板不影响模板派生的子代理。
     另外两个模板维度与提示词无关，在派发时（spawnSubagentConversation）套用：
-    model（provider/id）与 thinkingLevel（off…max，见 server/subagent-templates.ts
+    model（provider/id）与 thinkingLevel（off…max，见 packages/keel/src/subagent-templates.ts
     的 THINKING_LEVELS）。优先级：显式 model 参数 > 模板 model > 设置面板子代理
     默认模型 > 跟随派发会话当前模型；thinkingLevel 无显式参数，模板空值 = 跟随
     派发会话当前强度（session.thinkingLevel）。两者都在换模型之后套用，
     setThinkingLevel 会按模型能力收敛（reasoning:false → off，xhigh/max 需
     thinkingLevelMap），不传 persist，只影响该子代理会话。
-    内置模板在 server/subagent-templates.ts 的 DEFAULT_TEMPLATES（含 oh-my-pi
+    内置模板在 packages/keel/src/subagent-templates.ts 的 DEFAULT_TEMPLATES（含 oh-my-pi
     specialist 系列：oracle/librarian/explore/metis/momus/multimodal-looker/
     sisyphus-junior）；老用户已有文件时缺失的内置模板一次性补齐（sidecar
     subagent-templates.seeded.json 记已播种名单，删后不再复活）。
@@ -228,7 +257,7 @@
     - pi-web-ui：server/prompt-composer.ts（token/引擎/默认模板）、
       server/agent-service.ts（override + 内联扩展 + 渲染预览）、
       server/settings-service.ts / client-state.ts（设置持久化与迁移）、
-      server/protocol.ts（UiSettingsState 字段）、web/src/components/SettingsModal.tsx
+      packages/keel/src/protocol.ts（UiSettingsState 字段）、web/src/components/SettingsModal.tsx
     - SDK：dist/core/system-prompt.js（buildSystemPrompt 默认拼装）、
       dist/core/resource-loader.js（SYSTEM.md / 上下文收集 / override 重放）、
       dist/core/extensions/runner.js（before_agent_start 链式替换）

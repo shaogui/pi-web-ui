@@ -1,9 +1,14 @@
-import { readFileSync } from "node:fs";
-import { normalizeNativeCliInheritModel, type NativeCliInheritModel } from "./engine-catalog.js";
-import { normalizeUploadMaxMb } from "./payload-limits.js";
+import { renameSync } from "node:fs";
 import * as fsPromises from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
-import { writeJsonAtomicSync } from "./atomic-file.js";
+import { readFileSyncRetry, writeJsonAtomicSync } from "./atomic-file.js";
+import { mergeBotDraftSettings, normalizeBotDraftSettings } from "./bot-draft-settings.js";
+import { normalizeNativeCliInheritModel } from "./engine-catalog.js";
+import { normalizeUploadMaxMb } from "./payload-limits.js";
+import { isPromptOnlyPreset } from "./preset-fields.js";
+import { BUILTIN_SOUL_TEXTS, DEFAULT_PROMPT_DISABLED, isPromptToken } from "./prompt-composer.js";
+import type { EngineId } from "./protocol.js";
+import { mergeQuickAskSettings, normalizeQuickAskSettings } from "./quick-ask-settings.js";
 import { normalizeAutoCompactionInstructions, normalizeSoftCapByModel, normalizeSoftCapTokens } from "./soft-cap.js";
 import {
 	deriveLegacy,
@@ -11,19 +16,57 @@ import {
 	normalizeDisabledAgentTools,
 	normalizeToolOnDemandList,
 } from "./tool-manager.js";
-import { normalizeToolPromptOverrides, type ToolPromptOverrideMap } from "./tool-prompt-overrides.js";
-import { UI_SLOTS } from "./plugin-ui-slots.js";
-import { BUILTIN_SOUL_TEXTS, DEFAULT_PROMPT_DISABLED, isPromptToken } from "./prompt-composer.js";
-import { isPromptOnlyPreset } from "./preset-fields.js";
-import type { EngineId, QueueMode, ThinkingLevel, UiAlign, UiLayoutPrefs, UiSlotId } from "./protocol.js";
-import { mergeQuickAskSettings, normalizeQuickAskSettings, type QuickAskSettings } from "./quick-ask-settings.js";
-import { mergeBotDraftSettings, normalizeBotDraftSettings, type BotDraftSettings } from "./bot-draft-settings.js";
+import { normalizeToolPromptOverrides } from "./tool-prompt-overrides.js";
+import {
+	DEFAULT_CLIENT_SETTINGS,
+	type ClientSettings,
+	type SettingsPreset,
+	type SharedSettingsChange,
+} from "../packages/keel/src/settings-schema.js";
+import {
+	DEFAULT_CODEMODE_INLINE_BUDGET,
+	DEFAULT_CODEMODE_MODE,
+	DEFAULT_KEEP_RECENT_MESSAGES,
+	DEFAULT_RETRY_MAX_ATTEMPTS,
+	DEFAULT_TOOL_LAZY_LOADING,
+	DEFAULT_TOOL_WATCHDOG_TIMEOUT_MS,
+	DEFAULT_SKILLS_CATALOG_BUDGET,
+	DEFAULT_SKILLS_CATALOG_MAX_DESC,
+	DEFAULT_SKILLS_FULL_TEXT_MAX_BYTES,
+	DEFAULT_SKILLS_MAX_FILE_BYTES,
+	normalizeBgCleanupMinutes,
+	normalizeCodemodeInlineBudget,
+	normalizeCodemodeMode,
+	normalizeDisabledPluginTools,
+	normalizeKeepRecentMessages,
+	normalizeQueueMode,
+	normalizeRetryMaxAttempts,
+	normalizeSkillList,
+	normalizeSkillsCatalogBudget,
+	normalizeSkillsCatalogMaxDesc,
+	normalizeSkillsFullTextMaxBytes,
+	normalizeSkillsMaxFileBytes,
+	normalizeSubagentAutoWakeMaxTurns,
+	normalizeToolWatchdogTimeoutMs,
+} from "../packages/keel/src/settings-normalize.js";
+import { DEFAULT_UI_LAYOUT, normalizeUiLayout } from "../packages/keel/src/ui-layout.js";
+import {
+	DEFAULT_DISABLED_MARKERS,
+	normalizePathKey,
+	RECENT_PROJECTS_MAX,
+	type ClientState,
+	type MarkerSettings,
+} from "../packages/keel/src/projects-schema.js";
 
-export type PromptMode = "append" | "replace";
-
-export function normalizeQueueMode(value: unknown): QueueMode {
-	return value === "one-at-a-time" ? value : "all";
-}
+/**
+ * 设置 schema 的单源在 keel（`settings-schema` / `settings-normalize` / `ui-layout` / `projects-schema`），
+ * 老位置只再导出一次，主应用 100+ 处 import 不用动。真正还住在宿主这边的只有**提示词来源的归一**
+ * （`normalizePromptDisabled` / `normalizePromptOverrides`，它们依赖 `prompt-composer` 的 token 表）。
+ */
+export * from "../packages/keel/src/projects-schema.js";
+export * from "../packages/keel/src/settings-normalize.js";
+export * from "../packages/keel/src/settings-schema.js";
+export * from "../packages/keel/src/ui-layout.js";
 
 export function normalizePromptDisabled(
 	stored?: { promptDisabled?: string[]; _promptPluginDevConfigured?: boolean } | null,
@@ -52,797 +95,6 @@ export function normalizePromptOverrides(overrides?: Record<string, string> | nu
 		out[key] = value;
 	}
 	return out;
-}
-
-export const DEFAULT_RETRY_MAX_ATTEMPTS = 6;
-
-export const DEFAULT_TOOL_WATCHDOG_TIMEOUT_MS = (() => {
-	const v = Number(process.env.PI_WEB_TOOL_TIMEOUT_MS);
-	return Number.isFinite(v) && v >= 0 ? v : 20 * 60_000;
-})();
-
-export const DEFAULT_KEEP_RECENT_MESSAGES = 15;
-export const KEEP_RECENT_MESSAGES_MIN = 5;
-export const KEEP_RECENT_MESSAGES_MAX = 100;
-
-export function normalizeKeepRecentMessages(v: unknown): number {
-	if (v === null || v === undefined || v === "") return DEFAULT_KEEP_RECENT_MESSAGES;
-	const n = Math.floor(Number(v));
-	if (!Number.isFinite(n)) return DEFAULT_KEEP_RECENT_MESSAGES;
-	if (n < KEEP_RECENT_MESSAGES_MIN) return KEEP_RECENT_MESSAGES_MIN;
-	if (n > KEEP_RECENT_MESSAGES_MAX) return KEEP_RECENT_MESSAGES_MAX;
-	return n;
-}
-
-export function normalizeToolWatchdogTimeoutMs(v: unknown): number {
-	if (v === null || v === undefined || v === "") return DEFAULT_TOOL_WATCHDOG_TIMEOUT_MS;
-	const n = Math.floor(Number(v));
-	if (!Number.isFinite(n) || n < 0) return DEFAULT_TOOL_WATCHDOG_TIMEOUT_MS;
-	return n;
-}
-
-export const BG_CLEANUP_MINUTES = [0, 15, 30, 60, 120] as const;
-
-export function normalizeBgCleanupMinutes(v: unknown): number {
-	const n = Math.floor(Number(v));
-	if (!Number.isFinite(n) || n <= 0) return 0;
-	let best = 0;
-	for (const step of BG_CLEANUP_MINUTES) if (step <= n && step > best) best = step;
-	return best;
-}
-
-export const TOOL_WATCHDOG_EXPLICIT_GRACE_MS = 5_000;
-
-export function effectiveToolWatchdogMs(baseMs: number, toolName?: string, args?: unknown): number {
-	if (!Number.isFinite(baseMs) || baseMs <= 0) return 0;
-	let ms = baseMs;
-	if (toolName === "bash" && args && typeof args === "object") {
-		const raw = (args as { timeout?: unknown }).timeout;
-		const sec = typeof raw === "number" ? raw : Number(raw);
-		if (Number.isFinite(sec) && sec > 0) ms = Math.max(ms, sec * 1000 + TOOL_WATCHDOG_EXPLICIT_GRACE_MS);
-	}
-	return ms;
-}
-
-export function normalizeDisabledPluginTools(v: unknown): string[] {
-	if (!Array.isArray(v)) return [];
-	const out: string[] = [];
-	for (const x of v) {
-		if (typeof x !== "string") continue;
-		const name = x.trim();
-		if (!name || name.length > 128 || out.includes(name)) continue;
-		out.push(name);
-		if (out.length >= 256) break;
-	}
-	return out;
-}
-
-export function normalizeRetryMaxAttempts(v: unknown): number {
-	const n = Math.floor(Number(v));
-	if (!Number.isFinite(n)) return DEFAULT_RETRY_MAX_ATTEMPTS;
-	return Math.min(100, Math.max(0, n));
-}
-
-export function defaultSubagentAutoWakeMaxTurns(): number {
-	const raw = process.env.PI_WEB_SUBAGENT_AUTO_WAKE_MAX_TURNS;
-	if (raw !== undefined && raw.trim() !== "") {
-		const v = Number(raw);
-		if (Number.isFinite(v) && v >= 0) {
-			return Math.floor(v);
-		}
-	}
-	return 5;
-}
-
-export function normalizeSubagentAutoWakeMaxTurns(v: unknown): number {
-	if (v === null || v === undefined || v === "") return defaultSubagentAutoWakeMaxTurns();
-	const n = Math.floor(Number(v));
-	if (!Number.isFinite(n) || n < 0) return defaultSubagentAutoWakeMaxTurns();
-	return n;
-}
-
-export function normalizeUiLayout(v: unknown): UiLayoutPrefs {
-	if (!v || typeof v !== "object" || Array.isArray(v)) return {};
-	const o = v as Record<string, unknown>;
-	const arr = (x: unknown, max: number): string[] | undefined => {
-		if (!Array.isArray(x)) return undefined;
-		const out = [
-			...new Set(x.filter((s): s is string => typeof s === "string" && s.length > 0 && s.length <= 96)),
-		].slice(0, max);
-		return out.length ? out : undefined;
-	};
-	const dict = (x: unknown, max: number): Record<string, string> | undefined => {
-		if (!x || typeof x !== "object" || Array.isArray(x)) return undefined;
-		const out: Record<string, string> = {};
-		for (const [k, val] of Object.entries(x as Record<string, unknown>).slice(0, max)) {
-			if (k.length > 0 && k.length <= 96 && typeof val === "string" && val.length > 0 && val.length <= 120) {
-				out[k] = val;
-			}
-		}
-		return Object.keys(out).length ? out : undefined;
-	};
-	const BRAND_NEW = "host:brand";
-	const isBrandOld = (id: string): boolean => id === "host:brand-logo" || id === "host:brand-name";
-	const mapBrandList = (list: string[] | undefined): string[] | undefined => {
-		if (!list) return undefined;
-		const out: string[] = [];
-		for (const id of list) {
-			const mapped = isBrandOld(id) ? BRAND_NEW : id;
-			if (!out.includes(mapped)) out.push(mapped);
-		}
-		return out.length ? out : undefined;
-	};
-	const foldBrandDict = (
-		src: Record<string, string> | undefined,
-		logoFirst: boolean,
-	): Record<string, string> | undefined => {
-		if (!src) return undefined;
-		const out: Record<string, string> = {};
-		for (const [k, val] of Object.entries(src)) {
-			if (isBrandOld(k)) continue;
-			out[k] = val;
-		}
-		if (out[BRAND_NEW] === undefined) {
-			const picked = logoFirst
-				? (src["host:brand-logo"] ?? src["host:brand-name"])
-				: (src["host:brand-name"] ?? src["host:brand-logo"]);
-			if (picked !== undefined) out[BRAND_NEW] = picked;
-		}
-		return Object.keys(out).length ? out : undefined;
-	};
-	const hidden = mapBrandList(arr(o.hidden, 200));
-	const shown = mapBrandList(arr(o.shown, 200));
-	const order = mapBrandList(arr(o.order, 200));
-	const groups = foldBrandDict(dict(o.groups, 200), true);
-	const labels = foldBrandDict(dict(o.labels, 200), false);
-	let align: Record<string, UiAlign> | undefined;
-	if (o.align && typeof o.align === "object" && !Array.isArray(o.align)) {
-		align = {};
-		for (const [k, val] of Object.entries(o.align as Record<string, unknown>).slice(0, 200)) {
-			if (k.length > 0 && k.length <= 96 && (val === "start" || val === "center" || val === "end")) {
-				align[k] = val;
-			}
-		}
-		if (Object.keys(align).length === 0) align = undefined;
-	}
-	if (align && ("host:brand-logo" in align || "host:brand-name" in align)) {
-		const out: Record<string, UiAlign> = {};
-		for (const [k, val] of Object.entries(align)) {
-			if (k === "host:brand-logo" || k === "host:brand-name") continue;
-			out[k] = val;
-		}
-		if (out[BRAND_NEW] === undefined) {
-			const picked = align["host:brand-logo"] ?? align["host:brand-name"];
-			if (picked !== undefined) out[BRAND_NEW] = picked;
-		}
-		align = Object.keys(out).length ? out : undefined;
-	}
-	const topbarText = typeof o.topbarText === "boolean" ? (o.topbarText as boolean) : undefined;
-	const sideDockFloat = typeof o.sideDockFloat === "boolean" ? (o.sideDockFloat as boolean) : undefined;
-	let slots: Record<string, UiSlotId> | undefined;
-	if (o.slots && typeof o.slots === "object" && !Array.isArray(o.slots)) {
-		slots = {};
-		for (const [k, val] of Object.entries(o.slots as Record<string, unknown>).slice(0, 200)) {
-			if (k.length > 0 && k.length <= 96 && typeof val === "string" && UI_SLOTS.has(val)) {
-				slots[k] = val as UiSlotId;
-			}
-		}
-		if (Object.keys(slots).length === 0) slots = undefined;
-	}
-	if (slots && ("host:brand-logo" in slots || "host:brand-name" in slots)) {
-		const out: Record<string, UiSlotId> = {};
-		for (const [k, val] of Object.entries(slots)) {
-			if (k === "host:brand-logo" || k === "host:brand-name") continue;
-			out[k] = val;
-		}
-		if (out[BRAND_NEW] === undefined) {
-			const picked = slots["host:brand-logo"] ?? slots["host:brand-name"];
-			if (picked !== undefined) out[BRAND_NEW] = picked;
-		}
-		slots = Object.keys(out).length ? out : undefined;
-	}
-	return {
-		...(hidden ? { hidden } : {}),
-		...(shown ? { shown } : {}),
-		...(order ? { order } : {}),
-		...(groups ? { groups } : {}),
-		...(align ? { align } : {}),
-		...(labels ? { labels } : {}),
-		...(topbarText !== undefined ? { topbarText } : {}),
-		...(sideDockFloat !== undefined ? { sideDockFloat } : {}),
-		...(slots ? { slots } : {}),
-	};
-}
-
-export const DEFAULT_UI_LAYOUT: UiLayoutPrefs = Object.freeze({
-	hidden: [
-		"host:browser",
-		"host:sound",
-		"host:language",
-		"notes:__view",
-		"voice-input:camera",
-		"host:update",
-		"host:new-ephemeral-chat",
-		"host:open-project",
-		"host:search",
-		"browser-use:__view",
-		"office:__view",
-	],
-	shown: [
-		"host:cwd",
-		"host:tasks",
-		"host:chat",
-		"host:settings",
-		"notes:toggle",
-		"host:github",
-		"run-trace:__view",
-		"host:files",
-		"host:history",
-		"host:theme",
-		"pm2-manager:__view",
-		"sftp:__view",
-		"webmail:__view",
-		"host:terminal",
-		"image-gen:__view",
-		"image-toolkit:__view",
-		"host:brand",
-		"doubao-tts:__view",
-		"tts:__view",
-		"approval-gate:__view",
-		"tunnel:__view",
-		"legado-web:__view",
-		"vscode-editor:__view",
-		"qq:__view",
-		"office-preview:__view",
-		"univer-office:__view",
-		"office:__view",
-		"bili-scroll:__view",
-		"wechat-ilink:__view",
-	],
-	order: [
-		"notes:__view",
-		"host:msg-copy",
-		"host:msg-copy-text",
-		"host:msg-copy-markdown",
-		"host:msg-copy-image",
-		"host:msg-edit-reask",
-		"host:history",
-		"host:files",
-		"host:composer-upload",
-		"voice-input:mic",
-		"voice-input:camera",
-		"host:composer-templates",
-		"host:composer-model",
-		"host:composer-thinking",
-		"host:composer-send",
-		"pm2-manager:open-manager",
-		"host:github",
-		"host:host-metrics",
-		"host:cwd",
-		"host:conn",
-		"host:ctx",
-		"host:msg-count",
-		"host:cost",
-		"host:cache",
-		"sol-savings:sol-savings-badge",
-		"host:status-delegate",
-		"host:working",
-		"host:plugin-status",
-		"notes:toggle",
-		"host:engine",
-		"vscode-editor:__view",
-		"approval-gate:__view",
-		"legado-web:__view",
-		"tunnel:__view",
-		"image-toolkit:__view",
-		"run-trace:__view",
-		"wallpaper-engine:toggle",
-		"feishu:feishu-open",
-		"dingtalk:dingtalk-open",
-		"telegram:telegram-open",
-		"wecom:wecom-open",
-		"discord:discord-open",
-		"whatsapp:whatsapp-open",
-		"slack:slack-open",
-		"qq:qq-open",
-		"imessage:imessage-open",
-		"matrix:matrix-open",
-		"tts:__view",
-		"host:zen-mode",
-		"wechat-ilink:__view",
-		"office:__view",
-		"sftp:__view",
-		"webmail:__view",
-		"host:new-sandbox",
-		"bili-scroll:__view",
-		"qq:__view",
-		"host:canvas",
-		"live2d:toggle",
-		"host:brand",
-		"host:new-chat",
-		"host:chat",
-		"host:terminal",
-		"host:git",
-		"host:theme",
-		"host:plugins",
-		"host:tasks",
-		"host:settings",
-	],
-	align: {
-		"host:chat": "start",
-		"host:history": "start",
-		"host:new-chat": "start",
-		"host:files": "start",
-		"host:open-project": "center",
-		"notes:toggle": "start",
-		"host:new-ephemeral-chat": "center",
-		"host:terminal": "start",
-		"host:git": "start",
-		"host:plugins": "start",
-		"run-trace:__view": "end",
-		"host:github": "end",
-		"host:update": "center",
-		"host:theme": "start",
-		"host:language": "center",
-		"host:sound": "center",
-		"host:settings": "start",
-		"host:tasks": "start",
-		"host:browser": "center",
-		"host:search": "center",
-		"host:brand": "start",
-		"host:conn": "start",
-		"host:msg-count": "start",
-		"office:__view": "end",
-	} as Record<string, UiAlign>,
-	topbarText: false,
-	sideDockFloat: false,
-	slots: {
-		"host:chat": "topbar.primary",
-		"host:conn": "bottombar",
-		"host:working": "bottombar",
-		"host:plugin-status": "bottombar",
-		"host:ctx": "bottombar",
-		"host:msg-count": "bottombar",
-		"notes:toggle": "bottombar",
-		"host:github": "bottombar",
-		"host:engine": "bottombar",
-		"sftp:__view": "topbar.primary",
-		"office:__view": "topbar.primary",
-	} as Record<string, UiSlotId>,
-});
-
-export function normalizeSkillList(v: unknown): string[] {
-	return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
-}
-
-export const DEFAULT_SKILLS_CATALOG_MAX_DESC = 250;
-export const DEFAULT_SKILLS_CATALOG_BUDGET = 20000;
-export const DEFAULT_SKILLS_MAX_FILE_BYTES = 8192;
-export const DEFAULT_SKILLS_FULL_TEXT_MAX_BYTES = 32768;
-export const MAX_SKILLS_MAX_FILE_BYTES = 1024 * 1024;
-export const MAX_SKILLS_FULL_TEXT_MAX_BYTES = 4 * 1024 * 1024;
-
-export function normalizeSkillsMaxFileBytes(v: unknown): number {
-	if (typeof v === "number" && Number.isFinite(v) && v >= 0) {
-		return Math.min(Math.floor(v), MAX_SKILLS_MAX_FILE_BYTES);
-	}
-	return DEFAULT_SKILLS_MAX_FILE_BYTES;
-}
-
-export function normalizeSkillsFullTextMaxBytes(v: unknown): number {
-	if (typeof v === "number" && Number.isFinite(v) && v >= 0) {
-		return Math.min(Math.floor(v), MAX_SKILLS_FULL_TEXT_MAX_BYTES);
-	}
-	return DEFAULT_SKILLS_FULL_TEXT_MAX_BYTES;
-}
-
-export function normalizeSkillsCatalogMaxDesc(v: unknown): number {
-	if (typeof v === "number" && Number.isFinite(v) && v >= 0) {
-		return Math.floor(v);
-	}
-	return DEFAULT_SKILLS_CATALOG_MAX_DESC;
-}
-
-export function normalizeSkillsCatalogBudget(v: unknown): number {
-	if (typeof v === "number" && Number.isFinite(v) && v >= 0) {
-		return Math.floor(v);
-	}
-	return DEFAULT_SKILLS_CATALOG_BUDGET;
-}
-
-/**
- * 延迟加载总闸的出厂默认：**开**（2026-11 产品决定，按当前维护者的工具配置定稿）。
- * 部署级可用环境变量 `PI_WEB_TOOL_LAZY_LOADING` 覆盖（1/true/on/yes → 开，0/false/off/no → 关），
- * 只作默认值：用户已存盘的设置优先。名单为空时开与不开等价（没有任何工具可加载）。
- */
-export const DEFAULT_TOOL_LAZY_LOADING = (() => {
-	const v = (process.env.PI_WEB_TOOL_LAZY_LOADING ?? "").trim().toLowerCase();
-	if (!v) return true;
-	return v === "1" || v === "true" || v === "on" || v === "yes";
-})();
-
-export const DEFAULT_CODEMODE_MODE: "on" | "only" = "on";
-export const DEFAULT_CODEMODE_INLINE_BUDGET = 3000;
-
-export function normalizeCodemodeMode(v: unknown): "on" | "only" {
-	return v === "only" ? "only" : "on";
-}
-
-export function normalizeCodemodeInlineBudget(v: unknown): number {
-	if (typeof v === "number" && Number.isFinite(v) && v > 0) {
-		return Math.floor(v);
-	}
-	return DEFAULT_CODEMODE_INLINE_BUDGET;
-}
-
-export interface ClientSettings {
-	promptMode: PromptMode;
-	customSystemPrompt: string;
-	promptTemplate: string;
-	promptOverrides: Record<string, string>;
-	promptDisabled: string[];
-	_promptPluginDevConfigured?: boolean;
-	toolPromptOverrides: ToolPromptOverrideMap;
-	disabledSkills: string[];
-	disabledExtensions: string[];
-	nativeCliInheritModel: NativeCliInheritModel;
-	terminalToolsEnabled: boolean;
-	terminalBash: boolean;
-	terminalBashIdleMs: number;
-	terminalBashMaxForegroundMs: number;
-	toolWatchdogTimeoutMs: number;
-	readDirEnabled: boolean;
-	bgAutoCleanupMin: number;
-	toolLazyLoading: boolean;
-	codemodeMode: "on" | "only";
-	codemodeInlineBudget: number;
-	disabledAgentTools: string[];
-	/** 按需列表：列内工具直接关闭（`effectiveDisabledAgentTools` 取并集）。 */
-	toolOnDemandTools: string[];
-	disabledPluginTools?: string[];
-	questionnaireEnabled: boolean;
-	questionPresentation?: "queue" | "all" | "manual";
-	toolApprovalPresentation?: "queue" | "all" | "manual";
-	questionTimeoutSeconds?: number;
-	toolApprovalEnabled: boolean;
-	parallelReminderEnabled: boolean;
-	goalModeEnabled: boolean;
-	chatUploadMaxMb?: number;
-	workspaceUploadMaxMb?: number;
-	folderUploadMaxMb?: number;
-	visionBridgeEnabled: boolean;
-	visionBridgeModel: string | null;
-	visionBridgePromptMode: PromptMode;
-	visionBridgePrompt: string;
-	scmCommitMsgPromptMode: PromptMode;
-	scmCommitMsgPrompt: string;
-	quickAskEnabled: boolean;
-	quickAskModel: string | null;
-	quickAskThinking: ThinkingLevel;
-	botDraftModel: BotDraftSettings["botDraftModel"];
-	botDraftThinking: BotDraftSettings["botDraftThinking"];
-	quickAskSystemPrompt: string;
-	quickAskExplainPrompt: string;
-	quickAskTranslateModel: QuickAskSettings["quickAskTranslateModel"];
-	quickAskTranslateEnabled: QuickAskSettings["quickAskTranslateEnabled"];
-	quickAskTranslateTarget: QuickAskSettings["quickAskTranslateTarget"];
-	quickAskTranslateStyle: QuickAskSettings["quickAskTranslateStyle"];
-	quickAskTranslatePrompt: QuickAskSettings["quickAskTranslatePrompt"];
-	quickAskReferenceMenus: QuickAskSettings["quickAskReferenceMenus"];
-	quickAskConversationScope: QuickAskSettings["quickAskConversationScope"];
-	quickAskFolderScope: QuickAskSettings["quickAskFolderScope"];
-	planModePromptMode: PromptMode;
-	planModePrompt: string;
-	reviewPrompt: string;
-	reviewDisabledSkills: string[];
-	disabledPlugins?: string[];
-	uiLayout?: UiLayoutPrefs;
-	thinkingWrap: boolean;
-	devNoCache?: boolean;
-	autoReload?: boolean;
-	toolsWrap: boolean;
-	toolImagesEnabled: boolean;
-	keepRecentMessages: number;
-	reversePagination?: boolean;
-	showForkedParentSessions?: boolean;
-	retainFinishedConversations?: boolean;
-	openRecentSessionOnProjectSwitch?: boolean;
-	skillsFullText: string[];
-	skillsCatalogMaxDesc: number;
-	skillsCatalogShowLocation: boolean;
-	skillsCatalogBudget: number;
-	skillsMaxFileBytes: number;
-	skillsFullTextMaxBytes: number;
-	subagentDefaultModel?: string | null;
-	subagentMaxDepth?: number;
-	subagentAutoWakeMaxTurns?: number;
-	steeringMode: QueueMode;
-	followUpMode: QueueMode;
-	retryMaxAttempts: number;
-	softCapTokens: number;
-	softCapByModel: Record<string, number>;
-	autoCompactionInstructions?: string;
-	quickPhrases: string[];
-	quickPhrasesEnabled: boolean;
-	minimalNewChat: boolean;
-	preserveDraftAcrossConversations: boolean;
-	defaultAgentPreset?: string;
-	defaultPermissionPreset?: string;
-	/** Claude Code engine: permission mode surfaced in Settings (env remains the fallback). */
-	claudePermissionMode?: string;
-}
-
-export const DEFAULT_DARK_MINIMAL_SETTINGS: ClientSettings = Object.freeze({
-	promptMode: "append",
-	customSystemPrompt:
-		"回答尽量简短：先给结论，再给必要细节；不要复述我的问题，不要写“好的/当然可以”这类开场白。代码只在必要时给完整片段。",
-	promptTemplate: "",
-	promptOverrides: {
-		append:
-			"使用gh fnm uv\npr和issue处理完要回复 并且关闭, 分支合并之后就删除\n处理问题时 跳出“修补表象、头痛医头”的打地鼠视角 寻找根本的解决办法",
-	},
-	promptDisabled: ["plugin_dev"],
-	_promptPluginDevConfigured: false,
-	toolPromptOverrides: {},
-	disabledSkills: [],
-	disabledExtensions: [],
-	disabledAgentTools: [
-		"powershell",
-		"ls",
-		"delegate_task",
-		"phone",
-		"patch",
-		"lsp",
-		"eval",
-		"tool_search",
-		"mcp_manage",
-		"sandbox",
-		"worktree",
-		"canvas",
-	],
-	toolOnDemandTools: [
-		"terminal",
-		"browser_page",
-		"browser_script",
-		"browser_design",
-		"agent_bot",
-		"schedule",
-		"compact_context",
-	],
-	disabledPluginTools: [
-		"notes_add",
-		"notes_list",
-		"notes_reminder",
-		"notes_todo",
-		"notes_update",
-		"transcribe_audio",
-		"mail",
-		"sftp",
-		"image_watermark",
-		"image_transform",
-		"image_pick_color",
-		"image_info",
-		"image_config_service",
-		"image_compress",
-		"doubao_tts",
-		"db_connections",
-		"db_databases",
-		"db_query",
-		"db_redis_cmd",
-		"db_redis_get",
-		"db_redis_keys",
-		"db_rows",
-		"db_schema",
-		"db_tables",
-		"image_services",
-		"image_generate",
-		"browser_use",
-		"live2d",
-		"live_preview",
-		"matrix",
-		"music_control",
-		"pm2",
-		"qq",
-		"quota_status",
-		"session_migrate_export",
-		"session_migrate_from_jsonl",
-		"session_migrate_import",
-		"session_migrate_scan",
-		"slack",
-		"telegram",
-		"tunnel_fetch",
-		"wecom",
-		"whatsapp",
-		"dingtalk",
-		"discord",
-		"feishu",
-		"legado_book_sources",
-		"legado_rules",
-		"imessage",
-		"legado_source_probe",
-		"legado_run_rule",
-		"bili_ask",
-		"bili_comments",
-		"bili_deepen",
-		"bili_delivery",
-		"bili_dm_messages",
-		"bili_dm_sessions",
-		"bili_duty_run",
-		"bili_fav_add",
-		"bili_fav_folders",
-		"bili_hot_videos",
-		"bili_index",
-		"bili_login_poll",
-		"bili_login_start",
-		"bili_rank",
-		"bili_related",
-		"bili_reply",
-		"bili_resolve_uid",
-		"bili_search",
-		"bili_send_message",
-		"bili_status",
-		"bili_subtitle",
-		"bili_taste",
-		"bili_up_videos",
-		"bili_video_content",
-		"bili_video_info",
-		"bili_whoami",
-		"stroll_ask",
-		"stroll_comments",
-		"stroll_deepen",
-		"stroll_delivery",
-		"stroll_dm_messages",
-		"stroll_dm_sessions",
-		"stroll_duty_run",
-		"stroll_fav_add",
-		"stroll_fav_folders",
-		"stroll_hot_videos",
-		"stroll_index",
-		"stroll_login_poll",
-		"stroll_login_start",
-		"stroll_rank",
-		"stroll_related",
-		"stroll_reply",
-		"stroll_resolve_uid",
-		"stroll_search",
-		"stroll_send_message",
-		"stroll_status",
-		"stroll_subtitle",
-		"stroll_taste",
-		"stroll_up_videos",
-		"stroll_video_content",
-		"stroll_video_info",
-		"stroll_whoami",
-		"tts",
-		"office",
-		"desktop_click",
-		"desktop_drag",
-		"desktop_elements",
-		"desktop_key",
-		"desktop_screenshot",
-		"desktop_scroll",
-		"desktop_type",
-		"desktop_window",
-		"wechat_send",
-		"remote_term",
-		"notes",
-		"frp",
-		"web_capture_state",
-		"web_capture_log",
-		"web_capture_steps",
-		"web_capture_note",
-		"web_capture_clear",
-		"web_capture_report",
-	],
-	// Native CLIs inherit the conversation's model by default, so claude/codex need no own login;
-	// agy only accepts its own model names, so it stays opt-in.
-	nativeCliInheritModel: { claude: true, codex: true },
-	terminalToolsEnabled: false,
-	terminalBash: false,
-	terminalBashIdleMs: 15_000,
-	terminalBashMaxForegroundMs: 60_000,
-	toolWatchdogTimeoutMs: DEFAULT_TOOL_WATCHDOG_TIMEOUT_MS,
-	readDirEnabled: true,
-	bgAutoCleanupMin: 0,
-	toolLazyLoading: DEFAULT_TOOL_LAZY_LOADING,
-	codemodeMode: "on",
-	codemodeInlineBudget: 3000,
-	toolApprovalEnabled: true,
-	questionnaireEnabled: true,
-	questionPresentation: "queue",
-	toolApprovalPresentation: "all",
-	questionTimeoutSeconds: 240,
-	goalModeEnabled: false,
-	parallelReminderEnabled: true,
-	thinkingWrap: false,
-	toolsWrap: true,
-	toolImagesEnabled: true,
-	keepRecentMessages: 15,
-	reversePagination: false,
-	showForkedParentSessions: true,
-	retainFinishedConversations: false,
-	openRecentSessionOnProjectSwitch: true,
-	skillsFullText: [],
-	skillsCatalogMaxDesc: 250,
-	skillsCatalogShowLocation: false,
-	skillsCatalogBudget: 20000,
-	skillsMaxFileBytes: 8192,
-	skillsFullTextMaxBytes: 32768,
-	chatUploadMaxMb: 20,
-	workspaceUploadMaxMb: 100,
-	folderUploadMaxMb: 32,
-	visionBridgeEnabled: true,
-	visionBridgeModel: null,
-	visionBridgePromptMode: "append",
-	visionBridgePrompt: "",
-	scmCommitMsgPromptMode: "append",
-	scmCommitMsgPrompt: "",
-	quickAskEnabled: true,
-	quickAskModel: null,
-	quickAskThinking: "off",
-	botDraftModel: null,
-	botDraftThinking: "off",
-	quickAskSystemPrompt: "",
-	quickAskExplainPrompt: "解释下: {{input}}",
-	quickAskTranslateModel: null,
-	quickAskTranslateEnabled: true,
-	quickAskTranslateTarget: "auto",
-	quickAskTranslateStyle: "natural",
-	quickAskTranslatePrompt: "将以下文字翻译成{{targetLanguage}}，只输出译文，保留代码与专有名词。\n{{input}}",
-	quickAskReferenceMenus: true,
-	quickAskConversationScope: "recent",
-	quickAskFolderScope: "listing",
-	planModePromptMode: "append",
-	planModePrompt: "",
-	subagentDefaultModel: null,
-	subagentMaxDepth: 0,
-	subagentAutoWakeMaxTurns: 5,
-	steeringMode: "all",
-	followUpMode: "all",
-	retryMaxAttempts: 3,
-	softCapTokens: 0,
-	softCapByModel: {},
-	autoCompactionInstructions: "",
-	quickPhrases: ["继续", "上传发布", "上传github", "处理pr", "处理issue", "还有更好的方式吗", "关闭回复issue"],
-	quickPhrasesEnabled: true,
-	minimalNewChat: false,
-	preserveDraftAcrossConversations: false,
-	reviewPrompt: "",
-	reviewDisabledSkills: ["reverse-engineer-anything"],
-	disabledPlugins: [
-		"approval-gate",
-		"db-client",
-		"dingtalk",
-		"discord",
-		"feishu",
-		"image-toolkit",
-		"imessage",
-		"live-preview",
-		"matrix",
-		"mermaid",
-		"pm2-manager",
-		"run-trace",
-		"session-migrate",
-		"slack",
-		"telegram",
-		"tunnel",
-		"vscode-editor",
-		"wallpaper-engine",
-		"wecom",
-		"whatsapp",
-		"legado-web",
-		"webmail",
-	],
-	uiLayout: DEFAULT_UI_LAYOUT,
-	defaultAgentPreset: "standard",
-	defaultPermissionPreset: "workspace-write-never",
-});
-
-export const DEFAULT_CLIENT_SETTINGS: ClientSettings = DEFAULT_DARK_MINIMAL_SETTINGS;
-
-export interface SettingsPreset extends Partial<ClientSettings> {
-	name: string;
-	plugins?: import("./protocol.js").UiPresetPluginDependency[];
 }
 
 export function settingsPresetToUi(p: SettingsPreset): import("./protocol.js").UiSettingsPreset {
@@ -939,77 +191,11 @@ export function normalizeWorkspaceRoots(v: unknown): string[] {
 	return out;
 }
 
-export interface MarkerSettings {
-	/** 已关闭的标记名。全局状态由此派生：任意一个标记开着 = 全局启用，全部关闭 = 全局关闭。 */
-	disabledMarkers: string[];
-}
-
-/** 出厂默认关闭的内联标记（单源：客户端状态默认值、MarkerService 均取此处）。 */
-export const DEFAULT_DISABLED_MARKERS: readonly string[] = ["notify", "action", "suggest"];
-
-export interface ClientState {
-	lastCwd?: string;
-	projects: { path: string; lastUsed: number }[];
-	goalPrefs?: {
-		reviewModel: string | null;
-		maxRounds: number;
-		locked: boolean;
-		execModel?: string | null;
-	};
-	settings?: ClientSettings;
-	presets?: SettingsPreset[];
-	interrupted?: { title: string; cwd: string; at: number; sessionFile?: string }[];
-	removedProjects?: string[];
-	workspaceRoots?: Record<string, string[]>;
-	projectProviderKeys?: Record<string, Record<string, string>>;
-	projectModels?: Record<string, string>;
-	engineProjectModels?: Record<string, Record<string, string>>;
-	defaultModel?: string;
-	defaultModels?: Record<string, string>;
-	defaultProviderKeys?: Record<string, string>;
-	markers?: MarkerSettings;
-	pinnedSessions?: Record<string, string[]>;
-	sessionTitles?: Record<string, Record<string, string>>;
-	locale?: string;
-	engine?: EngineId;
-	defaultEngine?: EngineId;
-	lastActive?: number;
-}
-
-export function normalizePathKey(p: string): string {
-	if (p.startsWith("ssh://")) {
-		return p;
-	}
-	try {
-		if (process.platform === "win32") {
-			return resolve(p).toLowerCase();
-		}
-		if (/^[a-zA-Z]:[\\/]/.test(p)) {
-			const drive = p.slice(0, 2).toLowerCase();
-			// 尾部斜杠也要归一：win32 走 resolve() 已经去掉了，这条非 win32 分支是自己拼的，
-			// 留着会让 "e:/work/p" 与 "E:\\work\\p\\" 被当成两个目录（cwd 比对 / 缓存键 / 去重全分叉）。
-			const rest = p.slice(2).replace(/\\/g, "/").replace(/\/+/g, "/").replace(/\/+$/, "");
-			return (drive + rest).toLowerCase();
-		}
-		return resolve(p);
-	} catch {
-		return process.platform === "win32" ? p.toLowerCase() : p;
-	}
-}
-
 export const CLIENT_STATE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 export const MAX_TRACKED_CLIENTS = 50;
-export const RECENT_PROJECTS_MAX = 100;
 
 export const CLIENT_STATE_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
-
-export interface SharedSettingsChange {
-	readonly version: number;
-	readonly clientId: string;
-	readonly before: ClientSettings;
-	readonly settings: ClientSettings;
-}
 
 function freezeSettings<T>(value: T): T {
 	if (value && typeof value === "object" && !Object.isFrozen(value)) {
@@ -1019,8 +205,20 @@ function freezeSettings<T>(value: T): T {
 	return value;
 }
 
+function isStateRecord(value: unknown): value is Record<string, ClientState> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * 中断续跑的时效上限：超过这个时长的中断记录不再自动续跑，只提示手动恢复
+ * （避免重启后把很久以前的中断重放成新回合）。
+ */
+export const INTERRUPTED_RESUME_TTL_MS = 12 * 60 * 60 * 1000;
+
 export class ClientStateStore {
 	private cache: Record<string, ClientState> | null = null;
+	/** 原文件读不出来时置位：读不到 ≠ 没有内容，本次运行一律不写盘，避免把读不到的原文件覆盖成空壳。 */
+	private writeBlocked = false;
 	private settingsVersion = 0;
 	private settingsSnapshot: ClientSettings | undefined;
 	private readonly settingsListeners = new Set<(change: SharedSettingsChange) => void | Promise<void>>();
@@ -1055,11 +253,30 @@ export class ClientStateStore {
 			this.sweepStaleClientsIfNeeded();
 			return this.cache;
 		}
+		let raw: string | undefined;
 		try {
-			const parsed = JSON.parse(readFileSync(this.filePath, "utf8")) as Record<string, ClientState>;
-			this.cache = parsed && typeof parsed === "object" ? parsed : {};
-		} catch {
-			this.cache = {};
+			// 瞬时占用（Windows 杀毒 / 索引器持句柄）由退避重试消化；ENOENT 原样抛出，那才是真的「从没存过」。
+			raw = readFileSyncRetry(this.filePath);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+				// 读不出来时既备份不了也拿不到原文：再按空库写盘就是销毁用户设置，只能让本次运行只读。
+				this.writeBlocked = true;
+				console.error(`[client-state] 读取 ${this.filePath} 失败，本次以空设置启动并停止写盘（原文件保持不动）`, error);
+			}
+			raw = undefined;
+		}
+		this.cache = {};
+		if (raw !== undefined) {
+			try {
+				const parsed: unknown = JSON.parse(raw);
+				if (isStateRecord(parsed)) {
+					this.cache = parsed;
+				} else {
+					this.preserveUnreadable(raw, new Error(`顶层类型不可用：${Array.isArray(parsed) ? "array" : typeof parsed}`));
+				}
+			} catch (error) {
+				this.preserveUnreadable(raw, error);
+			}
 		}
 		let migrated = false;
 		const globalState = (this.cache[ClientStateStore.GLOBAL_SETTINGS_KEY] ??= { projects: [] });
@@ -1138,7 +355,29 @@ export class ClientStateStore {
 		if (state) state.lastActive = Date.now();
 	}
 
+	/**
+	 * 解析失败/结构不认识时不能直接降级成空库——下一次 save 会把用户全部设置覆盖掉。
+	 * 先把原文件改名留存（与 `composer-drafts` / `model-admin` 同一套 `.corrupt-<ts>` 约定：改名而非拷贝，
+	 * 免得下一次启动又对同一个坏文件留第二份副本），再做空库启动；写盘不禁用——备份已落盘，可写才不会
+	 * 让整个设置面板跟着失效。
+	 */
+	private preserveUnreadable(raw: string, error: unknown): void {
+		if (!raw.trim()) return; // 0 字节 / 全空白：没有内容可救，也不留空副本
+		const backup = `${this.filePath}.corrupt-${Date.now()}`;
+		try {
+			renameSync(this.filePath, backup);
+			console.error(`[client-state] ${this.filePath} 无法解析，已改名留存到 ${backup}，本次以空设置启动`, error);
+		} catch (backupError) {
+			console.error(`[client-state] ${this.filePath} 无法解析且无法留存，下一次保存会覆盖原文件`, backupError);
+		}
+	}
+
 	private save(): void {
+		// 备份已完成（见 preserveUnreadable）才允许继续写；读不到原文件的场景没备份可做，
+		// 只能拒绝覆盖并如实报错——不许把“没写盘”装成保存成功。
+		if (this.writeBlocked) {
+			throw new Error(`配置文件读取失败，本次运行不写盘以避免覆盖：${this.filePath}`);
+		}
 		try {
 			writeJsonAtomicSync(this.filePath, this.cache);
 		} catch (error) {
@@ -1391,6 +630,29 @@ export class ClientStateStore {
 		this.save();
 	}
 
+	/**
+	 * 只读中断列表：续跑链路以「成功才 ack」为准，所以取用与删除必须分开
+	 * （`takeInterrupted` 是旧的「取完即清」语义，不再用于续跑）。
+	 */
+	listInterrupted(clientId: string): NonNullable<ClientState["interrupted"]> {
+		const list = this.load()[clientId]?.interrupted;
+		return list?.length ? structuredClone(list) : [];
+	}
+
+	/** 按 `sessionFile` 精确剔除已成功续跑的记录（`""` 代表没有 sessionFile 的那类）。 */
+	dropInterrupted(clientId: string, sessionFiles: string[]): void {
+		const all = this.load();
+		const state = all[clientId];
+		if (!state?.interrupted?.length || sessionFiles.length === 0) return;
+		const drop = new Set(sessionFiles);
+		const kept = state.interrupted.filter((entry) => !drop.has(entry.sessionFile ?? ""));
+		if (kept.length === state.interrupted.length) return;
+		this.touchClient(all, clientId);
+		if (kept.length > 0) state.interrupted = kept;
+		else delete state.interrupted;
+		this.save();
+	}
+
 	takeInterrupted(clientId: string): ClientState["interrupted"] {
 		const all = this.load();
 		const state = all[clientId];
@@ -1551,7 +813,16 @@ export class ClientStateStore {
 		const before = this.getSettingsSnapshot(_clientId);
 		const all = this.load();
 		const state = (all[ClientStateStore.GLOBAL_SETTINGS_KEY] ??= { projects: [] });
-		const cur = state.settings ?? ({} as ClientSettings);
+		/**
+		 * 生效设置打底、磁盘现值覆盖：磁盘上缺的键回退到**当前生效值**（不是 `[]` / `undefined`）。
+		 *
+		 * `readSettings` 的「老文件不补默认」语义是有意的（`stored ? undefined : DEFAULT`），所以磁盘
+		 * 上「没这个键」不等于「显式设成空」：拿裸磁盘 partial 当 `cur` 会把缺失键写成 `[]`——例如
+		 * 出厂后第一次 `set_settings` 就把 `toolOnDemandTools` 清空（重量级工具从此常驻）、
+		 * 把 `disabledPluginTools` 清空（出厂默认关掉的插件工具全开）。
+		 * 磁盘有值时仍以磁盘现值为准（legacy 形状的 `disabledAgentTools` 由这里的覆盖带着走）。
+		 */
+		const cur = { ...before, ...state.settings } as Partial<ClientSettings> & Record<string, unknown>;
 		state.settings = {
 			promptMode: settings.promptMode ?? cur.promptMode ?? "append",
 			customSystemPrompt: settings.customSystemPrompt ?? cur.customSystemPrompt ?? "",

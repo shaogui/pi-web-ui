@@ -1,6 +1,21 @@
-[English](./development.en.md) · **简体中文** · [繁體中文](./development.zh-TW.md)
-
 # 开发工作流
+
+## 目录
+
+- [官方供应商](#官方供应商)
+- [提示词模板命令](#提示词模板命令)
+- [上下文用量明细](#上下文用量明细)
+- [常用命令](#常用命令)
+- [更新本地桌面 app（macOS）](#更新本地桌面-appmacos)
+- [命令执行防卡死](#命令执行防卡死)
+- [CI](#ci)
+- [前端构建更新与旧页面](#前端构建更新与旧页面)
+- [TOTP 测试站（内置浏览器「TOTP 验证器」）](#totp-测试站内置浏览器totp-验证器)
+- [编码约定](#编码约定)
+- [文档约定：AGENTS.md 只做索引](#文档约定agentsmd-只做索引)
+- [斜杠命令目录](#斜杠命令目录)
+- [验证清单](#验证清单)
+- [测试规范](#测试规范)
 
 ## 官方供应商
 
@@ -112,6 +127,8 @@ Windows 上 `npx` / `npm` / `pnpm` / `yarn` 是 `.cmd` 垫片，直接 `spawn` �
 
 `--shell` 只在命令必须整行交给 shell 时用（`--shell "<整行命令>"`，必要时配 `--shell-bin`）。`--shell-bin auto` 在 Windows 下优先探测真 Git Bash（`C:\Program Files\Git\bin\bash.exe`），类 Unix 用 `bash -c`，因此 `cd /e/pi-web-ui && ...` 这类 POSIX 路径才不会被 `cmd.exe` 认错盘符；解释器也可以是 `powershell` / `pwsh`（走 `-NoProfile -NonInteractive -Command`）。
 
+**杀完必须复核，别「发完就宣布成功」**：`killPidTree` 自己 `catch {}` 吞错，`taskkill` / `SIGKILL` 又都是异步送达——发完立刻读状态会把成功误判成失败，不读就直接宣布成功则会把失败当成功。判定口径：`pidAlive()`（EPERM = 进程还在，只是没权限给它发信号）+ `waitForPidGone(pid)`（50ms 轮询，默认 2s）；范式见 `server/bg-servers.ts` 的 `stopProcess()`——确认退出才删条目并公告成功，确认不了就**保留条目**并发 `level:"error"` 通知（[#974](https://github.com/xing-shuyin/pi-web-ui/issues/974) §1）。POSIX 侧组杀（`kill(-pid)`）只对进程组组长有效，不是组长时退一步杀单个 pid，否则「停止后台任务」在 Linux/macOS 上永远杀不掉。
+
 ## CI
 
 GitHub Actions ubuntu-latest（`.github/workflows/ci.yml`，push/PR → main 触发）拆成四个并行 job：
@@ -132,6 +149,23 @@ GitHub Actions ubuntu-latest（`.github/workflows/ci.yml`，push/PR → main 触
 冒烟分层（CI 提速）：PR 跑 `--core` 快检子集（CORE，协议/安全/插件接线代表，2~4 分钟），push main + 每日 nightly（北京时间午夜）跑全量；`--retry-once` 让首轮失败重跑一次（标 FLAKY，重跑还挂才算真失败）。新测试默认进 ALL，跑得快（<20s）且稳才进 CORE（有 ALL↔CORE 同步守卫）。
 
 `dist/` 由跑器在开跑前**串行构建一次**（CI 已在 Build 步骤构建过，可用 `--no-build` 跳过）。用例侧一律走 `tests/lib/ensure-build.mjs`，**不要**自己 `execSync("npm run build")`：默认 4 worker 并行下，一个用例重写 `dist/` 时另一个正在 `spawn dist/server/index.js`，会出「测试插件没被激活」之类与被测逻辑无关的假红。
+
+### 进程卫生（残留 server 会跑出假绿/假红）
+
+冒烟里的坑不是「进程多」，而是**旧进程占着端口**：用例 `spawn` 的 server 一旦没被收干净，下一轮同端口跑时 `waitForPort`
+照样「就绪」，于是拿**上一轮的旧构建**跑出新代码的结论。修在跑器一处，用例不用各自再写 `freePort`：
+
+| 机制       | 行为                                                                                                                                                                                              |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 跑前清端口 | 并行模式下每个 worker 开跑前清自己的槽位端口；**只杀命令行像测试的进程**（用例脚本 / 仓库里的 `dist/server/index.js`），占着端口但不是测试进程的（`npm run dev`、别人的服务）直接判红，不替它背锅 |
+| 看门狗     | 单个用例默认 600s 内必须结束（`--timeout=<秒>` 可调），超时杀**进程树**并判红，runner 不会跟着挂死                                                                                                |
+| 中断清场   | `SIGINT` / `SIGTERM` / `SIGHUP` 与正常退出都把正在跑的用例连树杀掉，不留孤儿 server                                                                                                               |
+| 手工清场   | `node scripts/kill-test-servers.mjs`（默认 dry-run 列清单）/ `--kill` 真杀                                                                                                                        |
+
+判定口径在 `tests/lib/process-cleanup.mjs`（单一实现，`tests/lib/port-utils.mjs` 的 `freePort` 也转调它）：
+Windows 用 `taskkill /T` 杀整棵树（没有进程组，`process.kill(-pid)` 会静默失败并留下子进程）；
+**不按端口段盲杀**——同一台机器上可能还有别人的 `npm run dev` 或另一份测试在跑。
+守门单测：`tests/unit/smoke-runner-hygiene.test.ts`。
 
 ### 本地复刻 CI（`npm run ci:local`）
 
@@ -177,7 +211,7 @@ GitHub Actions ubuntu-latest（`.github/workflows/ci.yml`，push/PR → main 触
 - **lint（oxlint）**：`npm run lint` 必须零警告；`lint:fix` 只修机械项。`.oxlintrc.json` 关掉的三条是故意：`no-control-regex`（文件名清洗正则）、`unicorn/no-new-array` 与 `typescript/no-this-alias`（oxlint 忽略行内 disable 注释，改写法反而伤可读性）。广播循环的 `[...set]` 拷贝是故意的（处理器可能在 emit 中途退订），行内有注释，别“优化”掉。
 - **工具提示词（发给模型的工具定义）三处职责严格分开**：`description` = 做什么 + 副作用/边界；`promptSnippet` = 触发条件（进系统提示词 `Available tools` 列表，渲染为 `- name: snippet`，所以不写工具名前缀，≤80c）；`promptGuidelines` = 何时用 / 顺序 / 禁止 / 跨工具路由。**同一条信息只说一遍**：snippet 不复述 description、guideline 不复述 description、参数说明不复述主描述；同一个 schema 块（如 SSH 凭据、连接/库参数）被多个工具用时抽共享常量（所有工具 schema 同时在上下文里，重复就是纯浪费）。操作语法参考类工具（`patch-tool`）的 op 表是唯一文档位，不拆。守卫 `tests/unit/tool-prompt-hygiene.test.ts`（CI 必跑）：纯英文 + 长度上限 + snippet 前缀/复述检测 + 同文件同义重复检测。
 - **两种实现共用一套提示词时必须单源**：同一个工具有多条执行路径（如 bash 的原生/终端/分流）时，模型看的定义只应来自一个模块（`server/tool-prompts.ts`），分流器只覆盖 `execute`。被覆盖的那份仍会被无意识地维护——它永远不发送，只会漂移。
-- 新增协议消息 → 只改 server/protocol.ts（见 `docs/architecture-core.md`「协议单源」），再在两端 dispatch/onmessage switch 各加分支。
+- 新增协议消息 → 只改 packages/keel/src/protocol.ts（见 `docs/architecture-core.md`「协议单源」），再在两端 dispatch/onmessage switch 各加分支。
 - **宿主提供的包只能声明在 `peerDependencies`（`"*"`）**：pi 扩展加载器（`resource-loader.js` 的 `collectExtensionPackageWarnings`）只扫 `dependencies` —— 命中 `@earendil-works/pi-coding-agent` / `typebox` 就警告「装下的嵌套副本会绕开扩展加载器、搞出重复运行时模块」。本包同时是「pi 扩展」与「独立服务端/CLI」，服务端子进程真的要这两个包（`server/` 下 typebox 20+ 处引用、SDK 遍布全仓），`PI_WEB_SDK=bundled` 也需要自带副本 → 它们落在 `optionalDependencies`（npm 默认照装，加载器不看这个字段；见 `package.json`）。守卫：`tests/unit/extension-host-packages.test.ts`（谁搬回 `dependencies` 就红）。
 
 ## 文档约定：AGENTS.md 只做索引
@@ -210,6 +244,9 @@ GitHub Actions ubuntu-latest（`.github/workflows/ci.yml`，push/PR → main 触
 - **源码守卫保留明确职责**：架构、安全、资源契约，以及暂时缺少行为验证的已知回归可以静态检查；同一约束集中到一个守卫，避免跨文件重复检查同一段源码。
 - **删除重复项先核对替代关系**：生产路径、输入范围和约束强度须被保留测试覆盖；解析器还须保留有效样本数断言，避免全部跳过后假通过。不同边界仍需独立覆盖，不能只为减少 case 数合并。
 - **复用只读输入，隔离可变状态**：同套件扫描源码一次，昂贵基础 fixture 可以复制到每例独立目录；Git 的 `.git`、索引、浏览器 context 等可变资源不跨用例共享。保留 Vitest 默认模块隔离。
+
+- **测试不许绑死机器**：临时目录一律 `os.tmpdir()` 派生（单源 `tests/helpers/tmp.ts` 的 `makeTestTmpDir()`），仓库内文件从模块位置派生（`fileURLToPath(new URL("../..", import.meta.url))`，与 `process.cwd()` 无关），外部程序走发现逻辑（`tests/lib/chrome.mjs` 的 `CHROME_PATH`）。**禁**写死盘符（`E:/tmp`、`C:/Program Files/...`）——换个开发机就是整批 `ENOENT`，看着像代码坏了。假数据里的路径字符串（prompt 示例、期望输出）不受此限（守卫：`tests/unit/test-machine-independence.test.ts`）。
+- **等待异步链路用 `tests/helpers/settle.ts`**：`settle()` 在模块加载时抓住真实的 `setImmediate`，因此 `vi.useFakeTimers()` 下也能用；`for (i<12) await Promise.resolve()` 这类固定次数跳转在异步化之后不再可靠。
 
 `tests/unit/` 是历史目录名，里面还包含仓库扫描、真实 Git/CLI 与 Chromium 测试，不能都按「毫秒级纯函数」估算成本。优化先减少重复扫描、进程启动和过大的导入链，再用定向报告比较耗时；全量 CI 门禁保持覆盖。
 

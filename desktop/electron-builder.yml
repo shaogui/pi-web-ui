@@ -7,6 +7,8 @@ files:
   - dist/desktop
   - dist/browser
   - dist/server
+  # 壳与 server 共用的小工具（锁协议 / 隐藏控制台开关）：两边都从 dist/shared 引，少它安装包直接 MODULE_NOT_FOUND
+  - dist/shared
   - web/dist
   - themes
   - plugin-sdk
@@ -54,9 +56,17 @@ linux:
   target: AppImage
   icon: web/public/icons/icon-1024.png
 nsis:
+  # 安装器必须提权（实测：非提权启动会拿到低完整性令牌，安装目录不可写 →
+  # NSIS 报“不能打开要写入的文件：<目录>Uninstall …exe”，换任何目录都一样）。
+  # perMachine 是 NSIS 侧的提权开关；requestedExecutionLevel 只作用于应用 exe，别用那个。
+  perMachine: true
   oneClick: false
   allowToChangeInstallationDirectory: true
   artifactName: ${productName}-${version}-setup.${ext}
+  # 安装/卸载前先清场：关掉旧版主进程 + 命令行指向安装目录的 node 侧车
+  # （股票 CHECK_APP_RUNNING 看不见镜像在安装目录之外的系统 node 侧车，见 §十二）。
+  # 路径相对项目根目录（app-builder getResource 先找 buildResourcesDir 再找项目根）。
+  include: desktop/installer.nsh
 # MSI（可选目标，只有显式 `--win msi` 才出）：WiX 4 直接把 win-unpacked 压成安装包，不执行产物，
 # 所以本地 Windows 也能出——NSIS 那步本地要执行刚生成的 setup.exe 去生成卸载器，会被系统拦掉。
 # warningsAsErrors 必须关：msi target 默认带 WiX 的 -wx（警告当错误），一个 ICE 警告就整包失败。

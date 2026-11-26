@@ -1,15 +1,15 @@
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { pick, type ServerLang } from "./i18n.js";
-import type { AgentMessage } from "./serialize.js";
 import {
 	extractTouches,
 	formatTouchEntry,
 	formatTouchesCompact,
 	toolCallRefsOfContent,
-	type TouchedFile,
-	unionTouchLists,
 } from "./conversation-touches.js";
+import { toTranscriptInput, type TranscriptInputMessage } from "../packages/keel/src/transcript-input.js";
+
+export { toTranscriptInput, type TranscriptInputMessage };
 import type { ClaimView } from "./claim-store.js";
 
 export interface ConversationListEntry {
@@ -31,21 +31,7 @@ export interface HistorySessionEntry {
 	cwd: string;
 }
 
-export interface TranscriptInputMessage {
-	role: string;
-	content?: unknown;
-	toolName?: string;
-	isError?: boolean;
-	command?: string;
-	output?: string;
-	summary?: string;
-	details?: unknown;
-	timestamp?: number;
-	toolCalls?: { name: string; args?: unknown }[];
-}
-
 export interface ConversationReadHost {
-	readTouchSidecar?(id?: string, path?: string): TouchedFile[] | undefined;
 	listRunningConversations(): ConversationListEntry[];
 	readRunningConversation(
 		id: string,
@@ -60,30 +46,6 @@ export interface ConversationReadHost {
 		  }
 		| undefined
 	>;
-}
-
-function fillToolCalls(target: TranscriptInputMessage, content: unknown): void {
-	const refs = toolCallRefsOfContent(content);
-	if (refs.length > 0) target.toolCalls = refs;
-}
-
-export function toTranscriptInput(m: AgentMessage): TranscriptInputMessage {
-	const role = (m as { role?: unknown }).role;
-	const r = typeof role === "string" ? role : "unknown";
-	const base: TranscriptInputMessage = { role: r };
-	const anyM = m as unknown as Record<string, unknown>;
-	if (typeof anyM.content !== "undefined") {
-		base.content = anyM.content;
-		fillToolCalls(base, anyM.content);
-	}
-	if (typeof anyM.toolName === "string") base.toolName = anyM.toolName;
-	if (typeof anyM.isError === "boolean") base.isError = anyM.isError;
-	if (typeof anyM.command === "string") base.command = anyM.command;
-	if (typeof anyM.output === "string") base.output = anyM.output;
-	if (typeof anyM.summary === "string") base.summary = anyM.summary;
-	if (typeof anyM.details !== "undefined") base.details = anyM.details;
-	if (typeof anyM.timestamp === "number") base.timestamp = anyM.timestamp;
-	return base;
 }
 
 function textOfContent(content: unknown): string {
@@ -193,52 +155,6 @@ export function formatTranscript(messages: TranscriptInputMessage[], opts?: Form
 	}
 	if (total === 0) text = "";
 	return { text, total, from, to, truncated };
-}
-
-export function parseTranscriptLines(text: string): TranscriptInputMessage[] {
-	const out: TranscriptInputMessage[] = [];
-	for (const line of text.split("\n")) {
-		const t = line.trim();
-		if (!t) continue;
-		let e: {
-			type?: unknown;
-			message?: {
-				role?: unknown;
-				content?: unknown;
-				toolName?: unknown;
-				isError?: unknown;
-				details?: unknown;
-				timestamp?: unknown;
-			};
-			summary?: unknown;
-		};
-		try {
-			e = JSON.parse(t);
-		} catch {
-			continue;
-		}
-		if (e?.type === "message" && e.message && typeof e.message.role === "string") {
-			const msg = e.message;
-			const m: TranscriptInputMessage = { role: msg.role as string };
-			if (typeof msg.content !== "undefined") {
-				m.content = msg.content;
-				fillToolCalls(m, msg.content);
-			}
-			if (typeof msg.toolName === "string") m.toolName = msg.toolName;
-			if (typeof msg.isError === "boolean") m.isError = msg.isError;
-			if (typeof msg.details !== "undefined") m.details = msg.details;
-			if (typeof msg.timestamp === "number") m.timestamp = msg.timestamp;
-			out.push(m);
-			continue;
-		}
-		if ((e?.type === "compaction" || e?.type === "branch_summary") && typeof e.summary === "string") {
-			out.push({
-				role: e.type === "compaction" ? "compactionSummary" : "branchSummary",
-				summary: e.summary,
-			});
-		}
-	}
-	return out;
 }
 
 function matchesHay(hay: string, q: string): boolean {
@@ -772,7 +688,7 @@ export function makeConversationReadTool(
 				const where = id ? { id } : { path };
 				if (action === "files") {
 					const fq = (typeof p.query === "string" ? p.query : "").trim().toLowerCase();
-					const all = unionTouchLists(host.readTouchSidecar?.(id, path) ?? [], extractTouches(messages));
+					const all = extractTouches(messages);
 					const filtered = fq ? all.filter((t) => t.path.toLowerCase().includes(fq)) : all;
 					const listedClaims = (() => {
 						try {
@@ -843,7 +759,7 @@ export function makeConversationReadTool(
 					});
 				}
 				const sum = summarizeConversation(messages);
-				const touched = unionTouchLists(host.readTouchSidecar?.(id, path) ?? [], extractTouches(messages)).slice(0, 6);
+				const touched = extractTouches(messages).slice(0, 6);
 				let statusClaims: ClaimView[] = [];
 				try {
 					statusClaims = extras?.listClaims?.(cwd) ?? [];

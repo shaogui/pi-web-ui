@@ -1,5 +1,3 @@
-[English](./architecture-sandbox.en.md) · **简体中文** · [繁體中文](./architecture-sandbox.zh-TW.md)
-
 # 沙盒工作区
 
 沙盒是服务端管理的项目副本。文件工具只能访问受管目录；没有操作系统隔离后端时，不允许通过宿主 shell、解释器、任意代码或未知工具执行副作用。沙盒不应被宣传为允许任意程序执行的容器。各执行引擎必须在执行前具备同等拒绝能力，不具备时拒绝在沙盒启动任务。
@@ -30,4 +28,4 @@
 
 回归必须覆盖：源项目独立新增和修改、双方冲突、删除与类型变化、预览过期、目标软链接/junction、并发创建、持久化失败、注册身份失效、运行中重置与销毁、父子权限继承、终端和未知工具旁路，以及不支持隔离的引擎拒绝启动。
 
-核心实现位于 `server/sandbox-service.ts`、`server/sandbox-tool.ts` 和各引擎会话入口。协议位于 `server/protocol.ts`，前端入口为 `web/src/components/SandboxModal.tsx`。
+核心实现位于 `server/sandbox-service.ts`、`server/sandbox-tool.ts` 和各引擎会话入口。协议位于 `packages/keel/src/protocol.ts`，前端入口为 `web/src/components/SandboxModal.tsx`。

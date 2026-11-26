@@ -29,7 +29,9 @@ import {
 	registerInsertSink,
 	registerRemoveMentionSink,
 } from "../composer-bridge";
-import { setGoalCompose, useGoalCompose, useGoalPlan, useGoalRefine } from "../goal-compose";
+import { shouldSkipInsertion } from "../composer-insert";
+import { attachmentKey, goalMaterialsOf, hasSendableContent, sendBlockedReason } from "../composer-gate";
+import { setGoalCompose, setGoalPlan, useGoalCompose, useGoalPlan, useGoalRefine } from "../goal-compose";
 import { caretVisualLineFlags } from "../caret-visual-line";
 import { isRasterImage } from "../image-paste";
 import { collectClipboardFiles } from "../clipboard-files";
@@ -153,7 +155,8 @@ interface ChatInputProps {
 	recallDrafts?: { text: string; seq: number }[];
 	providerKeys: Record<string, ProviderKeyInfo[]>;
 	providers?: ProviderStatus[];
-	defaultModel?: string | null;
+	/** 必有（可为 null）：`null` = 还没设默认模型，模型菜单仍要能 ☆ 指定第一台；不要传 undefined。 */
+	defaultModel: string | null;
 	quickPhrases: string[];
 	quickPhrasesEnabled: boolean;
 	dshPermCurrent?: string | null;
@@ -345,34 +348,31 @@ export const ChatInput = memo(function ChatInput({
 	useEffect(() => {
 		if (groupDevices) return;
 		registerInsertSink((textToInsert) => {
-			{
-				const core = textToInsert.trim();
-				const specials = new Set([".", "*", "+", "?", "^", "$", "{", "}", "(", ")", "|", "[", "]", "\\"]);
-				const escapedCore = core
-					.split("")
-					.map((ch) => (specials.has(ch) ? "\\" + ch : ch))
-					.join("");
-				const re = new RegExp("(^|[\\s(（\"'“‘[【])" + escapedCore + "(?=[\\s,.;:!?，。！？)\\]】」]|$)");
-				if (core && re.test(textRef.current)) return;
-			}
+			// 只有 @ 提及才去重：同一条引用（浏览器标签页 / 终端选段）插第二次也是用户要的
+			if (shouldSkipInsertion(textRef.current, textToInsert)) return;
 			const ta = taRef.current;
+			const current = textRef.current;
+			// 正文源只有 ref：插完必须把三份镜像一起写，否则「草稿恢复」看到 textMirrorRef 还是空的，
+			// 下一帧就拿持久化的旧草稿 setText 把它盖掉（引用块只闪几十毫秒就没了）
+			const commitInsertion = (next: string) => {
+				textRef.current = next;
+				textMirrorRef.current = next;
+				menuTextRef.current = next;
+				touchedRef.current = true;
+				lastEditTsRef.current = Date.now();
+				setText(next);
+			};
 			if (!ta) {
-				setText((prev) => {
-					const next = prev + (prev && !prev.endsWith(" ") ? " " : "") + textToInsert;
-					menuTextRef.current = next;
-					return next;
-				});
+				commitInsertion(current + (current && !current.endsWith(" ") ? " " : "") + textToInsert);
 				return;
 			}
-			const start = ta.selectionStart ?? textRef.current.length;
-			const end = ta.selectionEnd ?? textRef.current.length;
-			const current = textRef.current;
+			const start = ta.selectionStart ?? current.length;
+			const end = ta.selectionEnd ?? current.length;
 			const needsPrefixSpace = start > 0 && !/[\s([{]$/.test(current.slice(0, start));
 			const prefix = needsPrefixSpace ? " " : "";
 			const insert = prefix + textToInsert;
 			const next = current.slice(0, start) + insert + current.slice(end);
-			menuTextRef.current = next;
-			setText(next);
+			commitInsertion(next);
 			const newCursor = start + insert.length;
 			requestAnimationFrame(() => {
 				ta.focus();
@@ -1078,29 +1078,30 @@ export const ChatInput = memo(function ChatInput({
 
 	const attachRowRef = useRef<HTMLDivElement>(null);
 	const quickRowRef = useRef<HTMLDivElement>(null);
+	const goalHintRef = useRef<HTMLDivElement>(null);
 	useEffect(() => {
-		const attachEl = attachRowRef.current;
-		const quickEl = quickRowRef.current;
+		// 输入框上方的带子只有一个单源：附件行 / 快捷短语行 / 目标用法提示行，谁在就量谁，
+		// 相邻间距 6px 与 CSS 的 margin-bottom 对齐（`--composer-strip` 由它算出来）。
+		const rows = [attachRowRef.current, quickRowRef.current, goalHintRef.current].filter(
+			(el): el is HTMLDivElement => el !== null,
+		);
 		const root = document.documentElement;
-		if (!attachEl && !quickEl) {
+		if (rows.length === 0) {
 			root.style.removeProperty("--quick-row-h");
 			return;
 		}
 		const apply = () => {
-			const ah = attachEl ? attachEl.offsetHeight : 0;
-			const qh = quickEl ? quickEl.offsetHeight : 0;
-			const gap = attachEl && quickEl ? 6 : 0;
-			root.style.setProperty("--quick-row-h", `${ah + gap + qh}px`);
+			const total = rows.reduce((n, el) => n + el.offsetHeight, 0) + Math.max(0, rows.length - 1) * 6;
+			root.style.setProperty("--quick-row-h", `${total}px`);
 		};
 		apply();
 		const ro = new ResizeObserver(apply);
-		if (attachEl) ro.observe(attachEl);
-		if (quickEl) ro.observe(quickEl);
+		for (const el of rows) ro.observe(el);
 		return () => {
 			ro.disconnect();
 			root.style.removeProperty("--quick-row-h");
 		};
-	}, [attachments.length, quickPhrasesEnabled, quickPhrases.length]);
+	}, [attachments.length, quickPhrasesEnabled, quickPhrases.length, goalMode]);
 
 	const buildPromptAttachments = () =>
 		attachments.map((a) => {
@@ -1138,6 +1139,18 @@ export const ChatInput = memo(function ChatInput({
 			};
 		});
 
+	/**
+	 * 目标态的材料：有路径的直接进规格；只有 base64 的随消息瞬态上传，服务端落盘成路径再进规格。
+	 * 两者都没有的才给 notice（R6 不静默），但**不拦截发送**。
+	 */
+	const goalMaterials = () => {
+		const projection = goalMaterialsOf(buildPromptAttachments());
+		if (projection.unusable.length > 0) {
+			onNotice("warning", t("goalMaterialUnaddressable", { names: projection.unusable.join("、") }));
+		}
+		return projection;
+	};
+
 	const clearDraftAfterConsume = () => {
 		if (draftLocalKey) {
 			try {
@@ -1158,7 +1171,8 @@ export const ChatInput = memo(function ChatInput({
 	const submit = (queue = false) => {
 		const trimmed = text.trim();
 		const hasAttach = attachments.length > 0;
-		if (!trimmed && !hasAttach) return;
+		// 目标是一个字符串：目标态下光有附件不算内容（附件只能是目标的材料，不能代替目标）。
+		if (!trimmed && (goalMode || !hasAttach)) return;
 		if (!connected) {
 			onNotice("error", t("netDisconnected"));
 			return;
@@ -1205,18 +1219,21 @@ export const ChatInput = memo(function ChatInput({
 				});
 			return;
 		}
-		if (!capabilities.conversationRef && attachments.some((a) => a.mode === "conversation")) {
-			onNotice("warning", t("chatInputConversationRefUnsupported"));
+		// 执行期护栏：键盘 Enter / 快捷指令可能绕过禁用的按钮，这里再拦一次（与按钮共用同一条判定）。
+		const block = sendBlockedReason({
+			attachments,
+			conversationRefSupported: Boolean(capabilities.conversationRef),
+		});
+		if (block) {
+			onNotice(block.level, t(block.key));
 			return;
 		}
 		if (goalMode) {
-			if (attachments.length > 0) {
-				onNotice("warning", t("goalAttachBlocked"));
-				return;
-			}
 			const prefsLocked = goal?.locked ?? true;
 			const prefsRounds = goal?.maxRounds ?? 0;
 			const prefsReview = (goal?.reviewModel ?? "").trim() ? (goal?.reviewModel as string) : "";
+			// 附件在目标态不再是死路：能寻址的都作为材料指针带走（issue #962）。
+			const { materials, blobs: materialBlobs } = goalMaterials();
 			let ok = false;
 			if (goalRefine) {
 				ok = appSend({
@@ -1225,6 +1242,8 @@ export const ChatInput = memo(function ChatInput({
 					...(prefsReview ? { wizardModel: prefsReview } : {}),
 					maxRounds: prefsRounds,
 					locked: prefsLocked,
+					...(materials.length > 0 ? { materials } : {}),
+					...(materialBlobs.length > 0 ? { materialBlobs } : {}),
 				});
 			} else {
 				ok = appSend({
@@ -1233,9 +1252,16 @@ export const ChatInput = memo(function ChatInput({
 					...(prefsReview ? { reviewModel: prefsReview } : {}),
 					maxRounds: prefsRounds,
 					locked: prefsLocked,
+					...(materials.length > 0 ? { materials } : {}),
+					...(materialBlobs.length > 0 ? { materialBlobs } : {}),
 				});
 			}
-			if (goalPlan) appSend({ type: "set_plan_mode", enabled: true });
+			if (goalPlan) {
+				appSend({ type: "set_plan_mode", enabled: true });
+				// 「计划」是一次性修饰（这次发送顺带开计划模式），发送即消费；
+				// 否则这个持久偏好会在计划模式已被关掉之后仍然亮着，成为第二个真相源。
+				setGoalPlan(false);
+			}
 			if (ok) {
 				if (trimmed) pushPromptHistory(trimmed);
 				historyIndexRef.current = -1;
@@ -1479,7 +1505,16 @@ export const ChatInput = memo(function ChatInput({
 		}
 	};
 
-	const canSubmit = sessionReady && (text.trim() !== "" || attachments.length > 0);
+	const sendBlock = sendBlockedReason({
+		attachments,
+		conversationRefSupported: Boolean(capabilities.conversationRef),
+	});
+	const canSubmit =
+		sessionReady &&
+		!sendBlock &&
+		hasSendableContent(text, attachments) &&
+		// 目标是一个字符串：目标态下光有附件不算内容（与 submit 的第一道口径一致）。
+		!(goalMode && !text.trim());
 
 	const pluginActions = useMemo(
 		() => groupByAlign((composerActions ?? []).filter((it) => it.source !== "host" && !it.hidden)),
@@ -1536,7 +1571,7 @@ export const ChatInput = memo(function ChatInput({
 	const goalToggle = showGoalToggle ? (
 		<button
 			type="button"
-			className={`btn goal-toggle${goalMode ? " active" : ""}`}
+			className="btn goal-toggle"
 			title={goalMode ? t("goalSendTip") : t("goalComposeEnter")}
 			aria-label={t("goalComposeEnter")}
 			aria-pressed={goalMode}
@@ -1590,15 +1625,17 @@ export const ChatInput = memo(function ChatInput({
 					type="button"
 					className={`btn send${goalMode ? " goal" : ""}`}
 					title={
-						goalMode
-							? t("goalSendTip")
-							: !connected
-								? t("netDisconnected")
-								: !sessionReady
-									? t("sessionInitializingNotice")
-									: isModEnter
-										? t("sendTipMod")
-										: t("sendTip")
+						sendBlock
+							? t(sendBlock.key)
+							: goalMode
+								? t("goalSendTip")
+								: !connected
+									? t("netDisconnected")
+									: !sessionReady
+										? t("sessionInitializingNotice")
+										: isModEnter
+											? t("sendTipMod")
+											: t("sendTip")
 					}
 					disabled={!canSubmit}
 					onClick={() => submit()}
@@ -1699,7 +1736,9 @@ export const ChatInput = memo(function ChatInput({
 				<div className="attach-row" ref={attachRowRef}>
 					{attachments.map((a) => {
 						if (a.mode === "quote" && a.quote) {
-							return <TextQuoteCard key={a.key} quote={a.quote} onRemove={() => onRemoveAttachment(a.key ?? "")} />;
+							return (
+								<TextQuoteCard key={a.key} quote={a.quote} onRemove={() => onRemoveAttachment(attachmentKey(a))} />
+							);
 						}
 						const isImage = Boolean(a.imageData || (a.path && /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(a.path)));
 						const isFile = Boolean(
@@ -1795,7 +1834,9 @@ export const ChatInput = memo(function ChatInput({
 								) : (
 									"📎"
 								)}
-								{a.name}
+								<span className="attach-label" title={a.name}>
+									{a.name}
+								</span>
 								{a.mode === "lines" && a.lines && (
 									<span className="attach-range">
 										L{a.lines.start}-{a.lines.end}
@@ -1807,10 +1848,7 @@ export const ChatInput = memo(function ChatInput({
 									title={t("removeAttachment")}
 									onClick={(e) => {
 										e.stopPropagation();
-										onRemoveAttachment(
-											a.key ??
-												(a.mode === "conversation" ? `conv|${a.conversationId ?? ""}|${a.sessionPath ?? ""}` : a.path),
-										);
+										onRemoveAttachment(attachmentKey(a));
 									}}
 								>
 									×
@@ -1924,6 +1962,24 @@ export const ChatInput = memo(function ChatInput({
 							{p}
 						</button>
 					))}
+				</div>
+			)}
+			{goalMode && (
+				<div className="goal-composer-hint" ref={goalHintRef} aria-label={t("goalBarHelp")}>
+					<FiTarget />
+					<span className="gch-lead">{t("goalComposerLead")}</span>
+					<span className="gch-sep" aria-hidden="true">
+						·
+					</span>
+					<span className="gch-tip">{t("goalComposerMaterials")}</span>
+					<span className="gch-sep" aria-hidden="true">
+						·
+					</span>
+					<span className="gch-tip">{t("goalComposerRefine")}</span>
+					<span className="gch-sep" aria-hidden="true">
+						·
+					</span>
+					<span className="gch-tip">{t("goalComposerHelp")}</span>
 				</div>
 			)}
 			<div className="inputbox" data-pi-anchor="composer">

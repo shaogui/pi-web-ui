@@ -1,5 +1,3 @@
-[English](./directory-reference.en.md) · **简体中文** · [繁體中文](./directory-reference.zh-TW.md)
-
 # 目录树参考（directory-reference）
 
 > 来源：2026-09 精简前的 `AGENTS.md` §3 全文（备份见 `AGENTS.md.bak`）＋ 之后新增文件的补齐。
@@ -12,6 +10,7 @@
 ```
 pi-web-ui/
 ├── server/                     # 后端（Node ESM，编译到 dist/server/）
+├── shared/                     # 服务端与桌面壳共用的纯工具（锁协议 / 隐藏控制台开关；两边各编译一份到 dist/shared/）
 ├── web/                        # 前端（React + Vite，编译到 web/dist/）
 ├── bin/pi-web-ui.mjs           # CLI：前台启动 / server install|uninstall|start|stop|restart|status
 ├── desktop/                    # Electron 桌面壳（sidecar：随机空闲口起 dist/server + BrowserWindow）
@@ -49,12 +48,22 @@ pi-web-ui/
 │   └── catalog.json            # ★ 插件市场内置列表（随包发布；只收本仓库自带的 plugins/<id>，第三方插件走社区清单仓库）
 ├── dev/                        # 本地开发辅助（notice/search 预览等，不入 npm 包）
 ├── Dockerfile / docker-compose.yml
-├── docs/                       # 详细文档（architecture-core / architecture-attachments / architecture-terminal /
-│                               #   architecture-plugins / architecture-system-prompt / goal-conversation-design /
-│                               #   tool-context-budget / agent-rules（编码红线细则）/
-│                               #   device-center / device-collaboration / architecture-canvas / architecture-sandbox /
-│                               #   development / release / deployment / dsh-engine / antigravity-proxy / env-vars ＋ 本文件）
+├── docs/                       # 详细文档（architecture-core / architecture-ui / architecture-runtime /
+│                               #   architecture-plugins / architecture-plugin-ui / architecture-plugin-host-api /
+│                               #   architecture-plugin-market / architecture-browser / architecture-terminal /
+│                               #   architecture-attachments / architecture-system-prompt / tool-context-budget /
+│                               #   agent-rules（编码红线细则）/ device-center / device-collaboration /
+│                               #   architecture-canvas / architecture-sandbox / goal-conversation-design /
+│                               #   development / release / deployment / dsh-engine / official-providers / env-vars ＋ 本文件）
 └── tsconfig.server.json / tsconfig.extensions.json / tsconfig.tests.json / web/tsconfig.json
+```
+
+## shared/
+
+```text
+shared/
+├── instance-lock.ts        # ★ 数据目录单实例锁（pid 文件 + 探活 + 陈旧接管）：server 与桌面壳（读锁收敛）共用
+├── hide-console-windows.ts # ★ Windows 进程级「不弹控制台」开关：patch spawn/fork 注入 windowsHide（单源；CLI 侧镜像件 bin/lib/hide-console-windows.mjs）
 ```
 
 ## server/
@@ -70,7 +79,6 @@ server/
 ├── text-sniff.ts           # 文件预览纯函数（previewKind/looksLikeText/decodeText/sniffImageMime/hexDump/countLines）
 ├── queue-utils.ts          # 排队消息纯函数（removeFirstOccurrence：只移除第一条匹配，重复文本不连带删除）
 ├── process-utils.ts        # 进程工具：snapshotListeningPorts/killPidTree/lookupProcessName
-├── hide-console-windows.ts  # ★ Windows 进程级「不弹控制台」开关：patch spawn/spawnSync/exec/execSync/execFile/execFileSync/fork 注入 windowsHide（单源；CLI/桌面壳用生成件 bin/lib/hide-console-windows.mjs，见 docs/agent-rules.md §四）
 ├── spawn-child.ts         # ★ 常驻子进程单源：spawn + 统一 options + stop()（先 grace 再杀整棵树）；raw 流给 LSP/MCP/引擎/采集/二进制协议
 ├── run-process.ts          # ★ 子进程执行单源：spawn + 超时/取消杀整棵树 + 行回调 + stdin 接地 + NO_COLOR（调用点不再手写 detached/stdio/windowsHide）
 ├── git-run.ts              # ★ git 调用单源：runGit/runGitText + gitEnv/stripGitEnv（quotepath=false、禁提示环境、16MB、失败取 stderr 首行）
@@ -113,6 +121,7 @@ server/
 ├── plan-manager.ts         # 结构化任务计划看板与步骤状态机（Plan Mode / Step State Machine）
 ├── schedule-agent-tool.ts  # 把内置调度器暴露给 Agent（issue #193）
 ├── scheduler-tasks.ts      # 内置定时任务调度（issue #184）：任务 CRUD + cron/间隔触发 + 无头执行
+├── scheduler-delivery.ts   # 定时任务报告投递策略（#959）：按转录寻址、投不进就退后台且绑定不改（一个地址、一道门、回执如实）
 ├── tool-info.ts            # 工具定义说明（工具卡右键 → 显示工具详细信息）：按名现取 SDK / DSH 运行时的工具定义 → `tool_info`（定义是大对象，不进快照；DSH 拿不到时回 `unsupported`）
 ├── tool-prompt-overrides.ts # 逐工具文案覆盖（设置→工具区「编辑文案」）：归一化 + 给会话 _toolRegistry 打 description/snippet/guidelines 补丁（出厂定义永不动，可复原）
 ├── load-tools-tool.ts      # 工具延迟加载入口（load_tools）：目录（名字 + 一行摘要）在系统提示词里，模型按需把参数 schema 拉进本对话
@@ -197,7 +206,7 @@ web/src/
 ├── use-chat.ts         # ★ useChat()：WebSocket 连接管理、reducer 状态机、终端 bridge
 ├── app-globals.ts      # ★ 全局运行态 store（engine/managed/tabs/版本号 + 全局发送器 appSend）
 ├── types.ts            # ★ wire 协议 re-export shim（export type * from "../../server/protocol"）
-├── protocol-version.ts # 协议版本常量
+├── protocol-version.ts # 协议版本 re-export（单源在 server/protocol-version.ts）
 ├── i18n.tsx            # ★ 多语文案（核心 zh/en；新 key 两处都加；value 只许字符串字面量，见 docs/agent-rules.md「三、UI 布局与样式规范」）
 ├── pick-locale.ts      # 语言选择辅助
 ├── styles.css          # ★ 全部样式（按组件分区，带注释分隔线）；也是默认深色主题本体
@@ -215,6 +224,7 @@ web/src/
 ├── context-menu-state.ts # ★ 通用右键菜单状态（contextmenu.* 槽位的 open/close + 定位/禁用/键盘导航纯函数，有单测）
 ├── use-floating-panel.ts # ★ 浮层统一 Hook（scroll/resize 只重算锚点；mousedown/Escape 才关）
 ├── composer-bridge.ts  # ★ 输入框注入桥：宿主（扩展/插件）把内容塞进输入框草稿的模块级 sink 注册点，有单测
+├── composer-gate.ts    # ★ 发送闸门：`hasSendableContent` / `sendBlockedReason` / `attachmentKey`——「这份草稿为什么发不出去」的唯一判定点（模式×材料×能力），`canSubmit` 与提交分支共用，有单测
 ├── composer-draft.ts   # 草稿合并/去重 + advanceComposerSession（附件跟会话走）纯函数，有单测
 ├── use-composer-session.ts # 输入框会话绑定 Hook
 ├── caret-visual-line.ts # ★ 输入框光标的首/末视觉行判定（镜像 div 量 offsetTop），供 ↑/↓ 翻输入历史用，有单测 + 真浏览器回归

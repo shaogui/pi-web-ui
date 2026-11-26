@@ -15,6 +15,7 @@ import type {
 	UiLayoutPrefs,
 	UiSettingsState,
 	UiSkillInfo,
+	UiSubagentTemplate,
 	UiToolPromptOverride,
 	UiVisionBridgeModel,
 } from "./protocol.js";
@@ -471,6 +472,19 @@ export class SettingsService {
 		this.knownExtensions.clear();
 	}
 
+	/**
+	 * 子代理模板（生效值）：设置帧与 `conversation` 工具读同一份投影。
+	 *
+	 * `securityMode` 下发的是**生效值**：模板从未声明权限时也要看得见启发式的真实结果，
+	 * 否则用户以为「常规」、实际按名字被当成 readonly。
+	 */
+	subagentTemplateViews(): UiSubagentTemplate[] {
+		return this.templates.list().map((t) => ({
+			...localizeTemplate(t, this.host.getLocale?.()),
+			securityMode: resolveSecurityMode(t.name, t),
+		}));
+	}
+
 	push(): void {
 		if (this.disposed || this.host.isDisposed()) return;
 		this.resetResourceCatalog();
@@ -594,12 +608,7 @@ export class SettingsService {
 							disabledMarkers: [] as string[],
 							markers: [] as import("./protocol.js").UiMarkerInfo[],
 						}),
-				subagentTemplates: this.templates.list().map((t) => ({
-					...localizeTemplate(t, this.host.getLocale?.()),
-					// 下发生效值：模板从未声明权限时也要让设置页看见启发式的真实结果，
-					// 否则用户以为「常规」、实际按名字被当成 readonly。
-					securityMode: resolveSecurityMode(t.name, t),
-				})),
+				subagentTemplates: this.subagentTemplateViews(),
 				subagentDefaultTemplates: DEFAULT_TEMPLATES.map((t) => t.name),
 				subagentDefaultModel: this.settings.subagentDefaultModel ?? null,
 				subagentMaxDepth: this.settings.subagentMaxDepth ?? 0,
@@ -1183,7 +1192,7 @@ export class SettingsService {
 	}
 
 	async saveTemplate(template: Parameters<SubagentTemplatesStore["upsert"]>[0]): Promise<void> {
-		const err = this.templates.upsert(template);
+		const err = await this.templates.upsert(template);
 		if (err) {
 			this.host.emit({
 				type: "notice",
@@ -1204,7 +1213,7 @@ export class SettingsService {
 	}
 
 	async deleteTemplate(name: string): Promise<void> {
-		this.templates.remove(name);
+		await this.templates.remove(name);
 		this.push();
 		this.host.emit({
 			type: "notice",
@@ -1216,7 +1225,7 @@ export class SettingsService {
 
 	async saveApprovalRule(rule: UiApprovalRule): Promise<void> {
 		if (!this.approvalRules) return;
-		const err = this.approvalRules.upsert(rule);
+		const err = await this.approvalRules.upsert(rule);
 		if (err) {
 			this.host.emit({
 				type: "notice",
@@ -1237,7 +1246,7 @@ export class SettingsService {
 
 	async saveApprovalRules(rules: UiApprovalRule[]): Promise<void> {
 		if (!this.approvalRules) return;
-		const err = this.approvalRules.saveAll(rules);
+		const err = await this.approvalRules.saveAll(rules);
 		if (err) {
 			this.host.emit({
 				type: "notice",
@@ -1258,7 +1267,7 @@ export class SettingsService {
 
 	async deleteApprovalRule(id: string): Promise<void> {
 		if (!this.approvalRules) return;
-		const ok = this.approvalRules.remove(id);
+		const ok = await this.approvalRules.remove(id);
 		if (!ok) {
 			this.host.emit({
 				type: "notice",
@@ -1279,7 +1288,7 @@ export class SettingsService {
 
 	async resetBuiltinApprovalRule(id: string): Promise<void> {
 		if (!this.approvalRules) return;
-		const ok = this.approvalRules.resetBuiltin(id);
+		const ok = await this.approvalRules.resetBuiltin(id);
 		if (!ok) {
 			this.host.emit({
 				type: "notice",

@@ -9,15 +9,11 @@ import {
 	stat as fspStat,
 } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
-import { writeAtomicSync } from "./atomic-file.js";
+import { isInsideRoots } from "./path-boundary.js";
 import { runProcess } from "./run-process.js";
-import { SETTINGS_SECRETS_KEY } from "./plugin-secrets.js";
+import { commitJsonQueued, readQueuedView, SETTINGS_SECRETS_KEY } from "./plugin-secrets.js";
 import { createRequire } from "node:module";
-import { isInsideRoot, realPathOfNearest } from "./plugin-project.js";
-
-function atomicWrite(file: string, data: string): void {
-	writeAtomicSync(file, data);
-}
+import { compareVersions } from "./plugin-updater.js";
 
 const rmwChains = new Map<string, Promise<unknown>>();
 
@@ -62,17 +58,41 @@ export class PluginStorage {
 		return parsed as Record<string, unknown>;
 	}
 
+	/**
+	 * 读顺序：已登记未落盘的最新内容 → 盘上内容。排队写覆盖期间读自己的写，
+	 * 这样 `host.storage.set()` 不 await 的老插件（`set()` 紧跟 `get()`）也读得到。
+	 */
 	private load(): Record<string, unknown> {
+		const queued = readQueuedView<Record<string, unknown>>(this.file);
+		if (queued) {
+			if (!queued || typeof queued !== "object" || Array.isArray(queued)) throw new Error("Invalid plugin storage");
+			this.cache = queued;
+			return queued;
+		}
 		const committed = this.readFromDisk();
 		this.cache = committed;
 		return this.cache;
 	}
 
-	private commit(candidate: Record<string, unknown>): void {
+	/** 先落盘成功 → 再更新内存投影（失败时不改 cache，候选值不对外可见）。 */
+	private async commit(candidate: Record<string, unknown>): Promise<void> {
 		const serialized = JSON.stringify(candidate);
 		const committed = JSON.parse(serialized) as Record<string, unknown>;
-		atomicWrite(this.file, serialized);
+		await commitJsonQueued(this.file, committed);
 		this.cache = committed;
+	}
+
+	private async mutate(key: string, apply: (store: Record<string, unknown>) => boolean): Promise<void> {
+		const run = (async (): Promise<void> => {
+			await withFileRmwLock(this.file, async () => {
+				// 读顺序与 `load()` 一致：已登记未落盘的最新内容优先（否则会吞掉排队中的写）。
+				const store = readQueuedView<Record<string, unknown>>(this.file) ?? this.readFromDisk();
+				if (!apply(store)) return;
+				await this.commit(store);
+			});
+		})();
+		run.catch((err: unknown) => console.error(`[plugin-storage] ${key} 落盘失败：`, err));
+		await run;
 	}
 
 	get<T>(key: string, fallback?: T): T | undefined {
@@ -85,12 +105,13 @@ export class PluginStorage {
 		return Object.fromEntries(Object.entries(this.load()).filter(([key]) => key !== SETTINGS_SECRETS_KEY));
 	}
 
-	set(key: string, value: unknown): void {
+	/** 落盘成功后才 resolve（老插件不 await 也不会漏写；接口从 void 放宽成 Promise 仍源码兼容）。 */
+	set(key: string, value: unknown): Promise<void> {
 		if (!key) throw new Error("storage.set: key 不能为空");
 		if (key === SETTINGS_SECRETS_KEY) throw new Error("Reserved plugin storage key");
-		withFileRmwLockSync(this.file, () => {
-			const candidate = { ...this.readFromDisk(), [key]: value };
-			this.commit(candidate);
+		return this.mutate(`set(${key})`, (store) => {
+			store[key] = value;
+			return true;
 		});
 	}
 
@@ -102,23 +123,23 @@ export class PluginStorage {
 		return Object.keys(this.load()).filter((key) => key !== SETTINGS_SECRETS_KEY);
 	}
 
-	clear(preserveSettings = true): void {
-		withFileRmwLockSync(this.file, () => {
-			const store = this.readFromDisk();
+	clear(preserveSettings = true): Promise<void> {
+		return this.mutate("clear", (store) => {
 			const candidate: Record<string, unknown> = {};
 			if (SETTINGS_SECRETS_KEY in store) candidate[SETTINGS_SECRETS_KEY] = store[SETTINGS_SECRETS_KEY];
 			if (preserveSettings && "settings" in store) candidate.settings = store.settings;
-			this.commit(candidate);
+			for (const key of Object.keys(store)) delete store[key];
+			Object.assign(store, candidate);
+			return true;
 		});
 	}
 
-	delete(key: string): void {
+	delete(key: string): Promise<void> {
 		if (key === SETTINGS_SECRETS_KEY) throw new Error("Reserved plugin storage key");
-		withFileRmwLockSync(this.file, () => {
-			const candidate = this.readFromDisk();
-			if (!Object.hasOwn(candidate, key)) return;
-			delete candidate[key];
-			this.commit(candidate);
+		return this.mutate(`delete(${key})`, (store) => {
+			if (!Object.hasOwn(store, key)) return false;
+			delete store[key];
+			return true;
 		});
 	}
 }
@@ -153,14 +174,107 @@ function depOnDisk(fromDir: string, name: string): boolean {
 	}
 }
 
+/** spec 里 `name@` 之后的部分；裸包名返回空串（不审计版本）。 */
+export function depRange(spec: string): string {
+	const raw = str(spec);
+	const name = depName(raw);
+	if (!raw.startsWith(name)) return "";
+	return raw.slice(name.length).replace(/^@/, "").trim();
+}
+
+/**
+ * spec 的 range 上下界。只认仓库里实际在用的写法（`1.2.3` / `^1.2.3` / `~1.2.3` / `>=1.2.3`），
+ * 其余返回 null —— 宿主不实现完整 semver，认不出就按「在位」放行。
+ */
+function depRangeBounds(range: string): { low: string; high: string | null; exact: boolean } | null {
+	const m = /^(\^|~|>=)?\s*v?(\d+\.\d+\.\d+(?:-[\w.]+)?)$/.exec(str(range));
+	if (!m) return null;
+	const base = m[2]!;
+	const core = base
+		.split("-")[0]!
+		.split(".")
+		.map((n) => parseInt(n, 10) || 0);
+	const [major, minor, patch] = [core[0] ?? 0, core[1] ?? 0, core[2] ?? 0];
+	switch (m[1]) {
+		case ">=":
+			return { low: base, high: null, exact: false };
+		case "~":
+			return { low: base, high: `${major}.${minor + 1}.0`, exact: false };
+		case "^": {
+			// caret 对 0.x 的特殊语义：^0.4.0 → <0.5.0、^0.0.3 → <0.0.4。
+			const high = major > 0 ? `${major + 1}.0.0` : minor > 0 ? `0.${minor + 1}.0` : `0.0.${patch + 1}`;
+			return { low: base, high, exact: false };
+		}
+		default:
+			return { low: base, high: null, exact: true };
+	}
+}
+
+/**
+ * 已装版本是否满足 spec 的 range：`true` / `false`；读不到版本或认不出 range 时返回 `null`（在位处理）。
+ * 认不出就放行的理由：宁可不动，也不要因为解析不出语义就每次请求都跑一遍 `npm install`。
+ */
+export function depRangeSatisfied(version: string, range: string): boolean | null {
+	const v = str(version).replace(/^[vV]/, "");
+	const raw = str(range);
+	if (!v) return null;
+	if (!raw || raw === "*" || raw === "x" || raw === "latest" || raw === "next") return true;
+	const bounds = depRangeBounds(raw);
+	if (!bounds) return null;
+	if (compareVersions(v, bounds.low) < 0) return false;
+	if (bounds.exact) return compareVersions(v, bounds.low) === 0;
+	return bounds.high === null || compareVersions(v, bounds.high) < 0;
+}
+
+/** 依赖 package.json 里写的版本：先按 Node 入口往上找，再按 node_modules 逐级目录找（非常规布局读不到就返回 null）。 */
+function depVersion(fromDir: string, name: string): string | null {
+	const versionOf = (file: string): string | null => {
+		try {
+			const raw = JSON.parse(readFileSync(file, "utf8")) as { name?: unknown; version?: unknown };
+			if (raw?.name !== name || typeof raw?.version !== "string") return null;
+			return raw.version;
+		} catch {
+			return null;
+		}
+	};
+	try {
+		let dir = dirname(createRequire(join(fromDir, "index.mjs")).resolve(name));
+		for (;;) {
+			const hit = versionOf(join(dir, "package.json"));
+			if (hit) return hit;
+			const up = dirname(dir);
+			if (!up || up === dir) break;
+			dir = up;
+		}
+	} catch {}
+	let dir = fromDir;
+	for (;;) {
+		const hit = versionOf(join(dir, "node_modules", ...name.split("/"), "package.json"));
+		if (hit) return hit;
+		const up = dirname(dir);
+		if (!up || up === dir) return null;
+		dir = up;
+	}
+}
+
+/**
+ * 依赖是否在位且满足 spec 的 range。带版本号的 spec（`pkg@~1.4.0`）装了旧版也判不在位，
+ * 于是 `ensurePluginDeps` 会把插件目录里的依赖升级到 range 内 —— 插件修好依赖后，
+ * 已装过老版本的用户才会真的换上新依赖，而不是只对全新安装生效。
+ */
 export function isDepAvailable(pluginDir: string, spec: string): boolean {
 	const name = depName(spec);
+	let present: boolean;
 	try {
 		createRequire(join(pluginDir, "index.mjs")).resolve(name);
-		return true;
+		present = true;
 	} catch {
-		return isPlainPackageName(name) && depOnDisk(pluginDir, name);
+		present = isPlainPackageName(name) && depOnDisk(pluginDir, name);
 	}
+	if (!present) return false;
+	const range = depRange(spec);
+	if (!range) return true;
+	return depRangeSatisfied(depVersion(pluginDir, name) ?? "", range) !== false;
 }
 
 const depInstallLocks = new Map<string, Promise<boolean>>();
@@ -181,10 +295,7 @@ export function ensurePluginDeps(
 	const run = async (): Promise<boolean> => {
 		if (!existsSync(join(pluginDir, "package.json"))) {
 			try {
-				atomicWrite(
-					join(pluginDir, "package.json"),
-					JSON.stringify({ name: "plugin-runtime-deps", private: true }, null, 2),
-				);
+				await commitJsonQueued(join(pluginDir, "package.json"), { name: "plugin-runtime-deps", private: true });
 			} catch {}
 		}
 		onProgress?.(`正在安装依赖：${missing.join(", ")}…（首次约需几分钟）`);
@@ -209,7 +320,8 @@ export function ensurePluginDeps(
 		}
 		const stillMissing = specs.filter((s) => !isDepAvailable(pluginDir, s));
 		if (stillMissing.length) {
-			console.error(`[plugin-deps] 安装完成但仍缺：${stillMissing.join(", ")}`);
+			// 也可能是装上了但版本不在 spec 的 range 内（npm 解析到了老版本）。
+			console.error(`[plugin-deps] 安装完成但仍不满足：${stillMissing.join(", ")}`);
 			return false;
 		}
 		onProgress?.("依赖安装完成");
@@ -266,24 +378,15 @@ export function globToRegExp(pattern: string): RegExp {
 export class WorkspaceFS {
 	constructor(private readonly root: () => string) {}
 
+	/**
+	 * 工作区内的绝对路径。边界判定走单源 `server/path-boundary.ts`：
+	 * `rel` 传**原始串**（先 resolve 会把 `link/../x` 折叠掉），链接指到工作区外即越界（读写同一条线）。
+	 */
 	private abs(rel: unknown): string {
 		const rootDir = resolve(this.root());
-		const target = resolve(rootDir, typeof rel === "string" ? rel : "");
-		if (target !== rootDir && !target.startsWith(rootDir + sepOf())) {
-			throw new Error(`路径越界：${String(rel)}`);
-		}
-		return target;
-	}
-
-	private assertRealInsideRoot(rel: unknown): void {
-		const target = this.abs(rel);
-		const targetReal = realPathOfNearest(target);
-		if (!targetReal) throw new Error(`路径越界：无法解析真实路径 ${String(rel)}`);
-		const rootDir = resolve(this.root());
-		const rootReal = realPathOfNearest(rootDir) ?? rootDir;
-		if (!isInsideRoot(rootReal, targetReal)) {
-			throw new Error(`路径越界（符号链接指向工作区之外）：${String(rel)}`);
-		}
+		const raw = typeof rel === "string" ? rel : "";
+		if (!isInsideRoots(raw, [rootDir], rootDir)) throw new Error(`路径越界：${raw}`);
+		return resolve(rootDir, raw);
 	}
 
 	async list(relDir = ""): Promise<WsEntry[]> {
@@ -307,21 +410,18 @@ export class WorkspaceFS {
 	}
 
 	async write(relPath: string, data: string | Uint8Array): Promise<void> {
-		this.assertRealInsideRoot(relPath);
 		const target = this.abs(relPath);
 		await fspMkdir(dirname(target), { recursive: true });
 		await fspWriteFile(target, data);
 	}
 
 	async append(relPath: string, data: string | Uint8Array): Promise<void> {
-		this.assertRealInsideRoot(relPath);
 		const target = this.abs(relPath);
 		await fspMkdir(dirname(target), { recursive: true });
 		await fspAppendFile(target, data);
 	}
 
 	async mkdir(relDir: string): Promise<void> {
-		this.assertRealInsideRoot(relDir);
 		await fspMkdir(this.abs(relDir), { recursive: true });
 	}
 
@@ -364,6 +464,8 @@ export class WorkspaceFS {
 				const abs = join(dir, e.name);
 				const rel = relative(base, abs).replace(/\\/g, "/");
 				if (e.isDirectory()) {
+					// 目录链接指到工作区外：不进去（边界单源判定，读写同一条线）。
+					if (e.isSymbolicLink() && !isInsideRoots(abs, [resolve(this.root())])) continue;
 					if (re.test(rel) || re.test(`${rel}/`)) out.push(rel);
 					stack.push(abs);
 				} else if (re.test(rel)) {
@@ -375,11 +477,6 @@ export class WorkspaceFS {
 	}
 
 	async remove(relPath: string): Promise<void> {
-		this.assertRealInsideRoot(relPath);
 		await fspRm(this.abs(relPath), { recursive: true, force: false });
 	}
-}
-
-function sepOf(): string {
-	return process.platform === "win32" ? "\\" : "/";
 }

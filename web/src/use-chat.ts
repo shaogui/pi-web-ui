@@ -9,7 +9,7 @@ import {
 	type TerminalOwnerKind,
 } from "./terminal-bridge";
 import { withToken } from "./auth-token";
-import { appUrl, appWsUrl } from "./base-url";
+import { appWsUrl } from "./base-url";
 import { isMobileRuntime } from "./mobile-runtime";
 import { handleNativeCliEvent, resolveNativeCliControlResult } from "./native-cli-events";
 import { notifySessionSwitch } from "./composer-bridge";
@@ -1113,7 +1113,7 @@ export function reducer(state: ChatState, action: Action): ChatState {
 					sessions: action.sessions,
 					projectSessions: normCurrent
 						? {
-								...(state.projectSessions ?? {}),
+								...state.projectSessions,
 								[normCurrent]: action.sessions,
 							}
 						: state.projectSessions,
@@ -1125,7 +1125,7 @@ export function reducer(state: ChatState, action: Action): ChatState {
 			return {
 				...state,
 				projectSessions: {
-					...(state.projectSessions ?? {}),
+					...state.projectSessions,
 					[normTarget]: action.sessions,
 				},
 				projectSessionsHasMore: withHasMore(normTarget),
@@ -1545,6 +1545,23 @@ const CLIENT_ID_KEY = "pi-web-client-id";
 const WINDOW_NAME_PREFIX = "pi-web-client-id:";
 const WINDOW_NAME_PI_CID = "__PI_CID__:";
 
+const UNKNOWN_SERVER_LOG_INTERVAL_MS = 60_000;
+const unknownServerCounts = new Map<string, number>();
+const unknownServerLastLogged = new Map<string, number>();
+
+/**
+ * 未处理的服务端消息类型（拼错字段 / 对端新增类型）：每个类型最多每 60s 一条 debug，
+ * 不静默丢弃，也不刷屏（issue #980）。
+ */
+function logUnknownServerMessage(type: string, now: number = Date.now()): void {
+	const count = (unknownServerCounts.get(type) ?? 0) + 1;
+	unknownServerCounts.set(type, count);
+	const last = unknownServerLastLogged.get(type) ?? Number.NEGATIVE_INFINITY;
+	if (now - last < UNKNOWN_SERVER_LOG_INTERVAL_MS) return;
+	unknownServerLastLogged.set(type, now);
+	console.debug(`[ws] 未处理的服务端消息类型「${type}」（累计 ${count} 条）`);
+}
+
 let cachedClientId: string | null = null;
 
 function readStoredClientId(): string | null {
@@ -1934,12 +1951,18 @@ export function useChat() {
 	const questionSourceRef = useRef<QuestionSource>("live");
 	const serverRunIdRef = useRef<string | null>(null);
 
+	// 带上手上那份快照的 rev：服务端按它补增量，对不上才重发全量（issue #965）。
+	const requestState = (ws: WebSocket | null): void => {
+		if (!isWsOpen(ws)) return;
+		const rev = chatApi.current.chat.state?.rev;
+		ws.send(JSON.stringify({ type: "get_state", ...(rev !== undefined ? { rev } : {}) } satisfies ClientMessage));
+	};
+
 	const scheduleResync = (): void => {
 		if (resyncTimerRef.current) return;
 		resyncTimerRef.current = setTimeout(() => {
 			resyncTimerRef.current = null;
-			const ws = wsRef.current;
-			if (isWsOpen(ws)) ws.send(JSON.stringify({ type: "get_state" } satisfies ClientMessage));
+			requestState(wsRef.current);
 		}, 300);
 	};
 
@@ -2309,7 +2332,7 @@ export function useChat() {
 						dispatch({ type: "question", question: null });
 						resendUnconfirmedAnswers();
 					}
-					ws.send(JSON.stringify({ type: "get_state" } satisfies ClientMessage));
+					requestState(ws);
 					ws.send(JSON.stringify({ type: "list_files" } satisfies ClientMessage));
 					ws.send(JSON.stringify({ type: "list_models" } satisfies ClientMessage));
 					ws.send(JSON.stringify({ type: "list_commands" } satisfies ClientMessage));
@@ -2331,12 +2354,8 @@ export function useChat() {
 					break;
 				case "snapshot_delta": {
 					const cur = chatApi.current.chat.state;
-					if (!cur) {
-						const ws = wsRef.current;
-						if (isWsOpen(ws)) {
-							ws.send(JSON.stringify({ type: "get_state" } satisfies ClientMessage));
-						}
-					} else if (cur.conversationId !== msg.conversationId || cur.rev !== msg.baseRev) {
+					if (!cur) requestState(wsRef.current);
+					else if (cur.conversationId !== msg.conversationId || cur.rev !== msg.baseRev) {
 						scheduleResync();
 					}
 					const activeId = chatApi.current.chat.activeConversationId || cur?.conversationId;
@@ -3110,6 +3129,8 @@ export function useChat() {
 					dispatchRemoteSshMessage(msg);
 					break;
 				default:
+					// 未处理的服务端消息：去抖 debug 一条，不再静默吞掉（issue #980）。
+					logUnknownServerMessage(msg.type);
 					break;
 			}
 		};
@@ -3176,9 +3197,7 @@ export function useChat() {
 				return;
 			}
 			if (isWsOpen(ws)) {
-				if (Date.now() - lastBeatRef.current > 15_000 || !chatApi.current.chat.state) {
-					ws.send(JSON.stringify({ type: "get_state" } satisfies ClientMessage));
-				}
+				if (Date.now() - lastBeatRef.current > 15_000 || !chatApi.current.chat.state) requestState(ws);
 			}
 		};
 		if (typeof document !== "undefined") {

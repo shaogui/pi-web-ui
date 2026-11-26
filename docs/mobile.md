@@ -1,22 +1,20 @@
-[English](./mobile.en.md) · **简体中文** · [繁體中文](./mobile.zh-TW.md)
-
 # 手机客户端：React + Capacitor
 
 手机版使用本地打包的 React 界面和 Capacitor 8，Android / iOS 原生工程位于 `mobile/`。入口支持两种连接方式：登录设备中心 Hub 账号管理多台设备，或用设备地址和访问令牌直连单台设备。两种方式都使用本地 React 访问远端 HTTP / WebSocket，任务继续在原设备执行。
 
 ## 事实源
 
-| 能力                                   | 实现                                                                                  |
-| -------------------------------------- | ------------------------------------------------------------------------------------- |
-| 连接方式、认证与凭据恢复               | `mobile/src/ConnectionScreen.tsx`、`connections.ts`、`connection.ts`                  |
-| 手机入口、设备选择与切换               | `mobile/src/main.tsx`、`hub.ts`                                                       |
-| 通知状态、权限、订阅与点击             | `mobile/src/push-controller.ts`、`Settings.tsx`                                       |
-| 原生推送与安全存储                     | `mobile/native/push/`，导出 `PiPush` / `PiCredentials`                                |
-| 本地 React 使用远端服务                | `web/src/mobile-runtime.ts`、`base-url.ts`、`auth-token.ts`                           |
-| Hub 登录、设备目录及 native capability | `server/device-center/hub-mobile.ts`、`hub-auth.ts`、`relay.ts`                       |
-| 服务端权威事件                         | `server/mobile-notification-events.ts`、`agent-service.ts`、`agent-service-daemon.ts` |
-| 设备事件可靠转发到 Hub                 | `server/device-center/mobile-notification-forwarder.ts`、`local.ts`                   |
-| 中央系统推送                           | `server/mobile-push.ts`；Hub 初始化和关闭在 `device-center/hub.ts`                    |
+| 能力                                   | 实现                                                                                             |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| 连接方式、认证与凭据恢复               | `mobile/src/ConnectionScreen.tsx`、`connections.ts`、`connection.ts`                             |
+| 手机入口、设备选择与切换               | `mobile/src/main.tsx`、`hub.ts`                                                                  |
+| 通知状态、权限、订阅与点击             | `mobile/src/push-controller.ts`、`Settings.tsx`                                                  |
+| 原生推送与安全存储                     | `mobile/native/push/`，导出 `PiPush` / `PiCredentials`                                           |
+| 本地 React 使用远端服务                | `web/src/mobile-runtime.ts`、`base-url.ts`、`auth-token.ts`                                      |
+| Hub 登录、设备目录及 native capability | `server/device-center/hub-mobile.ts`、`hub-auth.ts`、`relay.ts`                                  |
+| 服务端权威事件                         | `packages/keel/src/mobile-notification-events.ts`、`agent-service.ts`、`agent-service-daemon.ts` |
+| 设备事件可靠转发到 Hub                 | `server/device-center/mobile-notification-forwarder.ts`、`local.ts`                              |
+| 中央系统推送                           | `server/mobile-push.ts`；Hub 初始化和关闭在 `device-center/hub.ts`                               |
 
 ## 连接方式
 
@@ -134,7 +132,9 @@ RUNTIME_REVISION=r8 npm --prefix mobile run apk:all:runtime   # 先用 Docker �
 
 `apk:all:runtime` 用 Docker + qemu 跑 `local-engine/runtime/build-runtime.sh`，需要 `RUNTIME_REVISION`（写进 `runtime.json`，手机端据此触发重装）；改 `web/src` 只需重打 APK，只有改原生层或换 rootfs 才需要它。
 
-发布：推 `v*` tag 会触发 `.github/workflows/mobile-release.yml`，在 CI 里构建 arm64 引擎运行时并打 APK，产物挂到同名 GitHub Release（`pi-web-ui-mobile-arm64-<版本>-debug.apk` + sha256）。签名与版本号注入见 [`release.md`](release.md) §8.6。
+发布：推 `v*` tag 会自动触发 `.github/workflows/mobile-release.yml`（也可在 Actions 里 `workflow_dispatch` 兜底），CI 里构建 arm64 引擎运行时并打 APK，产物挂到同名 GitHub Release（`pi-web-ui-mobile-arm64-<版本>-debug.apk` + sha256）。
+
+包名里的 `-debug` 只是 **构建类型**，不是签名：只要 secrets 里有 `MOBILE_KEYSTORE_BASE64` / `MOBILE_KEYSTORE_PASSWORD` / `MOBILE_KEY_ALIAS` / `MOBILE_KEY_PASSWORD`，debug 构建也会用那把固定密钥签名，产物之间能覆盖升级；缺了这些 secrets 就退回每次新生成的 debug keystore——那种新包装不上旧包，还会连本地引擎数据一起清。工作流会先核对 tag 与 `package.json` 版本一致（不一致直接拒绝出包）。签名与版本号注入见 [`release.md`](release.md) §8.6。
 
 开发预览：
 

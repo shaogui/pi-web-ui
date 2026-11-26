@@ -25,7 +25,6 @@ import { DeviceGroupSection } from "./DeviceGroupSection";
 import { AgentBotsSection } from "./AgentBotsSection";
 import { NativeCliCreateEntry } from "./NativeCliCreateModal";
 import {
-	FiAlertCircle,
 	FiCheck,
 	FiChevronDown,
 	FiChevronLeft,
@@ -33,8 +32,6 @@ import {
 	FiChevronUp,
 	FiEdit2,
 	FiFolder,
-	FiFolderPlus,
-	FiGitBranch,
 	FiHardDrive,
 	FiMessageSquare,
 	FiMoreVertical,
@@ -60,7 +57,6 @@ import { useUnreadConversationKeys, clearConversationUnread } from "../unread-co
 import { applySashDrag } from "../panel-sash";
 import {
 	type LpSectionKey,
-	flexSectionKeys,
 	parseLpWeights,
 	planLeftSections,
 	sashPairs,
@@ -458,8 +454,8 @@ export const LeftPanel = memo(function LeftPanel({
 	uiContextProject,
 	uiProjectsActions,
 	uiLeftProject,
-	uiRunningActions,
-	uiHistoryActions,
+	uiRunningActions: _uiRunningActions,
+	uiHistoryActions: _uiHistoryActions,
 	uiSections,
 	renderPluginSectionBody,
 	uiPluginRunning,
@@ -568,8 +564,8 @@ export const LeftPanel = memo(function LeftPanel({
 		});
 	}, [sessions, projectSessions, conversations]);
 	const [collapseProjects, toggleProjects] = useCollapsed(LS_COLLAPSE_PROJECTS, false);
-	const [collapseConvs, toggleConvs] = useCollapsed(LS_COLLAPSE_CONVS, false);
-	const [collapseSessions, toggleSessions] = useCollapsed(LS_COLLAPSE_SESSIONS, false);
+	const [collapseConvs] = useCollapsed(LS_COLLAPSE_CONVS, false);
+	const [collapseSessions] = useCollapsed(LS_COLLAPSE_SESSIONS, false);
 	const [pluginCollapsed, togglePluginCollapsed] = usePluginSectionCollapse();
 	const [collapseGroups, setCollapseGroups] = useState(false);
 	const [collapsedSubagents, toggleSubagents] = useCollapsedSubagents();
@@ -1454,7 +1450,9 @@ export const LeftPanel = memo(function LeftPanel({
 				isStreaming,
 				hasQuestion: question,
 				hasError: err,
-				error: c.error,
+				// 悬停提示优先给可读摘要（issue #978）：原文可能是 `<html>408 Request Time-out</html>`。
+				// 线上 `error` 原文不动，摘要由 `server/model-error.ts` 分类产出（单源）。
+				error: c.errorInfo?.summary ?? c.error,
 			};
 
 			index.add(c, info, sessionLookupKeys(c));
@@ -1554,12 +1552,16 @@ export const LeftPanel = memo(function LeftPanel({
 				false,
 			);
 
-			const actuallyRunningCount = openRowConvs.filter(
-				(c) =>
-					c.isStreaming ||
-					c.hasQuestion ||
-					c.completionPending ||
-					Boolean(c.nativeCli && nativeCliRowState(c.nativeCli, c.error) === "busy"),
+			// 计数必须与「看得见的行」同源（issue #964）：折叠父行后子代理行不渲染，
+			// 再用 openRowConvs 数就会“有计数、没行”。
+			const actuallyRunningCount = pRunningRows.filter(
+				(r) =>
+					r.c.isStreaming ||
+					r.hasStreaming ||
+					r.c.hasQuestion ||
+					r.hasQuestion ||
+					r.c.completionPending ||
+					Boolean(r.c.nativeCli && nativeCliRowState(r.c.nativeCli, r.c.error) === "busy"),
 			).length;
 			const unreadRunningCount = openRowConvs.filter(
 				(c) =>
@@ -1941,7 +1943,7 @@ export const LeftPanel = memo(function LeftPanel({
 		[panelSend],
 	);
 
-	const renderHistorySessionRow = (s: SessionSummary, projectPath?: string) => {
+	const renderHistorySessionRow = (s: SessionSummary, _projectPath?: string) => {
 		const normCur = normalizeSessionPathKey(currentFile);
 		const normPath = normalizeSessionPathKey(s.path);
 		const runInfo = getHistoryRunningInfo(s);
@@ -2157,7 +2159,7 @@ export const LeftPanel = memo(function LeftPanel({
 	};
 
 	const renderSingleConvRow = (
-		{ c, depth, hasKids, isCollapsed, descendantCount, hasStreaming, hasError, hasQuestion }: ConvRowItem,
+		{ c, depth, hasKids, isCollapsed, hasStreaming, hasQuestion }: ConvRowItem,
 		projectPath?: string,
 	) => {
 		const convSessionKey = normalizeSessionPathKey(c.sessionFile || c.sessionId || c.id);
