@@ -24,7 +24,7 @@ const CANDIDATES = [
 	"/usr/bin/chromium",
 ];
 
-export const CHROME_PATH = process.env.PI_WEB_CHROME ?? CANDIDATES.find((p) => existsSync(p)) ?? "";
+export const CHROME_PATH = process.env.KEEL_CHROME ?? CANDIDATES.find((p) => existsSync(p)) ?? "";
 
 /**
  * 浏览器型用例的预算：真起 Chrome + 真实导航，成本在进程冷启动与 fsync，不在断言。

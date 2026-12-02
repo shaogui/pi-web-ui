@@ -1,7 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import { makeSubagentTools, type SubagentToolHost } from "../../server/subagents.js";
-import { mergeConversationTools } from "../../server/conversation-tool.js";
-import { makeConversationReadTool } from "../../server/conversation-read-tool.js";
 import { planModeDenial } from "../../server/plan-mode.js";
 import { delegationDenial } from "../../server/delegate-mode.js";
 import { goalReviewDenial } from "../../server/goal-review-gate.js";
@@ -10,46 +8,8 @@ import { syncSubagentOverride } from "../../server/tool-overrides.js";
 import { normalizeToolPromptOverrides, toolPromptOverrideOf } from "../../server/tool-prompt-overrides.js";
 
 describe("conversation compatibility", () => {
-	it("merges transcript inspection and management while forwarding execution context", async () => {
-		const management = makeSubagentTools({} as SubagentToolHost);
-		const reader = makeConversationReadTool({} as any);
-		const manageExecute = vi.fn(async () => ({ content: [], details: {} }));
-		const readExecute = vi.fn(async () => ({ content: [], details: {} }));
-		management.forEach((tool) => {
-			tool.execute = manageExecute;
-		});
-		reader.execute = readExecute;
-		const tools = mergeConversationTools([...management, reader]);
-		expect(tools.map((tool) => tool.name)).toEqual(["conversation"]);
-		const schema = tools[0].parameters as any;
-		expect(schema.properties.action.enum).toEqual(
-			expect.arrayContaining(["spawn", "dismiss", "list", "read", "files", "status"]),
-		);
-		expect(schema.properties.scope.enum).toContain("finished_all");
-		const signal = new AbortController().signal;
-		const context = {} as any;
-		for (const tool of tools) {
-			for (const action of ["read", "files", "status", "list"]) {
-				const params = { action, id: "c1", path: "session.jsonl", view: "full" };
-				await tool.execute("call", params, signal, undefined, context);
-				expect(readExecute).toHaveBeenLastCalledWith("call", params, signal, undefined, context);
-			}
-			for (const params of [
-				{ action: "spawn", prompt: "work" },
-				{ action: "list", kind: "subagent" },
-				{ action: "dismiss", scope: "finished_all" },
-			]) {
-				await tool.execute("call", params, signal, undefined, context);
-				expect(manageExecute).toHaveBeenLastCalledWith("call", params, signal, undefined, context);
-			}
-		}
-	});
-
-	it("keeps the merged schema flat and compact", () => {
-		const tools = mergeConversationTools([
-			...makeSubagentTools({} as SubagentToolHost),
-			makeConversationReadTool({} as any),
-		]);
+	it("keeps the conversation schema flat and compact", () => {
+		const tools = makeSubagentTools({} as SubagentToolHost);
 		const schema = tools[0].parameters as any;
 		const json = JSON.stringify(schema);
 		expect(Object.keys(schema.properties)).toEqual([
@@ -76,18 +36,10 @@ describe("conversation compatibility", () => {
 			"scope",
 			"force",
 			"includePersisted",
-			"query",
-			"view",
-			"last",
-			"id",
-			"path",
-			"offset",
-			"limit",
-			"maxChars",
 			"timeoutSeconds",
 		]);
 		expect(schema.required).toEqual(["action"]);
-		expect(schema.properties.action.enum).toHaveLength(17);
+		expect(schema.properties.action.enum).toHaveLength(14);
 		expect(json).not.toMatch(/"(anyOf|oneOf|allOf|minLength|minItems|maxItems|minimum|maximum)"/);
 		expect(json.length).toBeLessThan(2600);
 		// 纯文本问答：结构化问题/回答只留在 ask_user_question。
@@ -100,13 +52,7 @@ describe("conversation compatibility", () => {
 		expect(schema.properties.notifyOnDone.type).toEqual(["boolean", "string"]);
 	});
 
-	it("keeps inspection available without registering dispatch for restricted sessions", () => {
-		const tools = mergeConversationTools([makeConversationReadTool({} as any)]);
-		expect(tools.map((tool) => tool.name)).toEqual(["conversation"]);
-		expect((tools[0].parameters as any).properties.action.enum).toEqual(["list", "read", "files", "status"]);
-	});
-
-	it.each(["read", "files", "status", "list"])("allows %s in read-only modes", (action) => {
+	it.each(["list", "get_result", "templates"])("allows %s in read-only modes", (action) => {
 		for (const gate of [planModeDenial, delegationDenial, goalReviewDenial]) {
 			expect(gate("conversation", { action })).toBeUndefined();
 			expect(gate("conversation", { action: "spawn" })).toBeDefined();

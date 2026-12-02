@@ -260,6 +260,13 @@ export class WebUIContext {
 		if (changed) this.push();
 	}
 
+	/** 连接初始化 / 重连时把当前会话可见的 widgets 与 statuses 同步给新连接。 */
+	syncCurrent(): void {
+		this.pruneClosedConversations();
+		if (this.widgets.size > 0) this.push();
+		if (this.statuses.size > 0) this.pushStatuses();
+	}
+
 	private pruneClosedConversations(): void {
 		const deadWidgets: string[] = [];
 		for (const [id, entry] of this.widgets) {
@@ -489,6 +496,7 @@ export class WebUIContext {
 			} catch {}
 		}
 		this.widgets.clear();
+		this.statuses.clear();
 		this.lastLines.clear();
 		// 断开 / 关对话：挂起的 dialog 全部兑现成 `null`，overlay 全部取消（漏一条就是一个永不 settle 的 Promise）。
 		this.dialogs.cancelAll();

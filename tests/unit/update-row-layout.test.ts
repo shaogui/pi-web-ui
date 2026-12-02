@@ -166,7 +166,7 @@ describe("issue #321 pi SDK split surfacing", () => {
 		expect(axis.classList.contains("tone-warn")).toBe(true);
 		expect(axis.textContent).toContain(SPLIT.running);
 		expect(axis.textContent).toContain(SPLIT.newerInstalled);
-		expect(axis.textContent).toContain("PI_WEB_SDK=bundled");
+		expect(axis.textContent).toContain("KEEL_SDK=bundled");
 	});
 
 	it("这条轴不给更新按钮（npm i -g pi@latest 修不了正在跑的那份）", () => {
@@ -175,9 +175,9 @@ describe("issue #321 pi SDK split surfacing", () => {
 		expect(axis.querySelector("button.uc-btn")).toBeNull();
 	});
 
-	it("没有分叉 → 不出现 PI_WEB_SDK 说明", () => {
+	it("没有分叉 → 不出现 KEEL_SDK 说明", () => {
 		mount();
-		expect(document.querySelector(".uc-sheet")!.textContent).not.toContain("PI_WEB_SDK");
+		expect(document.querySelector(".uc-sheet")!.textContent).not.toContain("KEEL_SDK");
 	});
 });
 

@@ -113,10 +113,13 @@ describe("built-in modules are absent from user plugin management", () => {
 				onSoundChange() {},
 			} as any),
 		);
-		const installed = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((button) =>
-			/插件列表|Plugin list|Installed|安装/i.test(button.textContent ?? ""),
-		);
-		expect(installed).toBeDefined();
+		const installed = await vi.waitFor(() => {
+			const btn = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((button) =>
+				/插件列表|Plugin list|Installed|安装/i.test(button.textContent ?? ""),
+			);
+			expect(btn).toBeDefined();
+			return btn!;
+		});
 		await act(async () => installed!.click());
 		expect(document.body.textContent).not.toContain("Superagent");
 		expect(document.querySelectorAll(".ip-item")).toHaveLength(1);

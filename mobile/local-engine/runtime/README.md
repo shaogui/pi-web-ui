@@ -7,11 +7,11 @@
 
 ## 目录
 
-| 路径 | 内容 |
-| --- | --- |
-| `runtime/build-runtime.sh` | rootfs 构建脚本（Linux/CI，需 root + qemu-user-static） |
-| `runtime/out/<abi>/` | 构建产物留档（gitignore） |
-| `../native/local-engine/` | Capacitor 本地插件：TS 桥 + Java 原生层（安装器 / 前台服务 / 状态机） |
+| 路径                       | 内容                                                                  |
+| -------------------------- | --------------------------------------------------------------------- |
+| `runtime/build-runtime.sh` | rootfs 构建脚本（Linux/CI，需 root + qemu-user-static）               |
+| `runtime/out/<abi>/`       | 构建产物留档（gitignore）                                             |
+| `../native/local-engine/`  | Capacitor 本地插件：TS 桥 + Java 原生层（安装器 / 前台服务 / 状态机） |
 
 ## 构建（CI 或 WSL/Linux）
 
@@ -32,12 +32,12 @@ sudo RUNTIME_REVISION=r1 ./build-runtime.sh arm64 --sync-assets
 
 ```bash
 chroot out-rootfs env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root \
-  PI_WEB_HOST=127.0.0.1 PI_WEB_PORT=0 PI_WEB_DATA_DIR=/tmp/pwu-data PI_WEB_CWD=/tmp/pwu-ws \
+  KEEL_HOST=127.0.0.1 KEEL_PORT=0 KEEL_DATA_DIR=/tmp/pwu-data \
   node --import /usr/local/lib/node_modules/pi-web-ui/dist/server/resolve-global-sdk.js \
        /usr/local/lib/node_modules/pi-web-ui/dist/server/index.js
 ```
 
-验收：`node-pty` 可加载、首页可访问、`PI_WEB_TOKEN` 生效。proot 形态的真机验证在阶段 B/C。
+验收：`node-pty` 可加载、首页可访问、`KEEL_TOKEN` 生效。proot 形态的真机验证在阶段 B/C。
 
 ## 已知限制（MVP）
 

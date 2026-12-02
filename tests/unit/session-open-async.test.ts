@@ -116,15 +116,15 @@ describe("openSessionManagerAsync ≡ SessionManager.open", () => {
 		expect(asyncM.getEntries()).toEqual(sync.getEntries());
 	});
 
-	it("PI_WEB_ASYNC_SESSION_OPEN=0：直接走 SDK 原路径", async () => {
-		const prev = process.env.PI_WEB_ASYNC_SESSION_OPEN;
-		process.env.PI_WEB_ASYNC_SESSION_OPEN = "0";
+	it("KEEL_ASYNC_SESSION_OPEN=0：直接走 SDK 原路径", async () => {
+		const prev = process.env.KEEL_ASYNC_SESSION_OPEN;
+		process.env.KEEL_ASYNC_SESSION_OPEN = "0";
 		try {
 			const [, b] = pair(cases.normal!);
 			expect((await openSessionManagerAsync(b)).getEntries()).toHaveLength(2);
 		} finally {
-			if (prev === undefined) delete process.env.PI_WEB_ASYNC_SESSION_OPEN;
-			else process.env.PI_WEB_ASYNC_SESSION_OPEN = prev;
+			if (prev === undefined) delete process.env.KEEL_ASYNC_SESSION_OPEN;
+			else process.env.KEEL_ASYNC_SESSION_OPEN = prev;
 		}
 	});
 

@@ -1,12 +1,20 @@
-import { join } from "node:path";
 import type { BackgroundPort } from "../packages/keel/src/contracts/background.js";
+import { backgroundJobRow } from "./background-task-service.js";
 import { BG_CLEANUP_FALLBACK_MIN, BgServerTracker } from "./bg-servers.js";
-import { JOB_TASK_PREFIX, JobRegistry, type JobSnapshot } from "./job-runner.js";
+import {
+	CompatJobRegistry,
+	JOB_TASK_PREFIX,
+	bgTasksDir,
+	type BackgroundJobsPort,
+	type JobSnapshotCompat,
+} from "./bg-tasks/index.js";
 import { resolveProjectScripts } from "./project-scripts.js";
 import type { BgServer, ServerMessage } from "./protocol.js";
 
 /** 宿主实现 `BackgroundPort` 时要拼的几块现成东西：本客户端的帧出口 + 老实现里现取的那几个值。 */
 export interface CoreBackgroundSinks {
+	/** 本客户端 id：共享 job 注册表按客户端隔离。 */
+	clientId: string;
 	/** 本客户端帧出口（`bg_servers` 帧与每条 notice 都从这里发）。 */
 	emit(msg: ServerMessage): void;
 	flushSnapshot(): void;
@@ -22,21 +30,11 @@ export interface CoreBackgroundSinks {
 	/** 停一个插件常驻任务；不传 = 没有这类任务（老实现 `pluginStopBgTask` 缺省 `false`）。 */
 	stopBgTask?(taskId: string): boolean;
 	/** 任务结束通知（老实现 `notifyBackgroundJobDone`：notice + 移动端推送 + 唤醒归属对话）。 */
-	onJobExit?(job: JobSnapshot): void;
-}
-
-/** job 行的面板形状：`taskId` 前缀与 `killBackgroundServer` 的解析必须同源（`JOB_TASK_PREFIX`）。 */
-function jobRow(job: JobSnapshot): BgServer {
-	return {
-		taskId: `${JOB_TASK_PREFIX}${job.id}`,
-		pid: job.pid,
-		since: job.since,
-		name: job.label,
-		command: job.command,
-		status: "running",
-		...(job.origin ? { origin: job.origin } : {}),
-		logPath: job.logPath,
-	};
+	onJobExit?(job: JobSnapshotCompat): void;
+	/** 任务运行满 `notificationTimeoutSec` 仍未结束时触发进度通知。 */
+	onJobNotify?(job: JobSnapshotCompat): void;
+	/** 宿主级共享注册表（按客户端视图）；缺省时才在本适配器内创建（便于独立测试与旧调用方）。 */
+	jobs?: BackgroundJobsPort;
 }
 
 const SCRIPT_NAME_OK = /^[A-Za-z0-9 _.:-]+$/;
@@ -45,7 +43,7 @@ const SCRIPT_NAME_MAX = 80;
 const KILL_ROW_REPUSH_MS = 2000;
 
 /**
- * 宿主侧适配器：把 `BgServerTracker`（`server/bg-servers.ts`）+ `JobRegistry`（`server/job-runner.ts`）
+ * 宿主侧适配器：把 `BgServerTracker`（`server/bg-servers.ts`）+ 后台任务注册表（`server/bg-tasks/`）
  * 按 `BackgroundPort` 的窄面交给内核。
  *
  * 结构直通：8 个成员全是老实现 `ClientSession` 同名方法的一一对应（端口行 / job 行 / 插件常驻任务行
@@ -63,18 +61,22 @@ export function createCoreBackground(options: { dataDir: string } & CoreBackgrou
 	const notice = (level: "info" | "warning" | "error", text: string, textEn?: string): void => {
 		options.emit({ type: "notice", level, text, ...(textEn ? { textEn } : {}) });
 	};
-	const jobs = new JobRegistry({
-		// 日志落 `<dataDir>/jobs`：老实现 `stateStore.dataDir` 同口径。
-		logDir: () => join(options.dataDir, "jobs"),
-		onChange: () => bg.push(),
-		...(options.onJobExit ? { onExit: (job: JobSnapshot) => options.onJobExit?.(job) } : {}),
-	});
+	const ownsJobs = !options.jobs;
+	// 缺省才自建：落 `<dataDir>/bg-tasks`（与宿主单例同目录），仅供独立测试 / 旧调用方。
+	const jobs =
+		options.jobs ??
+		new CompatJobRegistry({
+			logDir: () => bgTasksDir(options.dataDir),
+			onChange: () => bg.push(),
+			...(options.onJobExit ? { onExit: (job: JobSnapshotCompat) => options.onJobExit?.(job) } : {}),
+			...(options.onJobNotify ? { onNotify: (job: JobSnapshotCompat) => options.onJobNotify?.(job) } : {}),
+		});
 	const bg = new BgServerTracker({
 		emit: (msg) => options.emit(msg),
 		flushSnapshot: () => options.flushSnapshot(),
 		isDisposed: () => options.isDisposed(),
 		...(options.pluginTasks ? { pluginTasks: () => options.pluginTasks?.() ?? [] } : {}),
-		jobs: () => jobs.list().map((job) => jobRow(job)),
+		jobs: () => jobs.listAll().map((job) => backgroundJobRow(job)),
 		killAllJobs: () => jobs.killAll(),
 		// 通道已关就不再跑自动清理（`refresh()` 自己已按 `isDisposed` 早退，这里同理，免得留一个 30s tick 去扫端口）。
 		cleanupMinutes: () => (options.isDisposed() ? 0 : options.cleanupMinutes()),
@@ -197,9 +199,47 @@ export function createCoreBackground(options: { dataDir: string } & CoreBackgrou
 			return bg.cleanStale(thresholdMs, { manual: true });
 		},
 
+		async startJob(spec) {
+			const job = jobs.start(spec);
+			const head = await jobs.awaitFirstOutput(job.id);
+			return { ...job, head };
+		},
+
+		async runJobWithWait({ waitMs, signal, ...spec }) {
+			const job = jobs.start(spec);
+			const res = await jobs.awaitCompletionOrTimeout(job.id, waitMs, signal);
+			const snap = res.snapshot ?? job;
+			return {
+				completed: res.completed,
+				job: snap,
+				output: res.tail,
+			};
+		},
+
+		listJobs: () => jobs.list(),
+
+		getJobStatus(id: string, tailLines = 40, opts?: { incremental?: boolean }) {
+			const cleanId = id.startsWith(JOB_TASK_PREFIX) ? id.slice(JOB_TASK_PREFIX.length) : id;
+			const job = jobs.get(cleanId);
+			if (!job) return { ok: false, error: `Job "${id}" not found or already exited` };
+			const incremental = opts?.incremental === true;
+			const tail = incremental ? jobs.readNew(cleanId, { advance: true }) : jobs.tail(cleanId, tailLines);
+			return { ok: true, job, tail, incremental };
+		},
+
+		sendJobInput(id: string, input: string) {
+			const cleanId = id.startsWith(JOB_TASK_PREFIX) ? id.slice(JOB_TASK_PREFIX.length) : id;
+			return jobs.writeInput?.(cleanId, input) ?? { ok: false, error: "stdin is not supported" };
+		},
+
+		async killJob(id: string) {
+			const cleanId = id.startsWith(JOB_TASK_PREFIX) ? id.slice(JOB_TASK_PREFIX.length) : id;
+			return await jobs.killAndWait(cleanId);
+		},
+
 		dispose(): void {
 			bg.stop();
-			jobs.dispose();
+			if (ownsJobs) jobs.dispose();
 		},
 	};
 }

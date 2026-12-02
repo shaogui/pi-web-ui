@@ -25,7 +25,7 @@ export const DICT = {
 		serviceStopped: "服务已停止",
 		connsSummary: "活跃 {active} · 累计 {total}",
 		tokenRedactedSuffix: " (脱敏)",
-		tokenRedactedHint: "宿主未设 PI_WEB_TOKEN，公网下已脱敏保护；设置口令后解锁",
+		tokenRedactedHint: "宿主未设 KEEL_TOKEN，公网下已脱敏保护；设置口令后解锁",
 		statusReadFailed: "状态读取失败",
 		statusReadFailedInactive: "状态读取失败（插件未激活？）",
 
@@ -161,7 +161,7 @@ export const DICT = {
 		serviceStopped: "服務已停止",
 		connsSummary: "活躍 {active} · 累計 {total}",
 		tokenRedactedSuffix: " (脫敏)",
-		tokenRedactedHint: "宿主未設 PI_WEB_TOKEN，公網下已脫敏保護；設定口令後解鎖",
+		tokenRedactedHint: "宿主未設 KEEL_TOKEN，公網下已脫敏保護；設定口令後解鎖",
 		statusReadFailed: "狀態讀取失敗",
 		statusReadFailedInactive: "狀態讀取失敗（外掛未啟用？）",
 
@@ -298,7 +298,7 @@ export const DICT = {
 		connsSummary: "Active {active} · total {total}",
 		tokenRedactedSuffix: " (redacted)",
 		tokenRedactedHint:
-			"The host does not set PI_WEB_TOKEN, so the token is redacted on public networks; set a passphrase to unlock it",
+			"The host does not set KEEL_TOKEN, so the token is redacted on public networks; set a passphrase to unlock it",
 		statusReadFailed: "Failed to read status",
 		statusReadFailedInactive: "Failed to read status (plugin not activated?)",
 

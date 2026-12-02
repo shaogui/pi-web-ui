@@ -166,12 +166,9 @@ describe("native CLI creation", () => {
 		expect(props.onClose).not.toHaveBeenCalled();
 	});
 
-	it("starts standalone Antigravity and DSH TUIs directly and omits library-only engines", () => {
+	it("starts standalone Antigravity TUI directly and omits library-only engines", () => {
 		renderModal();
 		expect(option(ENGINE_CATALOG.durable.name)).toBeUndefined();
-		expect(option(ENGINE_CATALOG.dsh.name)).toBeDefined();
-		click(option(ENGINE_CATALOG.dsh.name));
-		expect(props.onCreate).toHaveBeenCalledWith({ preset: "dsh" });
 		click(option(ENGINE_CATALOG.agy.name));
 		expect(props.onCreate).toHaveBeenCalledWith({ preset: "agy" });
 		expect(document.querySelector("form")).toBeNull();
@@ -556,8 +553,9 @@ describe("retired CLI view tabs", () => {
 
 	it("keeps a return-to-chat action available from auxiliary views", () => {
 		const onViewChange = vi.fn();
-		// canvas / 设备 / 工作树是真的换页（聊天区被顶掉了），必须留一个回到对话的入口。
-		for (const view of ["canvas", "devices", "worktrees"] as const) {
+		// canvas / 设备是真的换页（聊天区被顶掉了），必须留一个回到对话的入口。
+		// 工作树不是换页视图而是浮层（WorktreeModal）：`view` 始终留在 chat，不在这里。
+		for (const view of ["canvas", "devices"] as const) {
 			mount(
 				createElement(BarItem, {
 					entry: chatEntry,

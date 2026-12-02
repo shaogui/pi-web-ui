@@ -90,5 +90,8 @@
 	"canvas.runtime.error.duplicateNode": "Yinelenen tuval düğümü kimliği",
 	"canvas.runtime.error.missingEdgeNode": "Tuval bağlantısı var olmayan bir düğüme başvuruyor",
 	"canvas.runtime.error.reworkCycle": "Tuvalin ileri yönlü döngüsü için açık bir düzeltme bağlantısı gerekir",
-	"canvas.runtime.error.stale": "Tuval değişti; en son sürümü yükleyip yeniden deneyin"
+	"canvas.runtime.error.stale": "Tuval değişti; en son sürümü yükleyip yeniden deneyin",
+	"canvas.runtime.action.speechStarted": "Konuşma düğümü çalışıyor ({provider})…",
+	"canvas.runtime.action.speechCompleted": "Konuşma düğümü tamamlandı",
+	"canvas.runtime.error.invalidRunInput": "Geçersiz tuval çalıştırma girdisi"
 }

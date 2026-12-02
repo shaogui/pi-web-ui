@@ -42,8 +42,10 @@ export function ContextUsage({
 	const contextWindow = context?.contextWindow ?? 0;
 	const cap = context?.softCap ?? 0;
 	const max = cap > 0 && cap < contextWindow ? cap : contextWindow;
-	const known = typeof context?.tokens === "number" && Number.isFinite(context.tokens) && max > 0;
-	const used = known ? Math.max(0, context.tokens!) : 0;
+	const hasTokens = typeof context?.tokens === "number" && Number.isFinite(context.tokens);
+	const known = hasTokens && max > 0;
+	const used = hasTokens ? Math.max(0, context.tokens!) : 0;
+	const ctxSource = context?.contextWindowSource;
 	const percent = Math.min(100, Math.round((used / (max || 1)) * 100));
 	const free = Math.max(0, max - used);
 	const categories = context?.categories?.filter((row) => row.tokens > 0 && row.category in CATEGORY_LABELS) ?? [];
@@ -134,6 +136,17 @@ export function ContextUsage({
 										{t("contextSoftCap", { cap: formatTokens(cap), max: formatTokens(contextWindow) })}
 									</p>
 								)}
+								{ctxSource && (
+									<p className="context-usage-note">
+										{t("contextWindowLabel")}:{" "}
+										{ctxSource === "discovered" ? "CLI" : ctxSource === "override" ? t("settings") : t("unknown")}
+									</p>
+								)}
+							</>
+						) : hasTokens ? (
+							<>
+								<p className="context-usage-tokens">{`${formatTokens(used)} / ${t("unknown")}`}</p>
+								<p className="context-usage-note">{t("contextUsageUnavailable")}</p>
 							</>
 						) : (
 							<p className="context-usage-note">{t("contextUsageUnavailable")}</p>

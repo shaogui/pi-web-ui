@@ -9,9 +9,9 @@ import type { MobileNotificationEvent } from "../../server/mobile-notification-e
 
 const DAY = 86_400_000;
 const env = {
-	PI_WEB_JPUSH_APP_KEY: "app-key",
-	PI_WEB_JPUSH_MASTER_SECRET: "master-secret",
-	PI_WEB_JPUSH_APNS_PRODUCTION: "false",
+	KEEL_JPUSH_APP_KEY: "app-key",
+	KEEL_JPUSH_MASTER_SECRET: "master-secret",
+	KEEL_JPUSH_APNS_PRODUCTION: "false",
 };
 const base = "/api/mobile-push";
 let dataDir: string;
@@ -141,8 +141,8 @@ describe("mobile-push registration and storage", () => {
 			JSON.stringify(status),
 			await readFile(join(dataDir, "mobile-push.json"), "utf8"),
 		]) {
-			expect(value).not.toContain(env.PI_WEB_JPUSH_MASTER_SECRET);
-			expect(value).not.toContain(env.PI_WEB_JPUSH_APP_KEY);
+			expect(value).not.toContain(env.KEEL_JPUSH_MASTER_SECRET);
+			expect(value).not.toContain(env.KEEL_JPUSH_APP_KEY);
 			expect(value).not.toContain(Buffer.from("app-key:master-secret").toString("base64"));
 		}
 		expect(JSON.stringify(registration)).not.toContain(d.registrationId);
@@ -301,7 +301,7 @@ describe("mobile-push event privacy and targeting", () => {
 	});
 
 	it.each(["true", "false"])("uses explicit APNs production=%s and the ios audience only", async (production) => {
-		const h = harness(undefined, { ...env, PI_WEB_JPUSH_APNS_PRODUCTION: production });
+		const h = harness(undefined, { ...env, KEEL_JPUSH_APNS_PRODUCTION: production });
 		const d = device({ platform: "ios" });
 		await h.request("post", "/devices", d);
 		await h.service.handleEvent(event());
@@ -313,7 +313,7 @@ describe("mobile-push event privacy and targeting", () => {
 	});
 
 	it("requires explicit APNs configuration and test requests before test notifications", async () => {
-		const h = harness(undefined, { ...env, PI_WEB_JPUSH_APNS_PRODUCTION: undefined });
+		const h = harness(undefined, { ...env, KEEL_JPUSH_APNS_PRODUCTION: undefined });
 		const ios = device({ platform: "ios" });
 		const android = device({ kinds: [], watchClientIds: [] });
 		await h.request("post", "/devices", ios);

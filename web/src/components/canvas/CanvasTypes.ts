@@ -23,14 +23,6 @@ export function getEngineMetas(t: Translate): Record<CanvasEngineId, EngineMeta>
 			bgColor: "color-mix(in srgb, var(--accent, #a855f7) 15%, transparent)",
 			desc: t("canvas.metadata.engine.pi.desc"),
 		},
-		dsh: {
-			id: "dsh",
-			name: t("canvas.metadata.engine.dsh.name"),
-			badge: t("canvas.metadata.engine.dsh.badge"),
-			color: "var(--info-blue, #38bdf8)",
-			bgColor: "color-mix(in srgb, var(--info-blue, #38bdf8) 15%, transparent)",
-			desc: t("canvas.metadata.engine.dsh.desc"),
-		},
 		codex: {
 			id: "codex",
 			name: t("canvas.metadata.engine.codex.name"),
@@ -46,6 +38,14 @@ export function getEngineMetas(t: Translate): Record<CanvasEngineId, EngineMeta>
 			color: "var(--amber, #f97316)",
 			bgColor: "color-mix(in srgb, var(--amber, #f97316) 15%, transparent)",
 			desc: t("canvas.metadata.engine.claude.desc"),
+		},
+		agy: {
+			id: "agy",
+			name: "Antigravity",
+			badge: "AGY",
+			color: "var(--info-blue, #38bdf8)",
+			bgColor: "color-mix(in srgb, var(--info-blue, #38bdf8) 15%, transparent)",
+			desc: t("settingsEngineAgyDesc"),
 		},
 		durable: {
 			id: "durable",
@@ -100,6 +100,16 @@ export function getRoleMetas(t: Translate): Record<CanvasNodeRole, RoleMeta> {
 			blurb: t("canvas.metadata.role.webhook.blurb"),
 			defaultInstruction: "",
 			needsLlm: LLM_ROLES.has("webhook"),
+		},
+		speech: {
+			role: "speech",
+			label: t("canvas.metadata.role.speech.label"),
+
+			icon: "🎙️",
+			group: "data",
+			blurb: t("canvas.metadata.role.speech.blurb"),
+			defaultInstruction: "",
+			needsLlm: false,
 		},
 		transform: {
 			role: "transform",
@@ -407,6 +417,7 @@ const PASSTHROUGH_ROLES: ReadonlySet<CanvasNodeRole> = new Set([
 	"trigger",
 	"cron",
 	"webhook",
+	"speech",
 ]);
 
 export function isPassthroughRole(role: CanvasNodeRole): boolean {
@@ -579,6 +590,7 @@ export interface RoleField {
 	options?: { value: string; label: string }[];
 	min?: number;
 	max?: number;
+	step?: number;
 	default?: string | number | boolean;
 	rows?: number;
 	hint?: string;
@@ -608,6 +620,13 @@ export function getRoleFields(t: Translate): Record<CanvasNodeRole, RoleField[]>
 				placeholder: t("canvas.metadata.field.cron.cron.placeholder"),
 				hint: t("canvas.metadata.field.cron.cron.hint"),
 			},
+			{
+				key: "triggerId",
+				label: t("canvas.metadata.field.triggerId.label"),
+				kind: "text",
+				placeholder: t("canvas.metadata.field.triggerId.placeholder"),
+				hint: t("canvas.metadata.field.triggerId.hint"),
+			},
 		],
 		webhook: [
 			{
@@ -627,6 +646,88 @@ export function getRoleFields(t: Translate): Record<CanvasNodeRole, RoleField[]>
 					{ value: "POST", label: t("canvas.metadata.field.webhook.method.option1") },
 				],
 				hint: t("canvas.metadata.field.webhook.method.hint"),
+			},
+			{
+				key: "triggerId",
+				label: t("canvas.metadata.field.triggerId.label"),
+				kind: "text",
+				placeholder: t("canvas.metadata.field.triggerId.placeholder"),
+				hint: t("canvas.metadata.field.triggerId.hint"),
+			},
+		],
+		speech: [
+			{
+				key: "mode",
+				label: t("canvas.metadata.field.speech.mode.label"),
+				kind: "select",
+				default: "stt",
+				options: [
+					{ value: "stt", label: t("canvas.metadata.field.speech.mode.option0") },
+					{ value: "tts", label: t("canvas.metadata.field.speech.mode.option1") },
+				],
+			},
+			{
+				key: "provider",
+				label: t("canvas.metadata.field.speech.provider.label"),
+				kind: "text",
+				default: "voice-input-local",
+				placeholder: t("canvas.metadata.field.speech.provider.placeholder"),
+			},
+			{
+				key: "model",
+				label: t("canvas.metadata.field.speech.model.label"),
+				kind: "text",
+				default: "",
+				placeholder: t("canvas.metadata.field.speech.model.placeholder"),
+			},
+			{
+				key: "lang",
+				label: t("canvas.metadata.field.speech.lang.label"),
+				kind: "text",
+				default: "",
+				placeholder: t("canvas.metadata.field.speech.lang.placeholder"),
+				showIf: { key: "mode", value: "stt" },
+			},
+			{
+				key: "inputPath",
+				label: t("canvas.metadata.field.speech.inputPath.label"),
+				kind: "text",
+				default: "",
+				placeholder: t("canvas.metadata.field.speech.inputPath.placeholder"),
+				hint: t("canvas.metadata.field.speech.inputPath.hint"),
+				showIf: { key: "mode", value: "stt" },
+			},
+			{
+				key: "voice",
+				label: t("canvas.metadata.field.speech.voice.label"),
+				kind: "text",
+				default: "",
+				placeholder: t("canvas.metadata.field.speech.voice.placeholder"),
+				showIf: { key: "mode", value: "tts" },
+			},
+			{
+				key: "rate",
+				label: t("canvas.metadata.field.speech.rate.label"),
+				kind: "number",
+				min: 0.5,
+				max: 2,
+				step: 0.1,
+				default: 1,
+				showIf: { key: "mode", value: "tts" },
+			},
+			{
+				key: "format",
+				label: t("canvas.metadata.field.speech.format.label"),
+				kind: "select",
+				default: "",
+				options: [
+					{ value: "", label: t("canvas.metadata.field.speech.format.option0") },
+					{ value: "wav", label: "WAV" },
+					{ value: "mp3", label: "MP3" },
+					{ value: "aac", label: "AAC" },
+					{ value: "ogg", label: "OGG" },
+				],
+				showIf: { key: "mode", value: "tts" },
 			},
 		],
 		transform: [
@@ -907,6 +1008,11 @@ export function getRoleIoHelp(t: Translate): Record<CanvasNodeRole, RoleIoHelp> 
 			output: t("canvas.metadata.io.webhook.output"),
 			usage: t("canvas.metadata.io.webhook.usage"),
 		},
+		speech: {
+			input: t("canvas.metadata.io.speech.input"),
+			output: t("canvas.metadata.io.speech.output"),
+			usage: t("canvas.metadata.io.speech.usage"),
+		},
 		transform: {
 			input: t("canvas.metadata.io.transform.input"),
 			output: t("canvas.metadata.io.transform.output"),
@@ -1053,9 +1159,12 @@ export function visibleRoleFields(
 
 export const PORT_Y_OFFSET = 72;
 
-export const UNIMPLEMENTED_ROLES: ReadonlySet<CanvasNodeRole> = new Set(["cron", "webhook", "memory", "subflow"]);
+export const UNIMPLEMENTED_ROLES: ReadonlySet<CanvasNodeRole> = new Set(["memory", "subflow"]);
 export function isRoleImplemented(role: CanvasNodeRole): boolean {
 	return !UNIMPLEMENTED_ROLES.has(role);
+}
+export function speechProviderForMode(mode: string | number | boolean | undefined): "voice-input-local" | "builtin" {
+	return String(mode ?? "stt") === "tts" ? "builtin" : "voice-input-local";
 }
 export function roleCapabilityNotice(role: CanvasNodeRole, t: Translate = untranslated): string {
 	if (!isRoleImplemented(role)) return t("canvas.metadata.capability.descriptionOnly");

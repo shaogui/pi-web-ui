@@ -2,11 +2,11 @@
 	"id": "quota-watch",
 	"name": "额度看板",
 	"nameEn": "Quota Watch",
-	"version": "0.5.3",
+	"version": "0.5.6",
 	"icon": "📊",
 	"iconSvg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 3v18h18\"/><rect x=\"7\" y=\"7\" width=\"3\" height=\"9\" rx=\"1\"/><rect x=\"13\" y=\"11\" width=\"3\" height=\"5\" rx=\"1\"/></svg>",
-	"description": "底栏只显示当前模型对应那家的额度，点它，宿主弹出跟随位置的小卡片：自动读取本机已登录的 Claude Code、Codex、OpenCode 登录态，DeepSeek 填一次 Key 即可；卡片里是剩余百分比、重置倒计时与账户余额，刷新按钮外圈就是自动刷新进度、旁边实时显示数据有多旧，点刷新底栏与卡片同一帧更新，AI 也能用工具直接查。只查当前供应商，别家订阅不出网、不打扰。凭据只在本机读取，不外传、不写盘。",
-	"descriptionEn": "The bottom bar shows only the quota of the provider behind your current model; click it and the host pops a small card right next to it: local Claude Code, Codex and OpenCode logins are read automatically (DeepSeek needs one API key), with remaining percentage, reset countdowns and balance — the refresh button doubles as an auto-refresh progress ring, the data's age is shown live, and one click updates the bar and the card in the same frame. The AI can query it too. Only that provider is queried; other subscriptions are left alone. Credentials stay on this machine; nothing is uploaded or persisted.",
+	"description": "底栏只显示当前模型对应那家的额度，点它，宿主弹出跟随位置的小卡片：自动读取本机已登录的 Claude Code、Codex、OpenCode、Antigravity（agy）登录态，DeepSeek 填一次 Key 即可；卡片里是剩余百分比、重置倒计时与账户余额，刷新按钮外圈就是自动刷新进度、旁边实时显示数据有多旧，点刷新底栏与卡片同一帧更新，AI 也能用工具直接查。只查当前供应商，别家订阅不出网、不打扰。凭据只在本机读取，不外传、不写盘。",
+	"descriptionEn": "The bottom bar shows only the quota of the provider behind your current model; click it and the host pops a small card right next to it: local Claude Code, Codex, OpenCode and Antigravity (agy) logins are read automatically (DeepSeek needs one API key), with remaining percentage, reset countdowns and balance — the refresh button doubles as an auto-refresh progress ring, the data's age is shown live, and one click updates the bar and the card in the same frame. The AI can query it too. Only that provider is queried; other subscriptions are left alone. Credentials stay on this machine; nothing is uploaded or persisted.",
 	"apiVersion": 2,
 	"view": false,
 	"permissions": ["ui", "http", "net", "tools"],
@@ -18,7 +18,9 @@
 		"api.deepseek.com",
 		"platform.claude.com",
 		"api.openai.com",
-		"opencode.ai"
+		"opencode.ai",
+		"cloudcode-pa.googleapis.com",
+		"oauth2.googleapis.com"
 	],
 	"settings": [
 		{
@@ -72,8 +74,17 @@
 			"label": "OpenCode API Key（可选）",
 			"labelEn": "OpenCode API key (optional)",
 			"default": "",
-			"hint": "只用于查询 Console 订阅用量。留空时使用本机 pi 已存的 opencode 凭据（~/.pi/agent/auth.json / provider-keys.json，即 oc_sk_… 那把 Key）。",
-			"hintEn": "Used only for the Console subscription usage endpoint. When empty the plugin falls back to pi's stored opencode credentials (~/.pi/agent/auth.json / provider-keys.json)."
+			"hint": "只用于查询 Go 用量端点。留空时使用本机 pi 已存的 opencode 凭据（PI_CODING_AGENT_DIR 或 ~/.pi/agent 下的 auth.json / provider-keys.json）。",
+			"hintEn": "Used only for the Go usage endpoint. When empty the plugin falls back to pi's stored opencode credentials (auth.json / provider-keys.json under PI_CODING_AGENT_DIR or ~/.pi/agent)."
+		},
+		{
+			"key": "agyEnabled",
+			"type": "boolean",
+			"label": "显示 Antigravity",
+			"labelEn": "Show Antigravity",
+			"default": true,
+			"hint": "当前引擎是 Antigravity（agy）时读取 ~/.gemini/oauth_creds.json 的登录态，走 Cloud Code 接口查每个型号的剩余额度与重置时间（与 IDE 同源）。过期 access token 只在内存里续期，不回写凭据文件。",
+			"hintEn": "Reads the agy login in ~/.gemini/oauth_creds.json and queries the Cloud Code API for each model's remaining quota and reset time (the same numbers the IDE shows). Expired tokens are refreshed in memory only; your credential file is never rewritten."
 		},
 		{
 			"key": "refreshMinutes",

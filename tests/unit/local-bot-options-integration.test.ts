@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
@@ -15,7 +15,7 @@ afterEach(async () => {
 	for (const fn of cleanup.splice(0).reverse()) await fn();
 });
 async function fixture() {
-	const root = await mkdtemp(join(tmpdir(), "bot-options-integration-"));
+	const root = await realpath(await mkdtemp(join(tmpdir(), "bot-options-integration-")));
 	cleanup.push(() => rm(root, { recursive: true, force: true }));
 	const agentDir = join(root, "agent");
 	const cwd = join(root, "project with spaces");

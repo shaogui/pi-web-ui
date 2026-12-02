@@ -152,7 +152,7 @@ export async function executeTakeOverConversation(
 		/** 真的插进目标注册表的对话（回滚只把这些搬回去；没插进去的一步都不许动）。 */
 		const inserted = new Set<Conversation>();
 		try {
-			if (process.env.PI_WEB_TEST_TAKEOVER_FAIL_INSERT === "1") {
+			if (process.env.KEEL_TEST_TAKEOVER_FAIL_INSERT === "1") {
 				throw new Error("injected takeover insert failure");
 			}
 

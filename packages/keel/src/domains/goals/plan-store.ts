@@ -163,25 +163,23 @@ export class PlanStore {
 		return this.remember(conversationId, sessionId, { steps, activeStepId, updatedAt: this.now() });
 	}
 
-	/** 工具上下文里的那份人读摘要（老树 `describePlan` 逐字同形）。 */
+	/** 工具上下文里的那份人读摘要（老树 `describePlan` 逐字同形）：格式单源在 `formatPlanSummary`。 */
 	describePlan(conversationId: string, sessionId?: string): string {
-		const plan = this.getPlan(conversationId, sessionId);
-		if (!plan || plan.steps.length === 0) return "No active plan.";
-		const done = plan.steps.filter((step) => step.status === "done").length;
-		const lines = [`Plan Progress: ${done}/${plan.steps.length} completed`];
-		plan.steps.forEach((step, index) => {
-			const icon =
-				step.status === "done"
-					? "[x]"
-					: step.status === "in_progress"
-						? "[>]"
-						: step.status === "failed"
-							? "[!]"
-							: "[ ]";
-			const current = step.id === plan.activeStepId ? " (current)" : "";
-			lines.push(`${icon} ${index + 1}. ${step.title}${current}`);
-			if (step.description) lines.push(`     ${step.description}`);
-		});
-		return lines.join("\n");
+		return formatPlanSummary(this.getPlan(conversationId, sessionId));
 	}
+}
+
+/** 计划的唯一人读格式（工具回执、上下文摘要共用；`null`/空计划一律 "No active plan."）。 */
+export function formatPlanSummary(plan: PlanState | null): string {
+	if (!plan || plan.steps.length === 0) return "No active plan.";
+	const done = plan.steps.filter((step) => step.status === "done").length;
+	const lines = [`Plan Progress: ${done}/${plan.steps.length} completed`];
+	plan.steps.forEach((step, index) => {
+		const icon =
+			step.status === "done" ? "[x]" : step.status === "in_progress" ? "[>]" : step.status === "failed" ? "[!]" : "[ ]";
+		const current = step.id === plan.activeStepId ? " (current)" : "";
+		lines.push(`${icon} ${index + 1}. ${step.title}${current}`);
+		if (step.description) lines.push(`     ${step.description}`);
+	});
+	return lines.join("\n");
 }

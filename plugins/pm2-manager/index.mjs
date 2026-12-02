@@ -15,8 +15,8 @@ export function pm2EntryCandidates({ execPath, env = {} } = {}) {
 	const push = (bin, source) => {
 		if (typeof bin === "string" && bin.trim() && !out.some((c) => c.bin === bin)) out.push({ bin, source });
 	};
-	const explicit = typeof env.PI_WEB_PM2 === "string" ? env.PI_WEB_PM2.trim() : "";
-	if (explicit) push(explicit, "env:PI_WEB_PM2");
+	const explicit = typeof env.KEEL_PM2 === "string" ? env.KEEL_PM2.trim() : "";
+	if (explicit) push(explicit, "env:KEEL_PM2");
 	if (typeof execPath === "string" && execPath) {
 		const prefix = dirname(execPath);
 		push(join(prefix, "node_modules", "pm2", "bin", "pm2"), "node-prefix");

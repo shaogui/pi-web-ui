@@ -17,8 +17,7 @@ const questions: UiQuestion[] = [
 	{
 		id: "target",
 		question: "先接哪一层？",
-		header: "范围",
-		options: [{ label: "域", recommended: true }, { label: "适配器" }],
+		options: [{ label: "域" }, { label: "适配器" }],
 	},
 ];
 
@@ -339,7 +338,7 @@ describe("adapters/tools/ask-question · 工具定义", () => {
 		};
 
 		expect(calls).toEqual([{ questions, conversationId: "c1" }]);
-		expect(out.content[0]).toEqual({ type: "text", text: "范围: 域 (wrote: 先接域)" });
+		expect(out.content[0]).toEqual({ type: "text", text: "target: 域 (wrote: 先接域)" });
 		expect(out.details.answers).toEqual([{ id: "target", selected: ["域"], custom: "先接域" }]);
 	});
 
@@ -353,7 +352,7 @@ describe("adapters/tools/ask-question · 工具定义", () => {
 		expect(waiter.answer(frame.id, [{ id: "target", selected: ["域", "适配器"] }])).toBe(true);
 
 		const out = (await running) as { content: { text: string }[] };
-		expect(out.content[0].text).toBe("范围: 域, 适配器");
+		expect(out.content[0].text).toBe("target: 域, 适配器");
 		expect(waiter.pendingForSnapshot("c1")).toEqual([]);
 	});
 

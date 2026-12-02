@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { DEVICE_COLLAB_TOOL_NAME } from "../../server/tool-manager.js";
+import { BOT_MEMORY_TOOL_NAME, DEVICE_COLLAB_TOOL_NAME } from "../../server/tool-manager.js";
 import { deviceTaskToolFace } from "../../server/device-center/bot-tool-face.js";
 import { registerBotExecution } from "../../server/device-center/bot-execution.js";
 import type { LocalBot } from "../../server/device-center/bots.js";
@@ -58,6 +58,26 @@ describe("device-center · bot-tool-face", () => {
 		expect(face!.allows("write")).toBe(false);
 		const names = face!.tools().map((tool) => (tool as { name?: string }).name);
 		expect(names).toEqual([DEVICE_COLLAB_TOOL_NAME]);
+	});
+
+	it("有独立记忆目录的 Bot 执行才交出 memory 工具（没有目录 = 不开放私产）", () => {
+		const withMemory = registerBotExecution(bot(), undefined, {
+			executionCwd: resolve(tmpdir()),
+			executionMode: "chat",
+			memoryRoot: resolve(tmpdir(), "bot-memory-fixture"),
+		});
+		releases.push(withMemory.release);
+		const names = deviceTaskToolFace({ clientId: withMemory.clientId })!
+			.tools()
+			.map((tool) => (tool as { name?: string }).name);
+		expect(names).toContain(BOT_MEMORY_TOOL_NAME);
+		expect(names).toContain(DEVICE_COLLAB_TOOL_NAME);
+		// 没有记忆目录的执行仍然只有 device_collab（见上一条断言）。
+		expect(
+			deviceTaskToolFace({ clientId: binding().clientId })!
+				.tools()
+				.map((t) => (t as { name?: string }).name),
+		).toEqual([DEVICE_COLLAB_TOOL_NAME]);
 	});
 
 	it("衰减过的工具即便在 Bot 工具表里也不放行", () => {

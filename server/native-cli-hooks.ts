@@ -81,7 +81,6 @@ export const NATIVE_CLI_HOOK_CAPABILITIES: Record<string, readonly NativeCliHook
 	claude: [...NATIVE_CLI_HOOK_TYPES],
 	codex: ["session", "submitted", "working", "tool", "approval", "compact", "subagent", "done", "error", "end"],
 	pi: ["session", "submitted", "working", "question", "approval", "done", "error"],
-	dsh: [],
 	custom: [],
 };
 
@@ -302,7 +301,7 @@ const RULES = ${JSON.stringify(NATIVE_CLI_HOOK_RULES)};
 const CAPABILITIES = ${JSON.stringify(NATIVE_CLI_HOOK_CAPABILITIES[options.engine] ?? [])};
 const OUT = ${JSON.stringify(policy)};
 const APPROVAL = ${JSON.stringify(approval)};
-const APPROVAL_ENV = process.env.PI_WEB_NATIVE_CLI_APPROVAL || "";
+const APPROVAL_ENV = process.env.KEEL_NATIVE_CLI_APPROVAL || "";
 if (APPROVAL_ENV) {
  const [mode, list] = APPROVAL_ENV.split(":");
  APPROVAL.mode = mode === "ask" ? "ask" : "allow";
@@ -422,7 +421,7 @@ export async function removeAgySharedHooks(home: string): Promise<boolean> {
 }
 
 /** The CLI inherits this variable, so one shared hook config routes per conversation exactly. */
-export const NATIVE_CLI_HOOK_KEY_ENV = "PI_WEB_NATIVE_CLI_KEY";
+export const NATIVE_CLI_HOOK_KEY_ENV = "KEEL_NATIVE_CLI_KEY";
 
 /** One directory per conversation keeps each session reading only its own events. */
 export function nativeCliHookSpoolDir(dataDir: string): string {

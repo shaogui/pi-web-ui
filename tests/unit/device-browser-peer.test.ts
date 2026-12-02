@@ -124,7 +124,7 @@ describe("browser peer gateway boundaries", () => {
 	it("closes active streams on session revocation", async () => {
 		const f = await fixture(),
 			socket = await f.connect(),
-			closed = once(socket, "close");
+			closed = new Promise<void>((resolve) => socket.once("close", resolve));
 		f.gateway.close();
 		await closed;
 		expect(socket.destroyed).toBe(true);

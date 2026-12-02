@@ -84,14 +84,33 @@ export function registerFileTransferRoutes(
 				if (!sshSvc) throw new Error("Remote SSH service not available");
 				const remoteSource = remotePath(cwd, req.body?.path);
 				if (req.body?.action === "extract") {
+					const policy = String(req.body?.policy ?? "skip");
+					if (!["skip", "overwrite", "error"].includes(policy)) throw new Error("Invalid conflict policy");
 					const remoteDest = remotePath(cwd, req.body?.destination, true);
 					const lower = remoteSource.toLowerCase();
-					const cmd = lower.endsWith(".zip")
-						? `mkdir -p ${shellQuotePosix(remoteDest)} && unzip -o ${shellQuotePosix(remoteSource)} -d ${shellQuotePosix(remoteDest)}`
-						: `mkdir -p ${shellQuotePosix(remoteDest)} && tar -xf ${shellQuotePosix(remoteSource)} -C ${shellQuotePosix(remoteDest)}`;
+					const qSrc = shellQuotePosix(remoteSource);
+					const qDest = shellQuotePosix(remoteDest);
+					let unpackCmd: string;
+					if (lower.endsWith(".zip")) {
+						unpackCmd = `unzip -q ${qSrc} -d "$_t"`;
+					} else if (/\.(?:tar|tar\.gz|tgz)$/i.test(lower)) {
+						unpackCmd = `tar -xf ${qSrc} -C "$_t"`;
+					} else if (lower.endsWith(".gz")) {
+						const outName = posix.basename(remoteSource).slice(0, -3) || "extracted";
+						unpackCmd = `gzip -dc ${qSrc} > "$_t"/${shellQuotePosix(outName)}`;
+					} else {
+						throw new Error("Supported archives: ZIP, TAR, TAR.GZ, TGZ, GZ");
+					}
+					const applyCmd =
+						policy === "error"
+							? `(cd "$_t" && find . -type f | while IFS= read -r f; do if [ -e ${qDest}/"$f" ]; then echo "File already exists: $f" >&2; exit 1; fi; done) && cp -r "$_t"/. ${qDest}/`
+							: policy === "skip"
+								? `(cd "$_t" && find . -type d -exec mkdir -p ${qDest}/"{}" \\; && find . -type f | while IFS= read -r f; do [ -e ${qDest}/"$f" ] || cp -p "$_t"/"$f" ${qDest}/"$f"; done)`
+								: `cp -rf "$_t"/. ${qDest}/`;
+					const cmd = `mkdir -p ${qDest} && _t=$(mktemp -d) && trap 'rm -rf "$_t"' EXIT && ${unpackCmd} && ${applyCmd}`;
 					const r = await sshSvc.execInWorkspace(cwd, cmd, { cwd: "/" });
 					if (r.exitCode !== 0) throw new Error(r.stderr || r.stdout || "Remote extract failed");
-					res.json({ extracted: 1, skipped: [] });
+					res.json({ written: 1, skipped: 0 });
 					return;
 				}
 				if (req.body?.action === "compress") {

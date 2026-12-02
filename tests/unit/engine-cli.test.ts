@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,7 +11,7 @@ vi.mock("../../server/global-loader.js", () => ({ probeGlobalPackage: vi.fn() })
 vi.mock("../../server/native-cli-discovery.js", () => ({ findNativeCliExecutable: vi.fn() }));
 let root: string;
 beforeEach(() => {
-	root = mkdtempSync(join(tmpdir(), "pi-engine-cli-"));
+	root = realpathSync(mkdtempSync(join(tmpdir(), "pi-engine-cli-")));
 	vi.mocked(findNativeCliExecutable).mockReset().mockReturnValue(undefined);
 	vi.mocked(probeGlobalPackage).mockReset().mockReturnValue({ installed: false });
 });
@@ -79,22 +79,6 @@ describe("shared engine CLI discovery", () => {
 		});
 		expect(findNativeCliExecutable).not.toHaveBeenCalled();
 		expect(probeGlobalPackage).not.toHaveBeenCalled();
-	});
-	it("uses DSH's declared dsh-tui npm bin when PATH is absent", () => {
-		const script = join(root, "bin", "dsh-tui.js");
-		mkdirSync(join(root, "bin"));
-		writeFileSync(script, "// DSH TUI fixture");
-		writeFileSync(join(root, "package.json"), JSON.stringify({ bin: { "dsh-tui": "bin/dsh-tui.js" } }));
-		vi.mocked(probeGlobalPackage).mockReturnValue({ installed: true, packagePath: root, version: "0.2.0" });
-		expect(resolveEngineCliLaunch("dsh", { refresh: true })).toEqual({
-			file: process.execPath,
-			args: [script],
-		});
-		expect(probeGlobalPackage).toHaveBeenCalledWith("@deepseek-harness-tui/dsh-tui", { refresh: true });
-	});
-	it("falls back to dst when dsh-tui is not found", () => {
-		vi.mocked(findNativeCliExecutable).mockImplementation((cmd) => (cmd === "dst" ? process.execPath : undefined));
-		expect(resolveEngineCliLaunch("dsh")).toEqual({ file: process.execPath, args: [] });
 	});
 	it("launches Antigravity's native binary without an npm package or forced noninteractive mode", () => {
 		vi.mocked(findNativeCliExecutable).mockReturnValue(process.execPath);

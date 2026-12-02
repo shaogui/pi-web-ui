@@ -90,5 +90,8 @@
 	"canvas.runtime.error.duplicateNode": "ID de nó do canvas duplicado",
 	"canvas.runtime.error.missingEdgeNode": "Uma ligação do canvas refere um nó inexistente",
 	"canvas.runtime.error.reworkCycle": "Um ciclo de avanço do canvas requer uma ligação explícita de retrabalho",
-	"canvas.runtime.error.stale": "O canvas foi atualizado; carregue a versão mais recente e tente novamente"
+	"canvas.runtime.error.stale": "O canvas foi atualizado; carregue a versão mais recente e tente novamente",
+	"canvas.runtime.action.speechStarted": "Executando nó de voz ({provider})…",
+	"canvas.runtime.action.speechCompleted": "Nó de voz concluído",
+	"canvas.runtime.error.invalidRunInput": "Entrada de execução da tela inválida"
 }

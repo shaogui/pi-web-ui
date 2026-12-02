@@ -30,6 +30,25 @@ Pstack 技能目录同理只存一份内容：正文、描述、图标、分类�
 
 `canvas-scheduled-task.ts` 复用同一个 `CanvasOrchestrator.runAll`，等待该轮执行结果并在任务历史中保存 graphId/runId。人工审批暂停、阻塞、错误、取消、删除或运行被替换均不得报告完成；同一工程的运行与等待审批状态由调度器统一拒绝重入。画布删除后定时任务会失败，不会复活 default 工程。单次任务消费由 `SchedulerStore` 统一持久化，记录失败仍推进内存状态，防止每个 tick 重复执行。
 
+## 事件触发与无人值守
+
+时间触发仍只归 `SchedulerStore`。画布另有 `webhook`、`watch`、`poll` 三类事件源，真值存储在 `<dataDir>/canvas/triggers.json`，由 `canvas-trigger-store.ts` 通过 `openVersionedDoc` 读写；版本或形状不认识时保留原文件并拒绝写入。源保存图 ID、本地运行根、检查间隔、合并策略、有界重试和运行态；凭据只存 SHA-256，列表与广播永不返回 token 原文。
+
+- `canvas-hooks.ts` 只处理精确的 `GET|POST /api/canvas/hooks/:triggerId`，在全局口令闸门之前自行验证 webhook token；`/api/canvas/**` 的其余路径仍走主认证。POST body 上限 64 KiB，`Idempotency-Key` 优先，否则按去掉 token 的载荷取指纹；重放返回上次 runId。
+- `canvas-trigger-poller.ts` 是 `kind: "boot"` 的 `canvas-triggers` 执行者，30 秒单循环评估，不重叠。watch 只扫本机目录、不跟随符号链接、单次最多 5000 项；首次扫描建立基线，之后按路径/大小/mtime 或内容哈希去重。poll 支持 HTTP 状态、HTTP JSON、文件存在和文件大小条件，只在状态变化且新状态满足条件时触发。HTTP 探测走 `safeFetch`，默认阻断私网与元数据地址。
+- `canvas-triggers.ts` 是事件唯一运行入口：重读并校验最新图，按图 FIFO（上限 32）执行，支持 queue/drop/latest。触发输入挂在 `CanvasRun.input`，根节点保留自己的 instruction，并追加独立 `[Trigger input]` 块；不改变定时任务原有 prompt 覆盖语义。事件只从图根启动。
+- 运行结束重新读盘核对 runId 与状态，删除、替换、审批暂停或取消都不记成功。评估失败按源配置退避，超过次数自动停用；`runtime.history` 留 20 条，去重记录留 200 条/7 天。健康快照进入 `/api/health` 的 `canvas-triggers` 执行者。
+
+画布工具栏与 `cron`/`webhook` 锚点节点可打开触发器面板；`cron` 使用现有定时编辑器，`webhook` 绑定事件源。锚点本身只传递事件输入，不自行创建定时器或监听目录。
+
+## 语音节点与媒体
+
+`speech` 是确定性节点，`config.mode` 分 `stt`/`tts`，provider/model 放扁平 `config`，不扩展 LLM `CanvasEngineId`。STT 走 `server/stt-service.ts` 的宿主注册表；`voice-input` 在服务端激活时注册 `voice-input-local` 与 `voice-input-remote`，远端沿用插件的 OpenAI 兼容基址、密钥和原始模型 ID，可填 OpenRouter 兼容端点。插件缺失、运行时未安装或端点不兼容时节点明确失败，不静默切换引擎。无人值守调用禁止临时安装依赖。
+
+TTS 直接复用 `ttsService.synthesize()`，不新建合成队列或凭据目录。节点可校验引擎实际返回格式，但不承诺转码；语速、音色和引擎选择沿用 TTS 中心契约。
+
+音频产物写入 `<dataDir>/canvas/media/<graphId>/<runId>/`，`CanvasArtifact.media` 记录路径、MIME、字节数、SHA-256 和可选时长/转写文本。STT 读取上游媒体、显式工作区路径或 watch 输入文件；下游仍只接收文本交接，但编排器自动把 `[audio] <path> …` 附到交接文本，保持原 DAG 数据通道。浏览器只能通过认证后的 `/api/canvas/media/:graphId/:runId/:file` 下载，路径规范化后限制在媒体根内。取消或删除后不得继续写媒体、发布产物或派发下游。
+
 ## 每轮执行
 
 `CanvasGraph.run` 记录运行 ID、起始图版本、开始/结束时间与范围。节点的 runId、attempt、artifact 和实际引擎/模型属于运行态；边的激活、交接及返工计数也须持久化。
@@ -38,7 +57,7 @@ Pstack 技能目录同理只存一份内容：正文、描述、图标、分类�
 
 服务启动调用 `markInterruptedCanvasRuns`，把磁盘遗留的 running/queued 标成 paused，并记录中断原因；磁盘运行标签不能代表真实引擎仍存在。恢复通过明确重跑完成。
 
-cron、webhook、memory、loop 等尚无确定性执行器的角色不得伪装成功。引擎或模型不可用应明确失败；不能在界面仍显示原配置时静默替换。
+`cron`/`webhook` 是触发源锚点，只直通事件输入；`memory`/`loop` 等尚无确定性执行器的角色不得伪装成功。引擎或模型不可用应明确失败；不能在界面仍显示原配置时静默替换。
 
 ## Git 隔离与产物
 
@@ -52,6 +71,6 @@ cron、webhook、memory、loop 等尚无确定性执行器的角色不得伪装�
 
 ## 验证
 
-相关单测以 `canvas-*` 命名，覆盖保存确认/冲突、断线丢 ACK 后核对恢复、运行态不覆盖拓扑、删除迟到完成、分支汇聚、审批返工与产物继承、模板与导入、交互纯算法、临时 Git 仓库产物集成。测试不得使用用户画布、真实模型或修改用户仓库。
+相关单测以 `canvas-*` 命名，覆盖保存确认/冲突、断线丢 ACK 后核对恢复、运行态不覆盖拓扑、删除迟到完成、分支汇聚、审批返工与产物继承、模板与导入、交互纯算法、临时 Git 仓库产物集成。触发器另覆盖版本化存储拒写、幂等重放、FIFO 排空、watch 基线/内容去重、poll 上升沿、精确 Webhook 认证与媒体下载；语音节点覆盖 TTS→STT 下游传递、取消 fencing 与缺失引擎诊断。测试不得使用用户画布、真实模型或修改用户仓库。
 
 `node tests/canvas-browser-test.mjs` 使用 `tests/lib/ensure-build.mjs` 与 Chrome 探测器，自起隔离服务验证首屏工程加载、保存 ACK 与草稿清理、Portal 菜单、零 token 条件汇聚、后台运行不切图，以及 390px 窄屏布局。截图写入 `.artifacts/canvas/`。真实引擎与真机触屏体验仍需另外验证。

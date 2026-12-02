@@ -23,7 +23,7 @@ export interface ApprovalPolicy {
 	categories: Map<string, UiApprovalCategory>;
 }
 
-/** 无人值守会话的审批等待上限（秒）；实际值可用 PI_WEB_UNATTENDED_APPROVAL_TIMEOUT 覆盖。 */
+/** 无人值守会话的审批等待上限（秒）；实际值可用 KEEL_UNATTENDED_APPROVAL_TIMEOUT 覆盖。 */
 export const DEFAULT_UNATTENDED_APPROVAL_TIMEOUT_S = 120;
 
 /**
@@ -32,7 +32,7 @@ export const DEFAULT_UNATTENDED_APPROVAL_TIMEOUT_S = 120;
  */
 export function unattendedApprovalTimeoutMs(
 	clientId: string,
-	rawEnv: unknown = process.env.PI_WEB_UNATTENDED_APPROVAL_TIMEOUT,
+	rawEnv: unknown = process.env.KEEL_UNATTENDED_APPROVAL_TIMEOUT,
 ): number | null {
 	if (!isPseudoClientId(clientId)) return null;
 	const v = Number(rawEnv);

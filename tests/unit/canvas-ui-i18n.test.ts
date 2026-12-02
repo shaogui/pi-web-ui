@@ -64,6 +64,7 @@ function CanvasProbe() {
 			onRunAll: noop,
 			onStopAll: noop,
 			onResetStatus: noop,
+			onOpenTriggers: noop,
 			onSave: noop,
 			onFitView: noop,
 			onUndo: noop,
@@ -93,6 +94,8 @@ function CanvasProbe() {
 			"p",
 			null,
 			t("canvas.runtime.action.starting", { engine: "pi", model: "test-model", role: "test-role" }),
+			t("canvas.runtime.action.speechStarted", { provider: "builtin" }),
+			t("canvas.runtime.error.invalidRunInput"),
 		),
 	);
 }
@@ -150,6 +153,9 @@ describe("Canvas locale rendering", () => {
 		const html = renderToStaticMarkup(createElement(LanguageProvider, { children: createElement(CanvasProbe) }));
 		const text = textOf(html);
 		expect(text).toContain(strings["canvas.toolbar.runWorkflow"]);
+		expect(text).toContain(strings["canvas.toolbar.triggers"]);
+		expect(text).toContain(strings["canvas.runtime.action.speechStarted"].replaceAll("{provider}", "builtin"));
+		expect(text).toContain(strings["canvas.runtime.error.invalidRunInput"]);
 		expect(text).toContain(strings["canvas.runtime.action.completed"].replaceAll("{engine}", "pi"));
 		expect(text).toContain(
 			strings["canvas.runtime.action.starting"]

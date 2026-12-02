@@ -208,7 +208,9 @@ export function planNativeCliEvent(input: {
 	const phase = input.current?.phase;
 	const disconnected = phase === "disconnected" || phase === "exited";
 	const now = input.now ?? Date.now();
-	const refreshTitle = input.titleIsDefault && (event.type === "submitted" || event.type === "working");
+	const refreshTitle =
+		input.titleIsDefault &&
+		(event.type === "submitted" || event.type === "working" || event.type === "done" || event.type === "error");
 	const kind =
 		event.type === "approval" || event.type === "question" || event.type === "error"
 			? event.type

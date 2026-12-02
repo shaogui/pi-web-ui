@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Markdown } from "./Markdown";
 import { formatSize } from "../format-bytes";
@@ -211,6 +211,14 @@ export function UpdateModal({
 	const [msiError, setMsiError] = useState<string | null>(null);
 	useEscapeKey(onClose, open);
 
+	// 打开弹窗时若壳还在等启动 15s 延迟（phase === "idle"），立即触发一次检查，不必干等
+	useEffect(() => {
+		if (!open || !inDesktopShell) return;
+		if (updater.state?.mode === "auto" && updater.state.phase === "idle") {
+			void updater.check({ manual: false });
+		}
+	}, [open, inDesktopShell, updater.state?.mode, updater.state?.phase]);
+
 	if (!open) return null;
 
 	const desktop = updater.state;
@@ -230,7 +238,7 @@ export function UpdateModal({
 	const run = (action: UpdateAxisAction, axis?: UpdateAxis) => {
 		switch (action) {
 			case "check":
-				if (inDesktopShell) updater.check({ manual: true });
+				if (inDesktopShell && axis?.id !== "runtime") updater.check({ manual: true });
 				else onCheckNpm();
 				return;
 			case "check-runtime":
@@ -266,9 +274,9 @@ export function UpdateModal({
 					});
 					return;
 				}
-				if (axis?.id === "webui") {
+				if (axis?.id === "webui" || axis?.id === "runtime") {
 					const item = updatesAll?.find((entry) => entry.kind === "webui") ?? {
-						name: "pi-web-ui",
+						name: "keel-agent",
 						kind: "webui" as const,
 						current: axis.current ?? "",
 						latest: axis.target,

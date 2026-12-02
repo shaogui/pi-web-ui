@@ -1,26 +1,37 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readStylesCss } from "./helpers/styles-css.js";
 
 const SETTINGS_SRC = readFileSync(join(__dirname, "..", "..", "web", "src", "components", "SettingsModal.tsx"), "utf8");
-const STYLES_SRC = readFileSync(join(__dirname, "..", "..", "web", "src", "styles.css"), "utf8");
+const SETTINGS_TYPES_SRC = readFileSync(
+	join(__dirname, "..", "..", "web", "src", "components", "settings", "types.ts"),
+	"utf8",
+);
+const LAYOUT_TAB_SRC = readFileSync(
+	join(__dirname, "..", "..", "web", "src", "components", "settings", "LayoutTab.tsx"),
+	"utf8",
+);
+const STYLES_SRC = readStylesCss(join(__dirname, "..", "..", "web", "src", "styles.css"));
 const APP_SRC = readFileSync(join(__dirname, "..", "..", "web", "src", "App.tsx"), "utf8");
 
 describe("设置面板「界面布局」编辑图标入口", () => {
 	it("SettingsModalProps 声明了 onOpenIconEdit 可选回调", () => {
-		expect(SETTINGS_SRC).toContain("onOpenIconEdit?: () => void;");
+		expect(SETTINGS_TYPES_SRC).toContain("onOpenIconEdit?: () => void;");
 	});
 
 	it("SettingsModal 组件解构并使用了 onOpenIconEdit", () => {
-		expect(SETTINGS_SRC).toMatch(/export function SettingsModal\(\s*\{[\s\S]*?\bonOpenIconEdit\b/);
+		expect(SETTINGS_SRC).toMatch(/function LoadedSettingsModal\(\s*\{[\s\S]*?\bonOpenIconEdit\b/);
 	});
 
 	it("界面布局 tab 包含编辑图标按钮，配置了图标、文案与点击事件", () => {
-		expect(SETTINGS_SRC).toContain("onOpenIconEdit &&");
-		expect(SETTINGS_SRC).toContain("<FiEdit2 />");
-		expect(SETTINGS_SRC).toContain('t("uiIconEdit")');
-		expect(SETTINGS_SRC).toContain('title={t("uiIconEditHint")}');
-		expect(SETTINGS_SRC).toContain("onClick={onOpenIconEdit}");
+		expect(SETTINGS_SRC).toContain("<LayoutTab");
+		expect(SETTINGS_SRC).toContain("onOpenIconEdit={onOpenIconEdit}");
+		expect(LAYOUT_TAB_SRC).toContain("onOpenIconEdit &&");
+		expect(LAYOUT_TAB_SRC).toContain("<FiEdit2 />");
+		expect(LAYOUT_TAB_SRC).toContain('t("uiIconEdit")');
+		expect(LAYOUT_TAB_SRC).toContain('title={t("uiIconEditHint")}');
+		expect(LAYOUT_TAB_SRC).toContain("onClick={onOpenIconEdit}");
 	});
 
 	it("App.tsx 将 setIconEditOpen 传递给 SettingsModal", () => {

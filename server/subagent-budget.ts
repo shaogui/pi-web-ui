@@ -1,11 +1,11 @@
 /**
  * 子代理派发预算单源（按「运行树」累计）。
  *
- * 并发上限（`PI_WEB_MAX_SUBAGENTS`）只压住同一时刻在跑的个数，深度上限
+ * 并发上限（`KEEL_MAX_SUBAGENTS`）只压住同一时刻在跑的个数，深度上限
  * （`subagentMaxDepth`）只压住层级；两者都挡不住「扇出 → 收口 → 再扇出」累计烧钱。
  * 这里按运行树根（最顶层父对话）记累计派发次数：只增不减，失败的那次退还。
  *
- * 默认 64，`PI_WEB_SUBAGENT_MAX_SPAWNS_PER_RUN=0` 关闭该预算。
+ * 默认 64，`KEEL_SUBAGENT_MAX_SPAWNS_PER_RUN=0` 关闭该预算。
  */
 export const DEFAULT_MAX_SPAWNS_PER_RUN = 64;
 
@@ -13,7 +13,7 @@ export const DEFAULT_MAX_SPAWNS_PER_RUN = 64;
 export const SPAWN_BUDGET_TRACKED_TREES = 512;
 
 export function spawnBudgetLimitFromEnv(env: NodeJS.ProcessEnv = process.env): number {
-	const raw = Number(env.PI_WEB_SUBAGENT_MAX_SPAWNS_PER_RUN);
+	const raw = Number(env.KEEL_SUBAGENT_MAX_SPAWNS_PER_RUN);
 	if (!Number.isFinite(raw) || raw < 0) return DEFAULT_MAX_SPAWNS_PER_RUN;
 	return Math.floor(raw);
 }

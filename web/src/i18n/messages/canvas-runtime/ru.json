@@ -90,5 +90,8 @@
 	"canvas.runtime.error.duplicateNode": "Повторяющийся ID узла холста",
 	"canvas.runtime.error.missingEdgeNode": "Связь холста ссылается на несуществующий узел",
 	"canvas.runtime.error.reworkCycle": "Прямой цикл холста требует явной связи возврата на доработку",
-	"canvas.runtime.error.stale": "Холст изменился; загрузите последнюю версию и повторите попытку"
+	"canvas.runtime.error.stale": "Холст изменился; загрузите последнюю версию и повторите попытку",
+	"canvas.runtime.action.speechStarted": "Выполняется речевой узел ({provider})…",
+	"canvas.runtime.action.speechCompleted": "Речевой узел завершён",
+	"canvas.runtime.error.invalidRunInput": "Недопустимый вход запуска холста"
 }

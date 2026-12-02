@@ -74,6 +74,10 @@ export interface LedgerRunRecord {
 	outputTail?: string;
 	/** 完成通知真正投出去的时刻（只在提交点写， #981）。 */
 	notifiedAt?: number;
+	/** 上一次投递失败的原因（#1043）：失败不写 `notifiedAt`，但也不许无声无息。 */
+	notifyError?: string;
+	/** 完成通知投递尝试次数（#1043）。 */
+	notifyAttempts?: number;
 	resumedFrom?: string;
 	resumedBy?: string;
 	eventsTruncated?: boolean;
@@ -100,7 +104,7 @@ export function ledgerBootId(): string {
 }
 
 export function ledgerMaxRunsFromEnv(env: NodeJS.ProcessEnv = process.env): number {
-	const raw = Number(env.PI_WEB_SUBAGENT_LEDGER_MAX_RUNS);
+	const raw = Number(env.KEEL_SUBAGENT_LEDGER_MAX_RUNS);
 	if (!Number.isFinite(raw) || raw < 0) return LEDGER_DEFAULT_MAX_RUNS;
 	return Math.floor(raw);
 }
@@ -190,6 +194,9 @@ function normalizeRecord(raw: unknown): LedgerRunRecord | undefined {
 		error: typeof raw.error === "string" ? raw.error : undefined,
 		outputTail: typeof raw.outputTail === "string" ? raw.outputTail : undefined,
 		notifiedAt: typeof raw.notifiedAt === "number" && Number.isFinite(raw.notifiedAt) ? raw.notifiedAt : undefined,
+		notifyError: typeof raw.notifyError === "string" ? raw.notifyError : undefined,
+		notifyAttempts:
+			typeof raw.notifyAttempts === "number" && Number.isFinite(raw.notifyAttempts) ? raw.notifyAttempts : undefined,
 		resumedFrom: typeof raw.resumedFrom === "string" ? raw.resumedFrom : undefined,
 		resumedBy: typeof raw.resumedBy === "string" ? raw.resumedBy : undefined,
 		eventsTruncated: raw.eventsTruncated === true,
@@ -420,7 +427,26 @@ export class SubagentLedger {
 		if (!this.enabled || !runId) return;
 		const record = this.records.get(runId);
 		if (!record || record.notifiedAt) return;
-		this.upsert({ ...record, runId, notifiedAt: this.now() });
+		this.upsert({ ...record, runId, notifiedAt: this.now(), notifyError: undefined });
+	}
+
+	/**
+	 * 投递失败留痕（#1043）：`notifiedAt` 保持空（"没通知过"是真话），失败原因与次数写进账本，
+	 * 免得前端/排查看到的又是"已通知但没送到"。
+	 */
+	markNotifyFailed(runId: string, reason: string): void {
+		if (!this.enabled || !runId) return;
+		const record = this.records.get(runId);
+		if (!record) return;
+		const attempts = (record.notifyAttempts ?? 0) + 1;
+		this.upsert({
+			...record,
+			runId,
+			notifyError: boundText(reason, 512),
+			notifyAttempts: attempts,
+			updatedAt: this.now(),
+		});
+		this.event(runId, "notify_failed", { reason: boundText(reason, 512), attempts });
 	}
 
 	/** 标记某个 run 已被续跑（记录新 run 身份，避免重复续跑）。 */

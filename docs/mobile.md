@@ -22,7 +22,7 @@
 
 ### 单设备直连
 
-- 输入目标设备的 pi-web-ui 地址与访问令牌（该设备配置的 `PI_WEB_TOKEN`），不需要 Hub 账号，也不要求设备先绑定中心。连接前验证服务端协议与令牌，直接进入该设备工作区。
+- 输入目标设备的 pi-web-ui 地址与访问令牌（该设备配置的 `KEEL_TOKEN`），不需要 Hub 账号，也不要求设备先绑定中心。连接前验证服务端协议与令牌，直接进入该设备工作区。
 - 公网要求 HTTPS；私有 IPv4 / IPv6、localhost 与 `.local` 地址可用 HTTP。地址不能带账号、查询参数或会话链接；令牌仅发到选定地址，不跟随重定向。
 - 目标服务必须启用访问令牌才能接受 native Origin，不能用空口令绕过原生入口限制。
 - 推送订阅位于该设备，通知点击直接定位原会话；不请求 Hub 设备目录或 capability。只接收与当前服务器实例匹配的通知，不把 Hub 来源设备通知作为本机通知打开。
@@ -82,15 +82,15 @@ flowchart LR
 
 设备中心模式：先部署 / 更新 Hub 与执行设备，再将设备绑定到同一账号。手机不必与每台设备处于同一局域网，设备需能连接 Hub。
 
-直连模式：部署 / 更新目标设备的 pi-web-ui，配置 `PI_WEB_TOKEN`，保证手机能访问其地址；不需要部署 Hub。未配置推送密钥仍可连接和对话，开启通知前需补齐推送配置。
+直连模式：部署 / 更新目标设备的 pi-web-ui，配置 `KEEL_TOKEN`，保证手机能访问其地址；不需要部署 Hub。未配置推送密钥仍可连接和对话，开启通知前需补齐推送配置。
 
 在 **当前 Hub 或直连设备的服务端环境**配置下列推送参数。所有使用同一手机安装包的服务端都需匹配该包的极光 AppKey；MasterSecret 始终只留在服务端：
 
-| 变量                           | 含义                                                                       |
-| ------------------------------ | -------------------------------------------------------------------------- |
-| `PI_WEB_JPUSH_APP_KEY`         | 极光应用 AppKey，与安装包对应                                              |
-| `PI_WEB_JPUSH_MASTER_SECRET`   | 仅服务端保存的 REST MasterSecret                                           |
-| `PI_WEB_JPUSH_APNS_PRODUCTION` | 必须明确 `true`（生产 APNs）或 `false`（开发 APNs）；未设置不启用 iOS 投递 |
+| 变量                         | 含义                                                                       |
+| ---------------------------- | -------------------------------------------------------------------------- |
+| `KEEL_JPUSH_APP_KEY`         | 极光应用 AppKey，与安装包对应                                              |
+| `KEEL_JPUSH_MASTER_SECRET`   | 仅服务端保存的 REST MasterSecret                                           |
+| `KEEL_JPUSH_APNS_PRODUCTION` | 必须明确 `true`（生产 APNs）或 `false`（开发 APNs）；未设置不启用 iOS 投递 |
 
 不要把 MasterSecret 放入 `mobile/.env`、前端构建参数、安装包或通知载荷。执行设备通过现有绑定将通知交给 Hub，不需要每台配置极光密钥；仅直接部署设备推送时才需要设备自己的配置。
 
@@ -177,7 +177,7 @@ npm --prefix mobile run ios
 
 - 打开 `ios/App/App.xcworkspace`，选择开发团队、Bundle ID 和签名。
 - 宿主 AppDelegate 已转发 APNs 注册成功 / 失败与通知接收，并保留 Capacitor 转发。
-- 已配置 APNs entitlement；Debug 为 `development`，Release 为 `production`，与 Hub 的 `PI_WEB_JPUSH_APNS_PRODUCTION` 及极光 APNs 证书 / Key 环境保持一致。
+- 已配置 APNs entitlement；Debug 为 `development`，Release 为 `production`，与 Hub 的 `KEEL_JPUSH_APNS_PRODUCTION` 及极光 APNs 证书 / Key 环境保持一致。
 - 在 Apple / 极光侧完成 Push Notifications、APNs 认证密钥或证书配置。
 - 凭据通过系统 Keychain 保存，不使用明文 Preferences。
 

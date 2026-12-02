@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { SessionSummary } from "../../server/protocol";
 import { UniversalSession } from "../../server/universal/universal-session";
+import { readStylesCss } from "./helpers/styles-css.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -82,7 +83,7 @@ describe("Universal 引擎 resolveSessionDisplayName", () => {
 
 describe("品牌徽标固定样式与全主题/纯图标模式守护", () => {
 	it("styles.css 中的 .brand-logo 与 .bar-item-brand-logo 固定使用紫色渐变与 #fff 白色字体", () => {
-		const css = readFileSync(join(ROOT, "web/src/styles.css"), "utf8");
+		const css = readStylesCss(join(ROOT, "web/src/styles.css"));
 		const logoMatch = /\.brand-logo\s*\{([^}]+)\}/.exec(css);
 		expect(logoMatch).not.toBeNull();
 		const logoBlock = logoMatch![1];
@@ -99,11 +100,11 @@ describe("品牌徽标固定样式与全主题/纯图标模式守护", () => {
 	});
 
 	it("纯图标模式（.topbar.no-labels）下品牌徽标保持展示且不被塑形为 28px 圆形", () => {
-		const css = readFileSync(join(ROOT, "web/src/styles.css"), "utf8").replace(/^\t/gm, "");
+		const css = readStylesCss(join(ROOT, "web/src/styles.css"));
 		expect(css).toContain(".topbar.no-labels .bar-item.brand");
 		expect(css).toContain(".topbar.no-labels .bar-item-brand");
-		expect(css).toContain(
-			".topbar.no-labels .bar-item-brand > .brand-logo,\n.topbar.no-labels .bar-item-brand > .bar-item-brand-logo {\n\tdisplay: inline-flex;\n}",
+		expect(css).toMatch(
+			/\.topbar\.no-labels\s+\.bar-item-brand\s*>\s*\.brand-logo,\s*\.topbar\.no-labels\s+\.bar-item-brand\s*>\s*\.bar-item-brand-logo\s*\{\s*display:\s*inline-flex;\s*\}/,
 		);
 	});
 

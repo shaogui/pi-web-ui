@@ -64,7 +64,7 @@ function firstString(value: unknown): string {
 }
 
 export const REQUEST_REPLIES: Partial<Record<ClientMessage["type"], RequestReply>> = {
-	// —— 全局搜索（#980 复现路径：PI_WEB_TABS=chat 时两个请求都被拒）——
+	// —— 全局搜索（#980 复现路径：KEEL_TABS=chat 时两个请求都被拒）——
 	search_files: {
 		correlation: "reqId",
 		idKind: "number",
@@ -303,6 +303,66 @@ export const REQUEST_REPLIES: Partial<Record<ClientMessage["type"], RequestReply
 			code: "execution_error",
 			message: failureText(reason),
 			requestId,
+		}),
+	},
+	canvas_trigger_list: {
+		correlation: "requestId",
+		idKind: "string",
+		reply: (_msg, reason, requestId) => ({
+			type: "canvas_trigger_result",
+			requestId,
+			ok: false,
+			error: failureText(reason),
+		}),
+	},
+	canvas_trigger_save: {
+		correlation: "requestId",
+		idKind: "string",
+		reply: (_msg, reason, requestId) => ({
+			type: "canvas_trigger_result",
+			requestId,
+			ok: false,
+			error: failureText(reason),
+		}),
+	},
+	canvas_trigger_toggle: {
+		correlation: "requestId",
+		idKind: "string",
+		reply: (_msg, reason, requestId) => ({
+			type: "canvas_trigger_result",
+			requestId,
+			ok: false,
+			error: failureText(reason),
+		}),
+	},
+	canvas_trigger_delete: {
+		correlation: "requestId",
+		idKind: "string",
+		reply: (_msg, reason, requestId) => ({
+			type: "canvas_trigger_result",
+			requestId,
+			ok: false,
+			error: failureText(reason),
+		}),
+	},
+	canvas_trigger_regenerate_token: {
+		correlation: "requestId",
+		idKind: "string",
+		reply: (_msg, reason, requestId) => ({
+			type: "canvas_trigger_result",
+			requestId,
+			ok: false,
+			error: failureText(reason),
+		}),
+	},
+	canvas_trigger_run: {
+		correlation: "requestId",
+		idKind: "string",
+		reply: (_msg, reason, requestId) => ({
+			type: "canvas_trigger_result",
+			requestId,
+			ok: false,
+			error: failureText(reason),
 		}),
 	},
 

@@ -4,11 +4,12 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { Request } from "express";
 import { incomingWebhookToken, isSelfAuthenticatedWebhook } from "../../server/device-center/hub-webhooks.js";
+import { isCanvasHookRequest } from "../../server/canvas/canvas-hooks.js";
 
 /**
  * 入站 webhook 自带 token：主 Web app 的全局认证必须按这一条放行。
  *
- * 历史缺陷：配置了 `PI_WEB_TOKEN` 的部署里，公网回调被主 app 的登录闸门提前拒成 401，
+ * 历史缺陷：配置了 `KEEL_TOKEN` 的部署里，公网回调被主 app 的登录闸门提前拒成 401，
  * Hub 侧的验签根本没机会跑；当时的 e2e 测试只起独立 Hub，测不到主 app 这一层。
  * 这里补两层守卫：
  *   1) 纯函数：哪些请求算「自带凭据」，且不能把豁免放宽到别的 rooms 路由；
@@ -58,10 +59,24 @@ describe("incoming webhook self-authentication (pure)", () => {
 describe("incoming webhook auth wiring (single source)", () => {
 	it("main app lets self-authenticated incoming webhooks reach the Hub forwarder", () => {
 		const source = readFileSync(join(root, "server", "index.ts"), "utf8");
-		const gate = source.slice(source.indexOf("const ok = tokenOk(req);"), source.indexOf("const isHtml ="));
+		const gate = source.slice(source.indexOf("const ok = auth.ok;"), source.indexOf("const isHtml ="));
 		expect(gate).toContain("isSelfAuthenticatedWebhook(req)");
 		// 不允许用更宽的路径判断替代单源判定：那会把整个 /api/rooms 变成免登录。
 		expect(gate).not.toMatch(/startsWith\("\/api\/rooms"\)/);
+	});
+
+	it("Canvas hooks use a separate exact-path guard and never widen /api/canvas auth", () => {
+		expect(isCanvasHookRequest({ method: "POST", path: "/api/canvas/hooks/hook-1" })).toBe(true);
+		expect(isCanvasHookRequest({ method: "GET", path: "/api/canvas/hooks/hook-1" })).toBe(true);
+		expect(isCanvasHookRequest({ method: "POST", path: "/api/canvas/hooks/hook-1/extra" })).toBe(false);
+		expect(isCanvasHookRequest({ method: "GET", path: "/api/canvas/media/g/r/a.wav" })).toBe(false);
+		const source = readFileSync(join(root, "server", "index.ts"), "utf8");
+		const gate = source.slice(source.indexOf("const ok = auth.ok;"), source.indexOf("const isHtml ="));
+		expect(gate).not.toContain("isCanvasHookRequest");
+		expect(source.indexOf("registerCanvasHookRoutes(app")).toBeLessThan(
+			source.indexOf("const preview = livePreviewCapability(req)"),
+		);
+		expect(source).toContain('limit: "64kb"');
 	});
 
 	it("Hub validates with the same extractor instead of a second copy", () => {

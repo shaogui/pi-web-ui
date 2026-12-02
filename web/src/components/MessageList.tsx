@@ -1,7 +1,6 @@
 import {
 	Fragment,
 	memo,
-	startTransition,
 	useCallback,
 	useEffect,
 	useLayoutEffect,
@@ -10,39 +9,23 @@ import {
 	useState,
 	type ReactNode,
 } from "react";
-import { flushSync } from "react-dom";
 
 import type { CSSProperties } from "react";
-import { FiArrowDown } from "react-icons/fi";
-import type { ClientMessage, PromptAttachment, ToolStatus, UiMessage, UiState } from "../types";
-import { Message, asText } from "./Message";
-import { Markdown } from "./Markdown";
-import { appResourceUrl } from "../base-url";
-import { openImageLightbox } from "../image-lightbox-bridge";
-import { openFilePreview } from "../file-preview-bridge";
+import { FiArrowDown, FiChevronRight } from "react-icons/fi";
+import type { PromptAttachment, ToolStatus, UiMessage, UiState } from "../types";
+import { Message } from "./Message";
 
 import { collectQuestionAttachments } from "../question-attachments";
 import { questionNavLayout } from "../question-nav";
 import { useHideQuestionNav } from "../chat-width-settings";
 
-import { parseSkillBlock } from "../skill-block";
-import { computeEarlierCount } from "../history-window";
 import { CollapsedMessage } from "./CollapsedMessage";
 import { reviewFoldKind } from "../goal-review-fold";
 import { useFlowStreamMode } from "../flow-mode";
-import { foldQuietItems, summarizeQuietFold } from "../quiet-fold";
+import { foldQuietItems, summarizeQuietActions, summarizeQuietFold } from "../quiet-fold";
 import { useQuietMode } from "../quiet-mode";
 import { LazyMount } from "./LazyMount";
-import {
-	applyPlan,
-	contentFingerprint,
-	estimateMessageHeight,
-	getPlaceholderHeight,
-	pickAlways,
-	planWindow,
-	type HeightEntry,
-	type WinRect,
-} from "../lazy-window";
+import { estimateMessageHeight, getPlaceholderHeight } from "../lazy-window";
 import { SearchBar } from "./SearchBar";
 import { useChatScroll } from "./use-chat-scroll";
 import { EmptyTemplateCards } from "./PromptTemplates";
@@ -51,267 +34,46 @@ import { useT } from "../i18n";
 import { isExportableMessage, setExportMessageCatalog, useExportImage } from "../export-image-state";
 import { SaveImageDialog } from "./SaveImageDialog";
 import { SelectionQuoteButton } from "./SelectionQuoteButton";
-import { TextQuoteCard } from "./TextQuoteCard";
 import { splitQuotedPrompt } from "../../../server/text-quote.js";
 import { appSend } from "../app-globals";
 import { resolveMessageIdForJump } from "../session-url";
+import { CompactionBanner, QueuedMessage } from "../features/messages/list/MessageListBanners";
+import {
+	clusterMessages,
+	estimateClusterHeight,
+	isPureToolMessage,
+	syncStreamRenderKeys,
+	type ClusterOptions,
+	type MessageClusterItem,
+	type StreamKeyTracker,
+} from "../features/messages/list/message-clustering";
+import { useLazyWindow } from "../features/messages/list/use-lazy-window";
+import { useReversePagination } from "../features/messages/list/use-reverse-pagination";
+import { useQuestionNav } from "../features/messages/list/use-question-nav";
 
 const EMPTY_LIVE = new Map<string, { toolName: string; text: string }>();
-const EMPTY_ID_SET: ReadonlySet<string> = new Set();
-const EMPTY_FP: ReadonlyMap<string, number> = new Map();
+const EMPTY_STATUSES: ReadonlyMap<string, ToolStatus> = new Map();
 
 const KEEP_RECENT_DEFAULT = 15;
 const KEEP_RECENT_MIN = 5;
 const KEEP_RECENT_MAX = 100;
-const VIRTUAL_MIN = 30;
-const LAZY_MOUNT_MARGIN = 1200;
-const LAZY_UNMOUNT_MARGIN = 2400;
-const ALWAYS_BUDGET = 1600;
 
-function QueuedMessage({
-	kind,
-	text,
-	index,
-	id,
-	onRemoveQueued,
-	onRecallQueued,
-}: {
-	kind: "steer" | "followUp";
-	text: string;
-	index: number;
-	id?: string;
-	onRemoveQueued?: (kind: "steer" | "followUp", text: string, index: number, id?: string) => void;
-	onRecallQueued?: (kind: "steer" | "followUp", text: string, index: number, id?: string) => void;
-}) {
-	const t = useT();
-	const parsed = splitQuotedPrompt(text);
-	return (
-		<div className="msg msg-user msg-queued" data-role="user">
-			<div className="msg-meta">
-				<span className="msg-role">{t("role.user")}</span>
-				<span className={`queued-tag ${kind === "steer" ? "steer" : "follow"}`}>
-					{kind === "steer" ? t("queueSteerTag") : t("queueFollowTag")}
-				</span>
-				<div className="msg-queued-actions">
-					{onRecallQueued && (
-						<button
-							type="button"
-							className="msg-queued-recall"
-							title={t("queueRecallTip")}
-							aria-label={t("queueRecallTip")}
-							onClick={() => onRecallQueued(kind, text, index, id)}
-						>
-							↩
-						</button>
-					)}
-					{onRemoveQueued && (
-						<button
-							type="button"
-							className="msg-queued-remove"
-							title={t("queueRemoveTip")}
-							aria-label={t("queueRemoveTip")}
-							onClick={() => onRemoveQueued(kind, text, index, id)}
-						>
-							✕
-						</button>
-					)}
-				</div>
-			</div>
-			<div className="msg-body">
-				<div className="msg-text">
-					{parsed.quotes.map((quote, i) => (
-						<TextQuoteCard key={`quote-${i}`} quote={quote} />
-					))}
-					{parsed.attachments && parsed.attachments.length > 0 && (
-						<div className="queued-attachments">
-							{parsed.attachments.map((att, i) => {
-								const hasPath = Boolean(
-									att.path && att.type !== "page" && att.type !== "conversation" && att.type !== "canvas",
-								);
-								const canPreview = Boolean(att.url || hasPath);
-								const handleClick = () => {
-									if (att.url) {
-										openImageLightbox({
-											src: att.url.startsWith("/") ? appResourceUrl(att.url) : att.url,
-											alt: att.name,
-										});
-									} else if (hasPath && att.path) {
-										openFilePreview({ path: att.path, name: att.name });
-									}
-								};
-								return (
-									<span
-										key={`att-${i}`}
-										className={`queued-att-chip${canPreview ? " previewable" : ""}`}
-										title={
-											canPreview ? `${att.name} (${att.url ? t("toolImageZoom") : t("fileOpenPreview")})` : att.name
-										}
-										onClick={canPreview ? handleClick : undefined}
-										role={canPreview ? "button" : undefined}
-										tabIndex={canPreview ? 0 : undefined}
-										onKeyDown={
-											canPreview
-												? (e) => {
-														if (e.key === "Enter" || e.key === " ") {
-															e.preventDefault();
-															handleClick();
-														}
-													}
-												: undefined
-										}
-									>
-										<span className="queued-att-icon">
-											{att.type === "image" || att.type === "vision-bridge"
-												? "🖼️"
-												: att.type === "folder"
-													? "📁"
-													: att.type === "page"
-														? "🌐"
-														: att.type === "conversation"
-															? "💬"
-															: "📎"}
-										</span>
-										<span className="queued-att-name">{att.name}</span>
-									</span>
-								);
-							})}
-						</div>
-					)}
-					{parsed.text ? <Markdown text={parsed.text} hardBreaks /> : null}
-				</div>
-			</div>
-		</div>
-	);
-}
+export {
+	clusterMessages,
+	estimateClusterHeight,
+	isPureToolMessage,
+	syncStreamRenderKeys,
+	type ClusterOptions,
+	type MessageClusterItem,
+	type StreamKeyTracker,
+};
 
-function CompactionBanner({ compaction }: { compaction: NonNullable<UiState["compaction"]> }) {
-	const t = useT();
-	const [, setTick] = useState(0);
-	useEffect(() => {
-		const timer = setInterval(() => setTick((n) => n + 1), 1000);
-		return () => clearInterval(timer);
-	}, []);
-	const elapsed = Math.max(0, Math.floor((Date.now() - compaction.startedAt) / 1000));
-	const reason =
-		compaction.reason === "manual"
-			? t("compactingReasonManual")
-			: compaction.reason === "overflow"
-				? t("compactingReasonOverflow")
-				: t("compactingReasonThreshold");
-	return (
-		<div className="compact-notice" role="status">
-			<span className="compact-pulse" />
-			<span className="compact-text">
-				{t("compactingContext")} · {elapsed}s
-			</span>
-			<span className="compact-reason">{reason}</span>
-		</div>
-	);
-}
-
-function hasToolCall(m: UiMessage): boolean {
-	return m.content.some((b) => b.type === "toolCall");
-}
-
-export interface StreamKeyTracker {
-	convKey: string;
-	pending: { index: number; streamKey: string } | null;
-	finalizedMap: Map<string, string>;
-}
-
-export function syncStreamRenderKeys(
-	tracker: StreamKeyTracker,
-	convKey: string,
-	persistedMessages: readonly Pick<UiMessage, "id" | "role">[],
-	streamingMessage: Pick<UiMessage, "id" | "role"> | null | undefined,
-	onTransferred?: (fromStreamKey: string, toMessageId: string) => void,
-): ReadonlyMap<string, string> {
-	if (tracker.convKey !== convKey) {
-		tracker.convKey = convKey;
-		tracker.pending = null;
-		tracker.finalizedMap.clear();
+function messageHasIdIn(m: UiMessage, map: ReadonlyMap<string, unknown>): boolean {
+	if (map.size === 0) return false;
+	for (const b of m.content) {
+		if (b.type === "toolCall" && typeof b.id === "string" && map.has(b.id)) return true;
 	}
-	if (tracker.pending && streamingMessage?.id !== tracker.pending.streamKey) {
-		const { index, streamKey } = tracker.pending;
-		for (let i = Math.max(0, index); i < persistedMessages.length; i++) {
-			const candidate = persistedMessages[i];
-			if (candidate.role === "assistant" && !tracker.finalizedMap.has(candidate.id)) {
-				tracker.finalizedMap.set(candidate.id, streamKey);
-				onTransferred?.(streamKey, candidate.id);
-				break;
-			}
-		}
-		tracker.pending = null;
-	}
-	if (streamingMessage && tracker.pending?.streamKey !== streamingMessage.id) {
-		tracker.pending = { index: persistedMessages.length, streamKey: streamingMessage.id };
-	}
-	return tracker.finalizedMap;
-}
-
-function hasMeaningfulText(m: UiMessage): boolean {
-	if (!Array.isArray(m.content)) return false;
-	return m.content.some((b) => {
-		const t = asText(b);
-		return t && t.text.trim().length > 0;
-	});
-}
-
-export function isPureToolMessage(m: UiMessage): boolean {
-	if (m.role && m.role !== "assistant") return false;
-	if (m.customType) return false;
-	if (!Array.isArray(m.content) || m.content.length === 0) return false;
-	if (hasMeaningfulText(m)) return false;
-	return m.content.some((b) => b.type === "toolCall" || b.type === "thinking");
-}
-
-function isAssistantFlowMessage(m: UiMessage): boolean {
-	if (m.customType) return false;
-	return m.role === "assistant" || !m.role;
-}
-
-export type MessageClusterItem =
-	{ type: "single"; message: UiMessage } | { type: "tool_cluster"; id: string; messages: UiMessage[] };
-
-export interface ClusterOptions {
-	mergeTurns?: boolean;
-}
-
-export function clusterMessages(list: readonly UiMessage[], opts?: ClusterOptions): MessageClusterItem[] {
-	const mergeTurns = !!opts?.mergeTurns;
-	const out: MessageClusterItem[] = [];
-	let currentCluster: { type: "tool_cluster"; id: string; messages: UiMessage[] } | null = null;
-
-	for (let i = 0; i < list.length; i++) {
-		const m = list[i];
-		if (m.role === "system" || m.role === "toolResult") continue;
-		const fold = reviewFoldKind(m);
-
-		const isAssistantCandidate = isAssistantFlowMessage(m);
-		const pureTool = isPureToolMessage(m);
-		const isTrailingStreamCandidate =
-			!pureTool && !!currentCluster && isAssistantCandidate && !fold && i === list.length - 1 && !hasMeaningfulText(m);
-
-		const joinsCluster = fold ? false : mergeTurns ? isAssistantCandidate : pureTool || isTrailingStreamCandidate;
-
-		if (joinsCluster) {
-			if (!currentCluster) {
-				currentCluster = { type: "tool_cluster", id: `cluster-${m.id}`, messages: [m] };
-				out.push(currentCluster);
-			} else {
-				currentCluster.messages.push(m);
-			}
-		} else {
-			currentCluster = null;
-			out.push({ type: "single", message: m });
-		}
-	}
-	return out;
-}
-
-export function estimateClusterHeight(messages: readonly UiMessage[], merged = false): number {
-	if (merged) return Math.max(48, Math.ceil(messages.length / 4) * 30);
-	return Math.max(48, messages.length * 52);
+	return false;
 }
 
 interface LazyToolClusterProps {
@@ -400,6 +162,7 @@ interface MessageListProps {
 	reversePagination?: boolean;
 	keepRecent?: number;
 	minimalNewChat?: boolean;
+	reasking?: boolean;
 	jumpTarget?: { path: string; role: string; timestamp: number } | null;
 	onJumpDone?: () => void;
 	urlJumpMessageId?: string | null;
@@ -408,7 +171,7 @@ interface MessageListProps {
 	userPromptNonce?: number;
 }
 
-export function MessageList({
+export const MessageList = memo(function MessageList({
 	state,
 	liveOutputs,
 	toolStatuses,
@@ -424,6 +187,7 @@ export function MessageList({
 	keepRecent,
 	reversePagination = false,
 	minimalNewChat = false,
+	reasking = false,
 	jumpTarget,
 	onJumpDone,
 	urlJumpMessageId,
@@ -507,425 +271,71 @@ export function MessageList({
 		});
 	}, []);
 	const clusterOptions = useMemo<ClusterOptions>(() => ({ mergeTurns: true }), []);
-	const [hidden, setHidden] = useState<Set<string>>(() => {
-		if (reversePagination || state.messages.length <= VIRTUAL_MIN) return new Set();
-		const always = pickAlways(state.messages, new Map(), Math.max(ALWAYS_BUDGET, keepRecentCount * 120));
-		const init = new Set<string>();
-		for (const m of state.messages) {
-			if (!always.has(m.id)) init.add(m.id);
-		}
-		for (const it of clusterMessages(state.messages, clusterOptions)) {
-			if (it.type === "tool_cluster" && it.messages.every((m) => !always.has(m.id))) {
-				init.add(it.id);
-			}
-		}
-		return init;
-	});
 	const [pinned, setPinned] = useState<Set<string>>(() => new Set());
-	const heightsRef = useRef(new Map<string, number>());
-	const heightMetaRef = useRef(new Map<string, HeightEntry>());
-	const elsRef = useRef(new Map<string, HTMLDivElement>());
-	const sweepRafRef = useRef(0);
-	const lastSweepStRef = useRef(0);
-	const lastSweepCountRef = useRef(0);
-	const sweepIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-	const defaultPageSize = flowStream ? Math.max(240, keepRecentCount * 2) : Math.max(60, keepRecentCount * 2);
-	const earlierPageSize = flowStream ? 120 : 30;
-	const FIRST_PAINT_COUNT = 10;
-	const firstPaintSize = Math.min(defaultPageSize, FIRST_PAINT_COUNT);
-	const [visibleCount, setVisibleCount] = useState<number>(() => firstPaintSize);
-	const convKey = `${state.conversationId ?? ""}:${state.sessionFile ?? ""}`;
-	const [lastPreview, setLastPreview] = useState(preview);
-	const previewHandoff = lastPreview && !preview;
-	if (lastPreview !== preview) setLastPreview(preview);
-	const prevPagingConvKeyRef = useRef(convKey);
-	const prevMsgLenRef = useRef(messages.length);
-	const prevFirstMsgIdRef = useRef(messages[0]?.id);
-	const initialPreloadConvRef = useRef<string | null>(null);
-	const pendingAnchorRef = useRef<{
-		sh: number;
-		st: number;
-		id: string | null;
-		top: number;
-		msgLen: number;
-		firstId: string | undefined;
-	} | null>(null);
-	const pagePendingRef = useRef(false);
-	const [anchorLock, setAnchorLock] = useState(false);
-	const anchorLockRef = useRef(false);
-	const setAnchorLockBoth = useCallback((v: boolean) => {
-		anchorLockRef.current = v;
-		setAnchorLock(v);
-	}, []);
-	const settleRafRef = useRef(0);
-	const settleBaseRef = useRef<{ id: string | null; top: number; sh: number; st: number } | null>(null);
-	const findTopAnchor = useCallback((): { id: string | null; top: number } | null => {
-		const el = scrollRef.current;
-		if (!el) return null;
-		const cTop = el.getBoundingClientRect().top;
-		const nodes = el.querySelectorAll<HTMLElement>("[data-lazy-id]");
-		for (let i = 0; i < nodes.length; i++) {
-			const node = nodes[i];
-			const r = node.getBoundingClientRect();
-			if (r.bottom > cTop + 2) return { id: node.dataset.lazyId ?? null, top: r.top - cTop };
-		}
-		return null;
-	}, []);
-	const cancelSettle = useCallback(() => {
-		if (settleRafRef.current) {
-			cancelAnimationFrame(settleRafRef.current);
-			settleRafRef.current = 0;
-		}
-		settleBaseRef.current = null;
-	}, []);
-	const capturePrependAnchor = useCallback(() => {
-		const el = scrollRef.current;
-		const a = findTopAnchor();
-		pendingAnchorRef.current = {
-			sh: el ? el.scrollHeight : 0,
-			st: el ? el.scrollTop : 0,
-			id: a?.id ?? null,
-			top: a?.top ?? 0,
-			msgLen: messages.length,
-			firstId: messages[0]?.id,
-		};
-	}, [findTopAnchor, messages]);
-	const restorePrependAnchor = useCallback((pend: { sh: number; st: number; id: string | null; top: number }) => {
-		const el = scrollRef.current;
-		if (!el) return;
-		if (pend.id) {
-			let node: HTMLElement | null = null;
-			try {
-				node = el.querySelector<HTMLElement>('[data-lazy-id="' + CSS.escape(pend.id) + '"]');
-			} catch {
-				node = null;
-			}
-			if (node) {
-				const drift = node.getBoundingClientRect().top - el.getBoundingClientRect().top - pend.top;
-				if (drift !== 0) el.scrollTop += drift;
-				return;
-			}
-		}
-		el.scrollTop = pend.st + (el.scrollHeight - pend.sh);
-	}, []);
-	const settlePrepend = useCallback(() => {
-		const pend = pendingAnchorRef.current;
-		const el = scrollRef.current;
-		if (!el || !pend) return;
-		cancelSettle();
-		setAnchorLockBoth(true);
-		restorePrependAnchor(pend);
-		const cur = findTopAnchor();
-		settleBaseRef.current = {
-			id: cur?.id ?? null,
-			top: cur?.top ?? 0,
-			sh: el.scrollHeight,
-			st: el.scrollTop,
-		};
-		let frames = 0;
-		let still = 0;
-		const step = () => {
-			settleRafRef.current = 0;
-			const root = scrollRef.current;
-			const base = settleBaseRef.current;
-			if (!root || !base) {
-				setAnchorLockBoth(false);
-				return;
-			}
-			if (Math.abs(root.scrollTop - base.st) > 2) {
-				const fresh = findTopAnchor();
-				settleBaseRef.current = {
-					id: fresh?.id ?? null,
-					top: fresh?.top ?? 0,
-					sh: root.scrollHeight,
-					st: root.scrollTop,
-				};
-				still = 0;
-			} else {
-				let drift = 0;
-				let found = false;
-				if (base.id) {
-					let node: HTMLElement | null = null;
-					try {
-						node = root.querySelector<HTMLElement>('[data-lazy-id="' + CSS.escape(base.id) + '"]');
-					} catch {
-						node = null;
-					}
-					if (node) {
-						found = true;
-						drift = node.getBoundingClientRect().top - root.getBoundingClientRect().top - base.top;
-					}
-				}
-				if (!found) {
-					drift = root.scrollHeight - base.sh;
-					const fresh = findTopAnchor();
-					if (drift !== 0) root.scrollTop += drift;
-					settleBaseRef.current = {
-						id: fresh?.id ?? null,
-						top: fresh?.top ?? 0,
-						sh: root.scrollHeight,
-						st: root.scrollTop,
-					};
-				} else {
-					if (drift !== 0) root.scrollTop += drift;
-					settleBaseRef.current = { ...base, sh: root.scrollHeight, st: root.scrollTop };
-				}
-				still = drift === 0 ? still + 1 : 0;
-			}
-			frames++;
-			if ((still >= 3 && frames >= 4) || frames >= 30) {
-				settleBaseRef.current = null;
-				setAnchorLockBoth(false);
-				return;
-			}
-			settleRafRef.current = requestAnimationFrame(step);
-		};
-		settleRafRef.current = requestAnimationFrame(step);
-	}, [cancelSettle, findTopAnchor, restorePrependAnchor, setAnchorLockBoth]);
-	if (prevPagingConvKeyRef.current !== convKey || previewHandoff) {
-		prevPagingConvKeyRef.current = convKey;
-		initialPreloadConvRef.current = null;
-		setVisibleCount(
-			previewHandoff ? Math.max(firstPaintSize, Math.min(visibleCount, prevMsgLenRef.current)) : firstPaintSize,
-		);
-		prevMsgLenRef.current = messages.length;
-		prevFirstMsgIdRef.current = messages[0]?.id;
-		pendingAnchorRef.current = null;
-		cancelSettle();
-		if (anchorLockRef.current) setAnchorLockBoth(false);
-		pagePendingRef.current = false;
-	}
-	useLayoutEffect(() => {
-		const delta = messages.length - prevMsgLenRef.current;
-		prevMsgLenRef.current = messages.length;
-		const firstId = messages[0]?.id;
-		const isPrepend = firstId !== prevFirstMsgIdRef.current;
-		prevFirstMsgIdRef.current = firstId;
-
-		if (delta <= 0) return;
-		setVisibleCount((cur) => cur + delta);
-		if (!isPrepend) return;
-		pagePendingRef.current = false;
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [messages.length]);
-	useLayoutEffect(() => {
-		const pend = pendingAnchorRef.current;
-		if (!pend) return;
-		const firstId = messages[0]?.id;
-		const serverArrived = firstId !== pend.firstId;
-		const pureLocal = messages.length === pend.msgLen && !serverArrived;
-		if (!serverArrived && !pureLocal) return;
-		if (pagePendingRef.current && pureLocal) {
-			settlePrepend();
-			capturePrependAnchor();
-			return;
-		}
-		pendingAnchorRef.current = null;
-		settlePrepend();
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [visibleCount]);
-
-	const isPagingActive = !!reversePagination && !exportImage.open && !searchOpen;
-	useEffect(() => {
-		if (!isPagingActive || visibleCount >= defaultPageSize) return;
-		let raf2 = 0;
-		const raf1 = requestAnimationFrame(() => {
-			raf2 = requestAnimationFrame(() => {
-				startTransition(() => setVisibleCount((cur) => (cur < defaultPageSize ? defaultPageSize : cur)));
-			});
-		});
-		return () => {
-			cancelAnimationFrame(raf1);
-			cancelAnimationFrame(raf2);
-		};
-	}, [isPagingActive, visibleCount, defaultPageSize, convKey]);
-	const effectiveVisibleCount = isPagingActive ? Math.min(messages.length, visibleCount) : messages.length;
-	useEffect(() => {
-		pagePendingRef.current = false;
-	}, [state.historyStart, state.historyTotal]);
-	const historyStart = Math.max(0, state.historyStart ?? 0);
-	const historyStartRef = useRef(historyStart);
-	historyStartRef.current = historyStart;
-	const earlierCount = computeEarlierCount({
-		isPagingActive,
-		totalMessages: messages.length,
+	const {
+		convKey,
+		previewHandoff,
+		anchorLock,
 		visibleCount,
-		historyStart,
+		setVisibleCount,
+		isPagingActive,
+		hasEarlier,
+		visibleMessages,
+		loadEarlier,
+		cancelSettle,
+	} = useReversePagination({
+		state,
+		messages,
+		preview,
+		readOnly,
+		reversePagination,
+		flowStream,
+		keepRecentCount,
+		exportOpen: exportImage.open,
+		searchOpen,
+		scrollRef,
 	});
-	const hasEarlier = !preview && !exportImage.open && !searchOpen && earlierCount > 0;
-	const visibleMessages =
-		isPagingActive && effectiveVisibleCount < messages.length ? messages.slice(-effectiveVisibleCount) : messages;
 
-	const requestServerPage = useCallback(
-		(opts: { count?: number; all?: boolean }) => {
-			if (preview || readOnly) return;
-			if (pagePendingRef.current) return;
-			pagePendingRef.current = true;
-			cancelSettle();
-			capturePrependAnchor();
-			const firstMsgId = messages[0]?.id;
-			const curStart = historyStartRef.current;
-			appSend(
-				opts.all
-					? ({
-							type: "load_earlier_messages",
-							all: true,
-							conversationId: state.conversationId ?? undefined,
-							beforeId: firstMsgId,
-							before: curStart,
-						} satisfies ClientMessage)
-					: ({
-							type: "load_earlier_messages",
-							count: opts.count ?? earlierPageSize,
-							conversationId: state.conversationId ?? undefined,
-							beforeId: firstMsgId,
-							before: curStart,
-						} satisfies ClientMessage),
-			);
-			setTimeout(() => {
-				pagePendingRef.current = false;
-			}, 3000);
-		},
-		[preview, readOnly, messages, earlierPageSize, cancelSettle, capturePrependAnchor, state.conversationId],
-	);
-
-	const loadEarlier = useCallback(
-		(count?: number) => {
-			if (preview) return;
-			const page = count ?? earlierPageSize;
-			cancelSettle();
-			if (isPagingActive && messages.length - visibleCount >= page) {
-				capturePrependAnchor();
-				setVisibleCount((cur) => Math.min(messages.length, cur + page));
-				return;
-			}
-			if (isPagingActive && messages.length > visibleCount) {
-				capturePrependAnchor();
-				setVisibleCount(messages.length);
-			}
-			if (historyStartRef.current > 0) requestServerPage({ count: page });
-		},
-		[isPagingActive, messages, visibleCount, requestServerPage, earlierPageSize, cancelSettle, capturePrependAnchor],
-	);
-
-	const hasEarlierRef = useRef(hasEarlier);
-	hasEarlierRef.current = hasEarlier;
-	const loadEarlierRef = useRef(loadEarlier);
-	loadEarlierRef.current = loadEarlier;
-
-	useEffect(() => {
-		const cid = state.conversationId;
-		if (!cid || initialPreloadConvRef.current === cid) return;
-		if (!hasEarlier || preview) return;
-		const timer = setTimeout(() => {
-			if (initialPreloadConvRef.current === cid) return;
-			initialPreloadConvRef.current = cid;
-			if (hasEarlierRef.current) {
-				loadEarlier();
-			}
-		}, 150);
-		return () => clearTimeout(timer);
-	}, [state.conversationId, hasEarlier, preview, loadEarlier]);
-
-	const needsFullHistory = !preview && (searchOpen || exportImage.open);
-	useEffect(() => {
-		if (!needsFullHistory) return;
-		if (historyStartRef.current > 0) requestServerPage({ all: true });
-	}, [needsFullHistory, requestServerPage]);
-
-	const quietStreamingId = state.streamingMessage?.id ?? null;
-	const quietStreaming = state.isStreaming;
 	const clusteredItems = useMemo(() => {
 		const items = clusterMessages(visibleMessages, clusterOptions);
 		if (!quietActive) return items;
-		// 流式输出中的那条消息永不折叠：有的引擎只给 isStreaming 不给 streamingMessage。
-		return foldQuietItems(items, {
-			streamingId: quietStreamingId,
-			keepIds: quietStreaming && lastId ? new Set([lastId]) : undefined,
-		});
-	}, [visibleMessages, clusterOptions, quietActive, quietStreamingId, quietStreaming, lastId]);
+		// 安静模式下流式工具过程同样折叠进单行摘要，仅保留已有正文输出或带交互草案卡的消息（hideProcessBlocks 隐藏其中过程胶囊）。
+		return foldQuietItems(items, { toolResults });
+	}, [visibleMessages, clusterOptions, quietActive, toolResults]);
 
-	// 安静视图本身极小（用户消息 + 每轮一条最终回复 + 几条折叠行），关掉窗口化：
-	// 让 hidden / pinned / 测量 / 锚定那一整套机制整体绕过，而不是去和它协调。
-	const virtualOn = !reversePagination && state.messages.length > VIRTUAL_MIN && !searchOpen && !quietActive;
-	const virtualOnRef = useRef(virtualOn);
-	virtualOnRef.current = virtualOn;
+	// 冷开时服务端窗口可能整页都是 toolResult（前端聚类会跳过它们，见 issue #1070）。
+	// 此时自动继续向前补页，避免消息区一直没有可渲染内容；每页仍走既有节流。
+	useEffect(() => {
+		if (readOnly || preview || state.messages.length === 0 || clusteredItems.length > 0 || !hasEarlier) return;
+		const timer = setTimeout(() => loadEarlier(), 150);
+		return () => clearTimeout(timer);
+	}, [readOnly, preview, state.messages.length, state.historyStart, clusteredItems.length, hasEarlier, loadEarlier]);
 
-	const baseAlways = useMemo(
-		() =>
-			virtualOn
-				? pickAlways(messages, heightsRef.current, Math.max(ALWAYS_BUDGET, keepRecentCount * 120))
-				: EMPTY_ID_SET,
-		[virtualOn, messages, keepRecentCount],
-	);
-	const alwaysSet = useMemo(() => {
-		const set = new Set(baseAlways);
-		for (const it of clusteredItems) {
-			if (it.type === "tool_cluster" && it.messages.some((m) => baseAlways.has(m.id))) {
-				set.add(it.id);
-			}
-		}
-		return set;
-	}, [baseAlways, clusteredItems]);
-	const alwaysRef = useRef(alwaysSet);
-	alwaysRef.current = alwaysSet;
-
-	const fingerprints = useMemo(() => {
-		if (!virtualOn) return EMPTY_FP;
-		const m = new Map<string, number>();
-		for (const msg of state.messages) m.set(msg.id, contentFingerprint(msg));
-		for (const it of clusteredItems) {
-			if (it.type === "tool_cluster") {
-				let sum = 0;
-				for (const msg of it.messages) sum += m.get(msg.id) ?? 0;
-				m.set(it.id, sum);
-			}
-		}
-		return m;
-	}, [virtualOn, state.messages, clusteredItems]);
-	const hiddenRef = useRef(hidden);
-	let effectiveHidden = hidden;
-	const prevLazyConvKeyRef = useRef(convKey);
-	if (prevLazyConvKeyRef.current !== convKey || previewHandoff) {
-		prevLazyConvKeyRef.current = convKey;
-		{
-			const keep = new Set(state.messages.map((m) => m.id));
-			for (const it of clusterMessages(state.messages, clusterOptions)) {
-				if (it.type === "tool_cluster") keep.add(it.id);
-			}
-			for (const id of elsRef.current.keys()) if (!keep.has(id)) elsRef.current.delete(id);
-		}
-		if (!reversePagination && state.messages.length > VIRTUAL_MIN) {
-			const newAlways = pickAlways(state.messages, heightsRef.current, Math.max(ALWAYS_BUDGET, keepRecentCount * 120));
-			const mountedNow = previewHandoff ? new Set(elsRef.current.keys()) : null;
-			const nextHidden = new Set<string>();
-			for (const m of state.messages) {
-				if (!newAlways.has(m.id) && !mountedNow?.has(m.id)) nextHidden.add(m.id);
-			}
-			for (const it of clusterMessages(state.messages, clusterOptions)) {
-				if (
-					it.type === "tool_cluster" &&
-					!mountedNow?.has(it.id) &&
-					it.messages.every((m) => !newAlways.has(m.id) && !mountedNow?.has(m.id))
-				) {
-					nextHidden.add(it.id);
-				}
-			}
-			effectiveHidden = nextHidden;
-			setHidden(nextHidden);
-			hiddenRef.current = nextHidden;
-		} else if (hidden.size > 0) {
-			const empty = new Set<string>();
-			effectiveHidden = empty;
-			setHidden(empty);
-			hiddenRef.current = empty;
-		}
-	}
-	hiddenRef.current = effectiveHidden;
-
-	const fpRef = useRef(fingerprints);
-	fpRef.current = fingerprints;
+	const {
+		virtualOn,
+		effectiveHidden,
+		alwaysSet,
+		fingerprints,
+		heightsRef,
+		heightMetaRef,
+		elsRef,
+		attachEl,
+		storeHeight,
+	} = useLazyWindow({
+		scrollRef,
+		convKey,
+		previewHandoff,
+		messages,
+		stateMessages: state.messages,
+		clusteredItems,
+		clusterOptions,
+		keepRecentCount,
+		reversePagination,
+		searchOpen,
+		quietActive,
+		expanded,
+	});
 
 	const streamKeyTrackerRef = useRef<StreamKeyTracker>({
 		convKey,
@@ -945,197 +355,30 @@ export function MessageList({
 		},
 	);
 
-	const recordMeasured = useCallback((id: string, h: number, fp?: number) => {
-		if (fp === undefined) return;
-		heightMetaRef.current.set(id, { h, len: fp });
-		heightsRef.current.set(id, h);
-	}, []);
-
-	const storeHeight = useCallback(
-		(id: string, h: number) => {
-			recordMeasured(id, h, fpRef.current.get(id));
-		},
-		[recordMeasured],
-	);
-
-	const sweep = useCallback(
-		(force = false) => {
-			const root = scrollRef.current;
-			if (!root) return;
-			if (!virtualOnRef.current) {
-				setHidden((prev) => (prev.size ? new Set<string>() : prev));
-				return;
-			}
-
-			if (!force) {
-				const dSt = Math.abs(root.scrollTop - lastSweepStRef.current);
-				if (dSt < 200 && state.messages.length === lastSweepCountRef.current) {
-					return;
-				}
-			}
-			lastSweepStRef.current = root.scrollTop;
-			lastSweepCountRef.current = state.messages.length;
-
-			const rootRect = root.getBoundingClientRect();
-			const mountViewport = {
-				top: rootRect.top - LAZY_MOUNT_MARGIN,
-				bottom: rootRect.bottom + LAZY_MOUNT_MARGIN,
-			};
-			const unmountViewport = {
-				top: rootRect.top - LAZY_UNMOUNT_MARGIN,
-				bottom: rootRect.bottom + LAZY_UNMOUNT_MARGIN,
-			};
-			const items: WinRect[] = [];
-			for (const [id, el] of elsRef.current) {
-				const b = el.getBoundingClientRect();
-				items.push({ id, top: b.top, bottom: b.bottom });
-				if (!hiddenRef.current.has(id)) recordMeasured(id, b.bottom - b.top, fpRef.current.get(id));
-			}
-			const plan = planWindow(items, mountViewport, alwaysRef.current, hiddenRef.current, unmountViewport);
-			for (const id of plan.hide) {
-				const el = elsRef.current.get(id);
-				if (el) recordMeasured(id, el.offsetHeight, fpRef.current.get(id));
-			}
-			setHidden((prev) => applyPlan(prev, plan));
-		},
-		[recordMeasured, state.messages.length],
-	);
-
-	const scheduleSweep = useCallback(() => {
-		if (sweepIdleTimerRef.current) {
-			clearTimeout(sweepIdleTimerRef.current);
-		}
-		sweepIdleTimerRef.current = setTimeout(() => {
-			sweepIdleTimerRef.current = null;
-			sweep(true);
-		}, 120);
-
-		if (sweepRafRef.current) return;
-		sweepRafRef.current = requestAnimationFrame(() => {
-			sweepRafRef.current = 0;
-			sweep(false);
-		});
-	}, [sweep]);
-
-	useEffect(() => {
-		scheduleSweep();
-	}, [scheduleSweep, state.conversationId, state.sessionFile, state.messages.length]);
-
-	const prevSearchRef = useRef(searchOpen);
-	useLayoutEffect(() => {
-		if (prevSearchRef.current && !searchOpen) sweep(true);
-		prevSearchRef.current = searchOpen;
-	}, [searchOpen, sweep]);
-
-	const attachEl = useCallback((el: HTMLDivElement | null) => {
-		if (el) elsRef.current.set(el.dataset.lazyId ?? "", el);
-	}, []);
-
-	useEffect(() => {
-		const ids = new Set(state.messages.map((m) => m.id));
-		for (const it of clusteredItems) {
-			if (it.type === "tool_cluster") ids.add(it.id);
-		}
-		for (const id of elsRef.current.keys()) {
-			if (ids.has(id)) continue;
-			elsRef.current.delete(id);
-			heightsRef.current.delete(id);
-			heightMetaRef.current.delete(id);
-		}
-		setHidden((prev) => {
-			let changed = false;
-			const next = new Set<string>();
-			for (const id of prev)
-				if (ids.has(id)) next.add(id);
-				else changed = true;
-			return changed ? next : prev;
-		});
-	}, [state.messages, clusteredItems, expanded]);
-
 	useEffect(
 		() => () => {
-			cancelAnimationFrame(sweepRafRef.current);
 			cancelSettle();
-			if (sweepIdleTimerRef.current) clearTimeout(sweepIdleTimerRef.current);
 		},
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 		[],
 	);
 
-	const questions = useMemo(() => {
-		const qs: { id: string; text: string }[] = [];
-		for (const m of state.messages) {
-			if (m.role !== "user") continue;
-			const joined = m.content
-				.map((b) => asText(b)?.text ?? "")
-				.filter(Boolean)
-				.join(" ");
-			const sb = parseSkillBlock(joined);
-			const text = sb ? (sb.userMessage ?? `skill:${sb.name}`) : joined.trim();
-			if (!text) continue;
-			qs.push({ id: m.id, text });
-		}
-		return qs;
-	}, [state.messages]);
-
-	const qnIndex = useMemo(() => {
-		const m = new Map<string, number>();
-		questions.forEach((q, i) => m.set(q.id, i));
-		return m;
-	}, [questions]);
-
-	const [activeIdx, setActiveIdx] = useState(-1);
-	const activeIdxRef = useRef(-1);
-	const activeRafRef = useRef(0);
-	const questionsRef = useRef(questions);
-	useEffect(() => {
-		questionsRef.current = questions;
-	}, [questions]);
-
-	const updateActiveFromScroll = useCallback(() => {
-		const el = scrollRef.current;
-		const qs = questionsRef.current;
-		if (!el || qs.length === 0) return;
-		if (stickRef.current && !escapedRef.current) {
-			const lastIdx = qs.length - 1;
-			if (lastIdx !== activeIdxRef.current) {
-				activeIdxRef.current = lastIdx;
-				setActiveIdx(lastIdx);
-			}
-			return;
-		}
-		const containerTop = el.getBoundingClientRect().top;
-		const margin = 140;
-		let best = -1;
-		for (let i = 0; i < qs.length; i++) {
-			const node = elsRef.current.get(qs[i].id) ?? el.querySelector<HTMLElement>(`[data-msg-id="${qs[i].id}"]`);
-			if (!node) continue;
-			if (node.getBoundingClientRect().top <= containerTop + margin) best = i;
-			else break;
-		}
-		if (best !== activeIdxRef.current) {
-			activeIdxRef.current = best;
-			setActiveIdx(best);
-		}
-	}, []);
-
-	const scheduleActiveFromScroll = useCallback(() => {
-		if (activeRafRef.current) return;
-		activeRafRef.current = requestAnimationFrame(() => {
-			activeRafRef.current = 0;
-			updateActiveFromScroll();
-		});
-	}, [updateActiveFromScroll]);
-
-	useEffect(() => () => cancelAnimationFrame(activeRafRef.current), []);
-
-	useEffect(() => {
-		updateActiveFromScroll();
-	}, [questions, updateActiveFromScroll]);
-
 	const expand = useCallback((id: string) => {
 		setExpanded((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));
 	}, []);
+
+	const { questions, qnIndex, activeIdx, jumpTo } = useQuestionNav({
+		messages: state.messages,
+		visibleCount,
+		setVisibleCount,
+		isPagingActive,
+		scrollRef,
+		stickRef,
+		escapedRef,
+		elsRef,
+		expand,
+		setPinned,
+	});
 
 	useLayoutEffect(() => {
 		setExportMessageCatalog(
@@ -1178,38 +421,6 @@ export function MessageList({
 			return next;
 		});
 	}, []);
-
-	const jumpTo = useCallback(
-		(id: string) => {
-			if (isPagingActive) {
-				const targetIdx = messages.findIndex((m) => m.id === id);
-				if (targetIdx !== -1 && targetIdx < messages.length - visibleCount) {
-					flushSync(() => {
-						setVisibleCount(messages.length - targetIdx + 5);
-					});
-				}
-			}
-			flushSync(() => {
-				expand(id);
-				setPinned((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));
-			});
-			const qIdx = questionsRef.current.findIndex((q) => q.id === id);
-			activeIdxRef.current = qIdx;
-			setActiveIdx(qIdx);
-			requestAnimationFrame(() => {
-				const el = scrollRef.current?.querySelector<HTMLElement>(`[data-msg-id="${id}"]`);
-				if (el) {
-					scrollRef.current?.querySelectorAll(".msg-flash").forEach((n) => n.classList.remove("msg-flash"));
-					el.scrollIntoView({ block: "start" });
-					el.classList.remove("msg-flash");
-					void el.offsetWidth;
-					el.classList.add("msg-flash");
-					if (el !== scrollRef.current?.lastElementChild) escapedRef.current = true;
-				}
-			});
-		},
-		[expand],
-	);
 
 	const rollbackEdit = useCallback(
 		(messageId: string) => {
@@ -1305,8 +516,6 @@ export function MessageList({
 		urlJumpMessageId,
 		hasEarlier,
 		loadEarlier,
-		scheduleActiveFromScroll,
-		scheduleSweep,
 		userPromptNonce,
 	});
 
@@ -1322,17 +531,13 @@ export function MessageList({
 		observer.observe(rail);
 		return () => observer.disconnect();
 	}, [hasQuestions, railRef]);
-	useEffect(() => {
-		window.addEventListener("resize", scheduleSweep);
-		return () => window.removeEventListener("resize", scheduleSweep);
-	}, [scheduleSweep]);
 	const {
 		indices: railIndices,
 		gap: railGap,
 		many,
 	} = useMemo(() => questionNavLayout(questions.length, railH, activeIdx), [questions.length, railH, activeIdx]);
 
-	const renderMessageCard = (m: UiMessage, isDenseCluster = false) => {
+	const renderMessageCard = (m: UiMessage, isDenseCluster = false, allowProcess = false) => {
 		const isStreamingThis =
 			(state.streamingMessage ? m.id === state.streamingMessage.id : state.isStreaming && m.id === lastId) &&
 			(m.role === "assistant" || !m.role);
@@ -1348,8 +553,8 @@ export function MessageList({
 				key={renderKey}
 				message={m}
 				toolResults={toolResults}
-				liveOutputs={hasToolCall(m) ? liveOutputs : EMPTY_LIVE}
-				toolStatuses={toolStatuses}
+				liveOutputs={messageHasIdIn(m, liveOutputs) ? liveOutputs : EMPTY_LIVE}
+				toolStatuses={messageHasIdIn(m, toolStatuses) ? toolStatuses : EMPTY_STATUSES}
 				streaming={isStreamingThis}
 				onKillBash={readOnly ? undefined : onKillBash}
 				onRetry={!readOnly && m.id === lastId ? onRetry : undefined}
@@ -1367,6 +572,7 @@ export function MessageList({
 					editRequest && editRequest.session === state.sessionFile && editRequest.id === m.id ? editRequest : undefined
 				}
 				searchActive={searchOpen}
+				hideProcessBlocks={quietActive && !allowProcess}
 			/>
 		);
 	};
@@ -1390,14 +596,18 @@ export function MessageList({
 				onTouchMove={handleTouchMove}
 				onPointerDown={handlePointerDown}
 			>
-				{state.messages.length === 0 && !state.streamingMessage && !minimalNewChat && (
-					<div className="empty-state">
-						<EmptyTemplateCards />
-						{!readOnly && uiChatEmpty && uiChatEmpty.length > 0 && (
-							<div className="chat-empty-slots">{renderSlotToolbar(uiChatEmpty, onUiAction)}</div>
-						)}
-					</div>
-				)}
+				{state.messages.length === 0 &&
+					!state.streamingMessage &&
+					!state.isStreaming &&
+					!minimalNewChat &&
+					!reasking && (
+						<div className="empty-state">
+							<EmptyTemplateCards />
+							{!readOnly && uiChatEmpty && uiChatEmpty.length > 0 && (
+								<div className="chat-empty-slots">{renderSlotToolbar(uiChatEmpty, onUiAction)}</div>
+							)}
+						</div>
+					)}
 
 				{clusteredItems.map((item) => {
 					// 安静模式折叠项（issue #956）：同一份判定，两种呈现 —— fold 折叠行 / zero 零痕迹。
@@ -1405,6 +615,16 @@ export function MessageList({
 						const open = quietExpanded.has(item.id);
 						const summary = summarizeQuietFold(item.messages);
 						const label = t("quietHidden", { count: summary.total });
+						const actions = summarizeQuietActions(item.messages);
+						const actionSummary =
+							actions.length > 0
+								? actions.length <= 3
+									? actions.join(", ")
+									: `${actions.slice(0, 3).join(", ")} +${actions.length - 3}`
+								: summary.thinking > 0
+									? t("thinking")
+									: "";
+						const displayLabel = actionSummary ? `${label} · ${actionSummary}` : label;
 						const chips: string[] = [];
 						if (summary.thinking) chips.push(`${t("thinking")} ${summary.thinking}`);
 						if (summary.tools) chips.push(`${t("toolCalls")} ${summary.tools}`);
@@ -1424,38 +644,26 @@ export function MessageList({
 										role="button"
 										tabIndex={0}
 										aria-expanded={open}
-										title={label}
-										aria-label={label}
+										title={displayLabel}
+										aria-label={displayLabel}
 										onClick={toggle}
 										onKeyDown={onKeyDown}
 									/>
 								) : (
-									<div
-										className="msg-collapsed"
-										role="button"
-										tabIndex={0}
+									<button
+										type="button"
+										className={`quiet-fold-toggle${open ? " is-open" : ""}`}
 										aria-expanded={open}
-										title={label}
+										title={chips.length > 0 ? `${displayLabel} (${chips.join(" · ")})` : displayLabel}
 										onClick={toggle}
-										onKeyDown={onKeyDown}
 									>
-										<span className="msg-collapsed-role">{t("quietActivity")}</span>
-										<span className="msg-collapsed-body">
-											<span className="msg-collapsed-preview">{label}</span>
-											{chips.length > 0 && (
-												<span className="msg-collapsed-chips">
-													{chips.map((c, i) => (
-														<span key={i} className="msg-collapsed-chip">
-															{c}
-														</span>
-													))}
-												</span>
-											)}
-										</span>
-										<span className="msg-collapsed-action">{open ? t("collapseMsg") : t("expandMsg")}</span>
-									</div>
+										<span>{displayLabel}</span>
+										<FiChevronRight className="quiet-fold-chevron" aria-hidden="true" />
+									</button>
 								)}
-								{open && <div className="turn-tools-trail">{item.messages.map((m) => renderMessageCard(m))}</div>}
+								{open && (
+									<div className="turn-tools-trail">{item.messages.map((m) => renderMessageCard(m, false, true))}</div>
+								)}
 							</Fragment>
 						);
 					}
@@ -1543,8 +751,8 @@ export function MessageList({
 								qnActive={qIdx !== undefined ? qIdx === activeIdx : undefined}
 								onJump={jumpTo}
 								toolResults={toolResults}
-								liveOutputs={hasToolCall(m) ? liveOutputs : EMPTY_LIVE}
-								toolStatuses={toolStatuses}
+								liveOutputs={messageHasIdIn(m, liveOutputs) ? liveOutputs : EMPTY_LIVE}
+								toolStatuses={messageHasIdIn(m, toolStatuses) ? toolStatuses : EMPTY_STATUSES}
 								streaming={isStreamingThis}
 								onKillBash={readOnly ? undefined : onKillBash}
 								onRetry={!readOnly && m.id === lastId ? onRetry : undefined}
@@ -1585,7 +793,9 @@ export function MessageList({
 					</div>
 				)}
 				{state.compaction && <CompactionBanner compaction={state.compaction} />}
-				{state.isStreaming && messages.length === 0 && <div className="streaming-wait">{t("waitingResponse")}</div>}
+				{(state.isStreaming || reasking) && messages.length === 0 && (
+					<div className="streaming-wait">{t("waitingResponse")}</div>
+				)}
 				{(state.queue.entries?.steering ?? state.queue.steering).map((item, i) => {
 					const isObj = typeof item !== "string";
 					const text = isObj ? item.text : item;
@@ -1595,6 +805,7 @@ export function MessageList({
 							key={id || `q-steer-${i}`}
 							kind="steer"
 							text={text}
+							parsed={splitQuotedPrompt(text)}
 							index={i}
 							id={id}
 							onRemoveQueued={readOnly ? undefined : onRemoveQueued}
@@ -1611,6 +822,7 @@ export function MessageList({
 							key={id || `q-fu-${i}`}
 							kind="followUp"
 							text={text}
+							parsed={splitQuotedPrompt(text)}
 							index={i}
 							id={id}
 							onRemoveQueued={readOnly ? undefined : onRemoveQueued}
@@ -1713,4 +925,4 @@ export function MessageList({
 			<SaveImageDialog />
 		</div>
 	);
-}
+});

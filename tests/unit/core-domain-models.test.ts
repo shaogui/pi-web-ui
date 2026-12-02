@@ -24,6 +24,9 @@ interface FakeRuntimeOptions {
 	refreshError?: Error;
 	availableError?: Error;
 	seen?: { allowNetwork: boolean; signal: AbortSignal }[];
+	/** `provider/id` → 模型对象（模拟 SDK 的 `getModel`）。 */
+	modelsByKey?: Record<string, unknown>;
+	getModelError?: Error;
 }
 
 function fakeRuntime(options: FakeRuntimeOptions = {}): ModelCatalogRuntime {
@@ -35,6 +38,10 @@ function fakeRuntime(options: FakeRuntimeOptions = {}): ModelCatalogRuntime {
 		async getAvailable() {
 			if (options.availableError) throw options.availableError;
 			return options.available ?? [];
+		},
+		getModel(provider, id) {
+			if (options.getModelError) throw options.getModelError;
+			return options.modelsByKey?.[`${provider}/${id}`];
 		},
 	};
 }
@@ -292,5 +299,74 @@ describe("createModelPusher", () => {
 			enabledPatterns: () => ["openai/*"],
 		}).push();
 		expect(modelsOf(broken.sent.at(-1)).map((m) => "enabled" in m)).toEqual([false]);
+	});
+});
+
+describe("createModelPusher.getModel：与 push 同源（#1039）", () => {
+	const CPA = { provider: "cliproxyapi", id: "acp/gemini-4-hydrogen-low" };
+	const cpaObject = { provider: CPA.provider, id: CPA.id };
+
+	it("会话级运行时有的模型就直接拿到（不去建进程级运行时）", async () => {
+		const { factory, calls } = countingFactory();
+		const pusher = createModelPusher({
+			transport: fakeTransport().transport,
+			agentDir: "/agent",
+			runtimeFactory: factory,
+			sessionRuntime: () => fakeRuntime({ modelsByKey: { [`${CPA.provider}/${CPA.id}`]: cpaObject } }),
+		});
+		expect(await pusher.getModel(CPA.provider, CPA.id)).toEqual(cpaObject);
+		expect(calls, "会话级命中就不该再建进程级 runtime").toEqual([]);
+	});
+
+	it("会话级拿不到时回退进程级（普通 models.json 模型照旧可用）", async () => {
+		const { factory, calls } = countingFactory(() =>
+			fakeRuntime({ modelsByKey: { "openai/gpt-4o": { provider: "openai", id: "gpt-4o" } } }),
+		);
+		const pusher = createModelPusher({
+			transport: fakeTransport().transport,
+			agentDir: "/agent",
+			runtimeFactory: factory,
+			sessionRuntime: () => fakeRuntime({ modelsByKey: {} }),
+		});
+		expect(await pusher.getModel("openai", "gpt-4o")).toEqual({ provider: "openai", id: "gpt-4o" });
+		expect(calls).toHaveLength(1);
+	});
+
+	it("会话级 getModel 抛错也不影响回退（解析失败只当没有）", async () => {
+		const { factory } = countingFactory(() =>
+			fakeRuntime({ modelsByKey: { "demo/a": { provider: "demo", id: "a" } } }),
+		);
+		const pusher = createModelPusher({
+			transport: fakeTransport().transport,
+			agentDir: "/agent",
+			runtimeFactory: factory,
+			sessionRuntime: () => fakeRuntime({ getModelError: new Error("ext runtime 爆了") }),
+		});
+		expect(await pusher.getModel("demo", "a")).toEqual({ provider: "demo", id: "a" });
+	});
+
+	it("两侧都没有就是 undefined（不抛）", async () => {
+		const pusher = createModelPusher({
+			transport: fakeTransport().transport,
+			agentDir: "/agent",
+			runtimeFactory: async () => {
+				throw new Error("create 也爆了");
+			},
+			sessionRuntime: () => fakeRuntime({ modelsByKey: {} }),
+		});
+		expect(await pusher.getModel("cliproxyapi", "nope")).toBeUndefined();
+	});
+
+	it("没开会话（sessionRuntime 返回 undefined）走老路径", async () => {
+		const { factory } = countingFactory(() =>
+			fakeRuntime({ modelsByKey: { "demo/a": { provider: "demo", id: "a" } } }),
+		);
+		const pusher = createModelPusher({
+			transport: fakeTransport().transport,
+			agentDir: "/agent",
+			runtimeFactory: factory,
+			sessionRuntime: () => undefined,
+		});
+		expect(await pusher.getModel("demo", "a")).toEqual({ provider: "demo", id: "a" });
 	});
 });

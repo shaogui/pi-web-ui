@@ -122,8 +122,8 @@ export function sdkCopies(fromFile: string = import.meta.url, options: SdkCopies
 		dir = parent;
 	}
 
-	if (env.PI_WEB_SDK_DIR) {
-		addCopy(join(env.PI_WEB_SDK_DIR, "package.json"), out);
+	if (env.KEEL_SDK_DIR) {
+		addCopy(join(env.KEEL_SDK_DIR, "package.json"), out);
 	}
 
 	const home = env.HOME || env.USERPROFILE;
@@ -165,6 +165,6 @@ export function sdkOriginNote(copies: SdkCopy[], effectiveVersion: string): stri
 	return (
 		`a newer pi SDK is installed on this machine (${newer.map((c) => `v${c.version}`).join(", ")}) ` +
 		`but this process runs v${effectiveVersion} — restart to follow it (default), ` +
-		`or set PI_WEB_SDK=bundled to pin the bundled copy.`
+		`or set KEEL_SDK=bundled to pin the bundled copy.`
 	);
 }

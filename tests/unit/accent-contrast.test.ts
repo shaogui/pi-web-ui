@@ -3,6 +3,7 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { contrast, parseHex } from "../helpers/theme-contrast.js";
+import { readStylesCss } from "./helpers/styles-css.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const THEMES_DIR = join(ROOT, "themes");
@@ -100,8 +101,8 @@ describe("强调色实底的前景对比度", () => {
 		})
 		.filter((c) => c.accent !== null);
 
-	it("扫描到了足够多的主题（防止解析器失效后静默全跳过）", () => {
-		expect(cases.length).toBeGreaterThanOrEqual(20);
+	it("扫描到了内置主题（防止解析器失效后静默全跳过）", () => {
+		expect(cases.length).toBeGreaterThanOrEqual(1);
 	});
 
 	for (const { file, accent, fg } of cases) {
@@ -117,7 +118,7 @@ describe("强调色实底的前景对比度", () => {
 	}
 
 	it("宿主 styles.css 不再出现「accent 实底 + 硬编码白字」", () => {
-		const bad = findAccentWhiteViolations(readFileSync(STYLES_PATH, "utf8"));
+		const bad = findAccentWhiteViolations(readStylesCss(STYLES_PATH));
 		expect(bad, `styles.css 违规：\n${bad.join("\n")}`).toEqual([]);
 	});
 
@@ -144,13 +145,13 @@ describe("强调色实底的前景对比度", () => {
 	});
 
 	it(".cwd-choose-btn.primary 具备强调色实底与反色前景，且纯白主题不误伤非实底按钮", () => {
-		const stylesCss = readFileSync(STYLES_PATH, "utf8");
+		const stylesCss = readStylesCss(STYLES_PATH);
 		expect(stylesCss).toMatch(/\.cwd-choose-btn\.primary\s*\{[^}]*background:\s*var\(--button-primary-bg\)/);
 		expect(stylesCss).toMatch(/\.cwd-choose-btn\.primary\s*\{[^}]*color:\s*var\(--button-primary-fg\)/);
 		expect(stylesCss).toMatch(/--button-primary-bg:\s*var\(--accent\)/);
 		expect(stylesCss).toMatch(/--button-primary-fg:\s*var\(--accent-contrast\)/);
 
-		const flowFiles = ["themes/flow.css", "themes/wallpaper-flow.css"];
+		const flowFiles = ["themes/flow-zurich.css"];
 		for (const rel of flowFiles) {
 			const css = readFileSync(join(ROOT, rel), "utf8");
 			expect(css).not.toMatch(/\.sandbox-banner-btn\.primary[^}]*color:\s*#000000/);

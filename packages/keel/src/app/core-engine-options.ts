@@ -12,6 +12,7 @@ import type { Conversation } from "../kernel/conversation/index.js";
 import type { TerminalManagerLike } from "../engine-service.js";
 import type { CoreMcpProjectsPort } from "../contracts/plugins.js";
 import type { LspPort } from "../contracts/lsp.js";
+import type { HostToolPorts } from "../contracts/host-tools.js";
 
 export type {
 	CoreBackgroundSinks,
@@ -48,6 +49,11 @@ export interface CoreEngineOptions extends HostFaceFactories {
 	 * 缺省 = 能力未接：`patch` 不附带诊断、`lsp` 工具不注册（老口径本来就是尽力而为，不抛）。
 	 */
 	lsp?: LspPort;
+	/**
+	 * 定义归宿主的工具（`schedule` / `present_files` / `skill`…）：内核只决定「挂给哪个对话」，
+	 * 实现与判定全在宿主叶子。缺省 = 能力未接，对应工具不注册（不留空壳开关）。
+	 */
+	hostTools?: HostToolPorts;
 	version: string;
 	attach?: boolean;
 	agentDir?: string;
@@ -80,4 +86,9 @@ export interface CoreEngineOptions extends HostFaceFactories {
 	pluginToolSync?: () => PluginToolSyncPort | undefined;
 	/** MCP 项目运行时（宿主 `McpProjectRuntimeRegistry`）：开会话时 retain/prepare，关会话时释放。 */
 	mcpProjects?: () => CoreMcpProjectsPort | undefined;
+	/**
+	 * 压缩 sidecar（#1042）：宿主 `server/compaction-state.ts` 实现。
+	 * 内核用它落「上次压缩被中断」标记（进程在压缩中途被杀后，重启打开要能提示一句）。
+	 */
+	compactionMarker?: import("./session-compaction.js").CompactionMarkerPort;
 }

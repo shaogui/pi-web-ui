@@ -1,5 +1,6 @@
 import { describe, expect, it, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PluginPermissionStore, permissionHostMatches } from "../../server/plugin-permissions.js";
@@ -24,7 +25,10 @@ describe("PluginPermissionStore", () => {
 		dir = mkdtempSync(join(tmpdir(), "plugin-perm-test-"));
 		store = new PluginPermissionStore(dir);
 	});
-	afterEach(() => rmSync(dir, { recursive: true, force: true }));
+	afterEach(async () => {
+		// Windows 上 dispose 之后的句柄/写入释放有延迟，直接 rmSync 会 ENOTEMPTY/EPERM。
+		await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+	});
 
 	it("grant/has：net 按主机命中，llm 按模型作用域", async () => {
 		expect(store.has("p", "net", { host: "a.com" })).toBe(false);
@@ -98,7 +102,7 @@ describe("host.requestPermission", () => {
 	});
 	afterEach(async () => {
 		await mgr.dispose();
-		rmSync(dir, { recursive: true, force: true });
+		await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 	});
 
 	it("非法族抛错；net 不给 hosts 抛错", async () => {
@@ -188,7 +192,7 @@ describe("执行期强制", () => {
 	});
 	afterEach(async () => {
 		await mgr.dispose();
-		rmSync(dir, { recursive: true, force: true });
+		await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 	});
 
 	it("net.fetch：动态授权的主机可过门控（回环拒连证明不是未授权）", async () => {

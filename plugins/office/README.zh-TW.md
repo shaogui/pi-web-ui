@@ -27,7 +27,7 @@
 - 下載校驗固定 SHA-256；取消與外掛停用傳播至閘道器請求和 Worker。執行時通過宿主資產流水線安裝。
 - 畫布會話使用獨立隨機令牌，最多 16 份，閒置 10 分鐘失效；每會話最多 8 個 WebSocket、32 個併發請求，單次上傳 6 MiB、響應 16 MiB；每會話累計上傳 32 MiB、請求正文和 Socket 傳送累計 64 MiB，佇列與等待時間有上限。
 - iframe 保持 `allow-scripts allow-downloads`，不授予同源許可權；CSP 禁止直接網路連線。瀏覽器內快取僅保留在記憶體，持久儲存通過宿主執行。
-- `PI_WEB_OFFICE_IDLE_TIMEOUT_MS` 調整休眠時間，最小 60 秒。
+- `KEEL_OFFICE_IDLE_TIMEOUT_MS` 調整休眠時間，最小 60 秒。
 
 ## 開發驗證
 

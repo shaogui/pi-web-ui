@@ -22,6 +22,14 @@ export interface ModelSwitcherOptions {
 	onSessionModelChanged?(): void;
 }
 
+/**
+ * 解析不到模型对象时的口径：解析只拿得到「有 / 没有」这一个结论（`resolveModel` 的返回面），
+ * 分不清「provider 没注册」还是「id 写错」，所以两种可能都说出来——
+ * 别把「扩展没接上」说成「模型不存在」，那会把人送去翻 models.json（#1039）。
+ */
+const missingModelMessage = (modelId: string): string =>
+	`模型不存在或供应商未注册：${modelId}（扩展注册的 provider 需对应扩展已加载）`;
+
 export interface ModelSwitchers {
 	setModel(modelId: string): Promise<void>;
 	setDefaultModel(modelId: string): Promise<void>;
@@ -59,7 +67,7 @@ export function createModelSwitchers(options: ModelSwitcherOptions): ModelSwitch
 				const parsed = parseModelId(modelId);
 				if (!parsed) throw new Error(`无效的模型 ID：${modelId}`);
 				const model = await options.resolveModel?.(parsed.provider, parsed.id);
-				if (!model) throw new Error(`模型不存在：${modelId}`);
+				if (!model) throw new Error(missingModelMessage(modelId));
 				await project()?.restoreKeyForModel(options.cwd(), modelId);
 				if (!session.setModel) throw new Error("当前会话不支持切换模型");
 				await session.setModel(model);
@@ -77,7 +85,7 @@ export function createModelSwitchers(options: ModelSwitcherOptions): ModelSwitch
 				if (!memory) throw new Error("模型记忆未接");
 				const parsed = parseModelId(modelId);
 				if (!parsed) throw new Error(`无效的模型 ID：${modelId}`);
-				if (!(await options.resolveModel?.(parsed.provider, parsed.id))) throw new Error(`模型不存在：${modelId}`);
+				if (!(await options.resolveModel?.(parsed.provider, parsed.id))) throw new Error(missingModelMessage(modelId));
 				memory.saveDefaultModel(modelId, MODEL_MEMORY_ENGINE);
 				const active = options.modelAdmin?.getActiveKeyName(parsed.provider);
 				if (active) memory.saveDefaultProviderKey(parsed.provider, active);

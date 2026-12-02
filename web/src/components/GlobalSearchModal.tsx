@@ -149,12 +149,12 @@ export function GlobalSearchModal({
 	const pluginSectionLabel = t("pluginMenuTitle");
 	const cwd = useAppField("cwd");
 	const tabs = useAppField("tabs");
-	// `search` tab 未启用的实例（PI_WEB_TABS）上，服务端会拒这两个请求，
+	// `search` tab 未启用的实例（KEEL_TABS）上，服务端会拒这两个请求，
 	// 客户端不再“发出去等一辈子”，直接说清楚（issue #980）。
 	const searchTabEnabled = !tabs || tabs.includes("search");
 	const searchTabDisabledText = isZhLocale(locale)
-		? "该页面未在此实例启用（PI_WEB_TABS）"
-		: "This tab is not enabled on this instance (PI_WEB_TABS)";
+		? "该页面未在此实例启用（KEEL_TABS）"
+		: "This tab is not enabled on this instance (KEEL_TABS)";
 	const inputRef = useRef<HTMLInputElement>(null);
 	const [query, setQuery] = useState("");
 	const deferredQuery = useDeferredValue(query);

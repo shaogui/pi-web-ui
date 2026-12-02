@@ -141,7 +141,7 @@ describe("native CLI conversation display", () => {
 	});
 	it("forwards original clipboard files while leaving ordinary text paste native for fallback presets or non-images", () => {
 		render({
-			nativeCli: { terminalId: "cli-a", config: { preset: "dsh" } },
+			nativeCli: { terminalId: "cli-a", config: { preset: "custom" } },
 			cwd: "D:\\project",
 		});
 		const file = new File(["image"], "paste.png", { type: "image/png" });

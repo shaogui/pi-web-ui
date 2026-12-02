@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { chmod, glob, lstat, mkdir, open, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { DEFAULT_DATA_DIR_NAME } from "../shared/data-dir.js";
 import { writeAtomic } from "./atomic-file.js";
 import {
 	claudeHookSettings,
@@ -159,7 +160,7 @@ export async function prepareNativeCliSessionLaunch(
 	if (!home || /[\x00-\x1f\x7f]/.test(home)) throw new Error("Invalid native CLI session home directory");
 	const join = remote ? path.posix.join : path.join;
 	const directory = remote
-		? join(home, ".pi-web", "native-cli", ref.key)
+		? join(home, DEFAULT_DATA_DIR_NAME, "native-cli", ref.key)
 		: path.resolve(ctx.dataDir, "native-cli", ref.key);
 	let eventsDirectory = join(directory, "events");
 	if (!ctx.observeOnly && remote) {
@@ -244,7 +245,7 @@ export async function prepareNativeCliSessionLaunch(
 		return file.replace(/\\/g, "/");
 	};
 
-	// One dispatcher serves every engine: the CLI inherits PI_WEB_NATIVE_CLI_KEY, so a single shared
+	// One dispatcher serves every engine: the CLI inherits KEEL_NATIVE_CLI_KEY, so a single shared
 	// hook config routes each conversation into its own spool no matter how the engine is configured.
 	let hookEnv: NodeJS.ProcessEnv | undefined;
 	let dispatcherScript: string | null = null;
@@ -321,11 +322,7 @@ export async function prepareNativeCliSessionLaunch(
 		observedId = ref.nativeId;
 		capabilities = {
 			resume:
-				config.preset === "custom"
-					? "none"
-					: config.preset === "agy" || config.preset === "dsh" || !ref.nativeId
-						? "explicit-only"
-						: "exact",
+				config.preset === "custom" ? "none" : config.preset === "agy" || !ref.nativeId ? "explicit-only" : "exact",
 			events: observationFailed ? "process" : "hooks",
 		};
 		acceptsEvents = true;
@@ -535,9 +532,6 @@ export async function prepareNativeCliSessionLaunch(
 				capabilities.events = "process";
 			}
 		}
-	} else if (config.preset === "dsh") {
-		capabilities.resume = "explicit-only";
-		if (!explicit && ref.nativeId) launchOptions.push("--resume", ref.nativeId);
 	}
 
 	if (!explicit) observedId = ref.nativeId;

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -27,7 +27,7 @@ async function gitExec(cwd: string, ...args: string[]): Promise<string> {
 }
 
 async function fixtureRepo(): Promise<{ repo: string; baseCommit: string; dataDir: string }> {
-	const root = await mkdtemp(join(tmpdir(), "handle-test-"));
+	const root = await realpath(await mkdtemp(join(tmpdir(), "handle-test-")));
 	tempDirs.push(root);
 	const repo = join(root, "repo");
 	const dataDir = join(root, "data");

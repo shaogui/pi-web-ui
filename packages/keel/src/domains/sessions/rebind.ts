@@ -143,21 +143,26 @@ export function displacePrevious(ctx: DisplaceContext, conversation: Conversatio
 export async function rebindSession(ctx: RebindContext, request: RebindRequest): Promise<RebindResult> {
 	const previousId = ctx.registry.activeId();
 	const previous = previousId ? ctx.registry.get(previousId) : undefined;
-	const candidate = ctx.createConversation({
-		cwd: request.cwd,
-		...(request.sessionFile ? { sessionFile: request.sessionFile } : {}),
-		...(request.meta?.kind ? { kind: request.meta.kind } : {}),
-		...(request.meta?.parentId ? { parentId: request.meta.parentId } : {}),
-		...(request.meta?.title ? { title: request.meta.title } : {}),
-	});
+	// 建候选密码可能是“同一份转录已有主人”的 fail-closed 抛错（`registry.add`，#1040）：
+	// 它必须在 try 里面，不然活动指针和帧都不会回滚。
+	let candidate: Conversation | undefined;
 	try {
+		candidate = ctx.createConversation({
+			cwd: request.cwd,
+			...(request.sessionFile ? { sessionFile: request.sessionFile } : {}),
+			...(request.meta?.kind ? { kind: request.meta.kind } : {}),
+			...(request.meta?.parentId ? { parentId: request.meta.parentId } : {}),
+			...(request.meta?.title ? { title: request.meta.title } : {}),
+		});
 		await request.prepare?.(candidate);
 		await ctx.sessions.ensure(candidate, request.sessionCwd ? { cwd: request.sessionCwd } : undefined);
 	} catch (error) {
 		// 真回滚：候选是唯一被碰过的东西，全部撤掉；旧对话/旧会话从没被拆过，因此仍然可用。
-		ctx.sessions.close(candidate.id);
-		retire(candidate);
-		ctx.registry.remove(candidate.id);
+		if (candidate) {
+			ctx.sessions.close(candidate.id);
+			retire(candidate);
+			ctx.registry.remove(candidate.id);
+		}
 		if (previousId) ctx.registry.activate(previousId);
 		ctx.frames.flush(true);
 		throw error;

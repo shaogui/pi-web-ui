@@ -19,7 +19,14 @@ import {
 	sanitizeNodeMaterials,
 } from "./canvas-store.js";
 import { addCustomCard, deleteCustomCard, listCustomCards, updateCustomCard } from "./canvas-cards.js";
-import type { CanvasEdge, CanvasGraph, CanvasNode, CanvasNodeRole, ServerMessage } from "../protocol.js";
+import type {
+	CanvasEdge,
+	CanvasGraph,
+	CanvasNode,
+	CanvasNodeRole,
+	CanvasRunInput,
+	ServerMessage,
+} from "../protocol.js";
 import { assertCanvasGraph } from "./canvas-validation.js";
 
 export interface CanvasToolHost {
@@ -39,7 +46,13 @@ function defaultNodeCwd(host: CanvasToolHost, p: Record<string, unknown>): strin
 }
 
 interface CanvasRuntime {
-	runAll(graph: CanvasGraph, initialPrompt?: string, runBase?: string, materials?: string[]): Promise<void>;
+	runAll(
+		graph: CanvasGraph,
+		initialPrompt?: string,
+		runBase?: string,
+		materials?: string[],
+		input?: CanvasRunInput,
+	): Promise<void>;
 	runNode(
 		graph: CanvasGraph,
 		nodeId: string,
@@ -90,6 +103,7 @@ const VALID_ROLES = new Set([
 	"cron",
 	"webhook",
 	"transform",
+	"speech",
 	"architect",
 	"planner",
 	"coder",
@@ -150,7 +164,7 @@ type CanvasAction = (typeof CANVAS_ACTIONS)[number];
 export const CANVAS_ACTION_SIGNATURE =
 	"list | get(graphId) | create_graph(title?,instruction?) | delete_graph/layout_graph/run_all(graphId,materials?)/stop_all/reset_status(graphId) | " +
 	"run_node(graphId,nodeId,materials?)/stop_node/get_log(graphId,nodeId) | steer_node(graphId,nodeId,message) | " +
-	"review_node(graphId,nodeId,decision,comment?) | add_node(graphId,title,role,instruction?,materials?) | " +
+	"review_node(graphId,nodeId,decision,comment?) | add_node(graphId,title,role,instruction?,materials?,config?) | " +
 	"update_node(graphId,nodeId,patch) | delete_node(graphId,nodeId) | " +
 	"add_edge(graphId,sourceNodeId,targetNodeId) | delete_edge(graphId,edgeId) | apply_dag(graphId,nodes,edges) | " +
 	"card_list | card_add(title,role,instruction?) | card_update(cardId,title?,role?,instruction?,patch?) | " +
@@ -167,6 +181,7 @@ const canvasSchema = Type.Object({
 	role: Type.Optional(Type.String()),
 	instruction: Type.Optional(Type.String()),
 	materials: Type.Optional(Type.Array(Type.String())),
+	config: Type.Optional(Type.Unsafe<Record<string, unknown>>({ type: "object" })),
 	nodeId: Type.Optional(Type.String()),
 	cardId: Type.Optional(Type.String()),
 	cwd: Type.Optional(Type.String({ description: "Working directory for a new node (absolute path pins a project)" })),
@@ -477,7 +492,7 @@ export function makeCanvasTool(host: CanvasToolHost, lang?: () => ServerLang): T
 						x: 80 + (graph.nodes.length % 3) * 380,
 						y: 80 + Math.floor(graph.nodes.length / 3) * 260,
 						width: 300,
-						engine: (["pi", "dsh", "codex", "claude", "durable"] as const).includes(card.engine as never)
+						engine: (["pi", "codex", "claude", "durable"] as const).includes(card.engine as never)
 							? (card.engine as CanvasNode["engine"])
 							: "pi",
 						model: card.model || graph.nodes[0]?.model || "pi/default",
@@ -512,6 +527,14 @@ export function makeCanvasTool(host: CanvasToolHost, lang?: () => ServerLang): T
 				}
 				if (action === "add_node") {
 					const role = typeof p.role === "string" && VALID_ROLES.has(p.role) ? (p.role as CanvasNodeRole) : "coder";
+					const config =
+						p.config && typeof p.config === "object" && !Array.isArray(p.config)
+							? Object.fromEntries(
+									Object.entries(p.config).filter(
+										([, value]) => value === undefined || ["string", "number", "boolean"].includes(typeof value),
+									),
+								)
+							: undefined;
 					const node: CanvasNode = {
 						id: `n_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
 						title: (typeof p.title === "string" && p.title.slice(0, 24)) || "新节点",
@@ -524,6 +547,7 @@ export function makeCanvasTool(host: CanvasToolHost, lang?: () => ServerLang): T
 						cwd: defaultNodeCwd(host, p),
 						useWorktree: false,
 						status: "idle",
+						...(config ? { config } : {}),
 						...(typeof p.instruction === "string" && p.instruction ? { instruction: p.instruction } : {}),
 						...(sanitizeNodeMaterials(p.materials).length > 0 ? { materials: sanitizeNodeMaterials(p.materials) } : {}),
 					};

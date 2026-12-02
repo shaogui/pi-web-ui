@@ -1,11 +1,11 @@
 /**
- * 引擎契约单源守卫（细则见 `docs/dsh-engine.md`「引擎分发」与 `docs/architecture-core.md`）。
+ * 引擎契约单源守卫（细则见 `docs/architecture-core.md`）。
  *
  * 判据三条：
  *   1. `DispatchSession` / `EngineService` / `TerminalManagerLike` 只声明在 `server/engine-service.ts`。
  *   2. 任何模块都不许再从 `server/index.ts` 取这三个契约——入口是装配代码，被服务模块当类型库
  *      import 会多出一条「服务 → 入口」的边，入口再 import 服务就成环，改动谁也说不清影响面。
- *   3. 五个引擎（pi / dsh / claude / codex / durable）都必须显式 `implements EngineService`，
+ *   3. 四个引擎（pi / claude+codex / durable）都必须显式 `implements EngineService`，
  *      靠 `activeEngines()` 的数组赋值做隐式检查时，失败信息只指向装配处，看不出是哪个引擎掉了。
  */
 import { readFileSync, readdirSync } from "node:fs";
@@ -62,7 +62,6 @@ describe("引擎契约单源", () => {
 	it("所有引擎都显式 implements EngineService", () => {
 		const engines: [string, string][] = [
 			["pi", "packages/keel/src/app/core-engine.ts"],
-			["dsh", "server/dsh/dsh-agent-service.ts"],
 			["claude/codex", "server/universal/universal-service.ts"],
 			["durable", "server/durable/durable-agent-service.ts"],
 		];

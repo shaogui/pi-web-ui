@@ -10,7 +10,7 @@
 - 部署位 `~/.pi-web/plugins/tunnel/`（改完源仓必须 cp 过去，文件层级：index.mjs 根 / assets/cli.mjs / client/entry.mjs）
 - 备份：`~/WorkSpace/pdd-backup/tunnel-plugin-pre-*`（历次部署前全量）
 - 路由规范：REST 挂 `/plugins-api/tunnel/`（`?token=` 鉴权）；WS 8765；SOCKS5 1080（仅 127.0.0.1）
-- token 来源：`~/.pi/secrets/com.xingshuyin.pi-web-ui.env` 的 `PI_WEB_TOKEN`
+- token 来源：`~/.pi/secrets/com.xingshuyin.pi-web-ui.env` 的 `KEEL_TOKEN`
 
 ## 已交付
 

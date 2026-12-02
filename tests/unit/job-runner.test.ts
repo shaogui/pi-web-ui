@@ -2,7 +2,10 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { JobRegistry, type JobSnapshot } from "../../server/job-runner.js";
+import {
+	CompatJobRegistry as JobRegistry,
+	type JobSnapshotCompat as JobSnapshot,
+} from "../../server/bg-tasks/index.js";
 
 const dirs: string[] = [];
 const registries: JobRegistry[] = [];
@@ -115,7 +118,10 @@ describe("JobRegistry（bash background 的进程内托管）", () => {
 		});
 		await waitFor(() => exits.length === 1, 10_000);
 		expect(exits[0].reason).toBe("timeout");
-		expect(registry.get(job.id)).toBeUndefined();
+		// 终态**留在列表里**（旧实现这里会删记录，面板因此永远只见运行中）。
+		expect(registry.get(job.id)).toMatchObject({ state: "exited", reason: "timeout" });
+		expect(registry.list()).toEqual([]);
+		expect(registry.listAll().map((j) => j.id)).toContain(job.id);
 		registry.dispose();
 	});
 
@@ -171,38 +177,24 @@ describe("JobRegistry（bash background 的进程内托管）", () => {
 		// 无监听的 write-after-end 会变成 uncaughtException，把收尾摘要和日志尾一起废掉。
 		const registry = makeRegistry();
 		const job = registry.start({
-			command: `${node} -e "console.log('ready');setInterval(()=>{},1000)"`,
+			command: `${node} -e "console.log('ready');setInterval(()=>console.log('tick'),20)"`,
 			cwd: process.cwd(),
 			timeoutSec: 0,
 		});
 		const uncaught: Error[] = [];
 		const onUncaught = (error: Error) => uncaught.push(error);
-		let record: { child: { stdout: NodeJS.ReadableStream }; stop: () => Promise<boolean> } | undefined;
+		process.on("uncaughtException", onUncaught);
 		try {
 			await waitFor(() => registry.tail(job.id).includes("ready"));
-			record = (
-				registry as unknown as {
-					jobs: Map<string, { child: { stdout: NodeJS.ReadableStream }; stop: () => Promise<boolean> }>;
-				}
-			).jobs.get(job.id);
-			expect(record).toBeTruthy();
-			// 模拟兜底 timer 强制收场
-			(registry as unknown as { finish: (r: unknown, code: number | null, reason: string) => void }).finish(
-				record,
-				null,
-				"killed",
-			);
-			process.on("uncaughtException", onUncaught);
-			try {
-				record!.child.stdout.emit("data", Buffer.from("late-line" + String.fromCharCode(10)));
-				await new Promise((resolve) => setTimeout(resolve, 100));
-			} finally {
-				process.off("uncaughtException", onUncaught);
-			}
+			await registry.killAndWait(job.id);
+			// 收场之后仍在飞的数据一律被守卫拦下：不抛、也不再写进日志。
+			await new Promise((resolve) => setTimeout(resolve, 200));
 			expect(uncaught).toEqual([]);
-			expect(readFileSync(job.logPath, "utf8")).not.toContain("late-line");
+			const log = readFileSync(job.logPath, "utf8");
+			const afterClose = log.slice(log.indexOf("[bg-task] killed"));
+			expect(afterClose).not.toContain("tick");
 		} finally {
-			await record?.stop();
+			process.off("uncaughtException", onUncaught);
 			await registry.dispose();
 		}
 	}, 30_000);

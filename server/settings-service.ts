@@ -4,7 +4,12 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { mergeQuickAskSettings, normalizeQuickAskSettings, type QuickAskSettings } from "./quick-ask-settings.js";
-import { mergeBotDraftSettings, normalizeBotDraftSettings, type BotDraftSettings } from "./bot-draft-settings.js";
+import {
+	BOT_DRAFT_DEFAULT_PROMPT,
+	mergeBotDraftSettings,
+	normalizeBotDraftSettings,
+	type BotDraftSettings,
+} from "./bot-draft-settings.js";
 import type {
 	ClientMessage,
 	QueueMode,
@@ -56,7 +61,8 @@ import {
 	normalizeDisabledAgentTools,
 	normalizeToolOnDemandList,
 } from "./tool-manager.js";
-import { normalizeToolPromptOverrides } from "./tool-prompt-overrides.js";
+import { mergeSettingsPatch } from "./settings-patch.js";
+import { commitSettingsPatch, type SettingsCommitInput } from "./settings-commit.js";
 import { resolveServerLang, type ServerLang } from "./i18n.js";
 import {
 	exportPresetVia,
@@ -254,11 +260,12 @@ export class SettingsService {
 			await this.applyRuntime();
 	}
 
-	private commitSettings(patch: Partial<ClientSettings>): void {
+	private commitSettings(patch: Partial<ClientSettings>): ClientSettings {
 		this.committingSettings = true;
 		try {
-			this.host.stateStore.saveSettings(this.host.clientId, patch);
+			const saved = this.host.stateStore.saveSettings(this.host.clientId, patch);
 			this.settings = this.host.stateStore.getSettings(this.host.clientId);
+			return saved;
 		} catch (error) {
 			this.settings = this.host.stateStore.getSettings(this.host.clientId);
 			this.host.emit({
@@ -274,7 +281,7 @@ export class SettingsService {
 	}
 
 	defaultDevNoCache(): boolean {
-		const env = process.env.PI_WEB_DEV_CACHE;
+		const env = process.env.KEEL_DEV_CACHE;
 		if (env !== undefined) return env !== "0";
 		let dir = dirname(fileURLToPath(import.meta.url));
 		for (let i = 0; i < 4; i++) {
@@ -595,6 +602,7 @@ export class SettingsService {
 				visionBridgeDefaultPrompt: SYSTEM_PROMPT,
 				scmCommitMsgDefaultPrompt: COMMITMSG_SYSTEM_PROMPT,
 				planModeDefaultPrompt: PLAN_MODE_SYSTEM_PROMPT,
+				botDraftDefaultPrompt: BOT_DRAFT_DEFAULT_PROMPT,
 				visionModels: this.collectVisionModels(),
 				disabledSkills: [...this.settings.disabledSkills],
 				disabledExtensions: [...this.settings.disabledExtensions],
@@ -669,99 +677,7 @@ export class SettingsService {
 		}
 	}
 
-	async set(partial: {
-		promptMode?: PromptMode;
-		customSystemPrompt?: string;
-		promptTemplate?: string;
-		promptOverrides?: Record<string, string>;
-		toolPromptOverrides?: Record<string, UiToolPromptOverride>;
-		disabledSkills?: string[];
-		disabledExtensions?: string[];
-		disabledAgentTools?: string[];
-		toolOnDemandTools?: string[];
-		disabledPluginTools?: string[];
-		nativeCliInheritModel?: NativeCliInheritModel;
-		terminalToolsEnabled?: boolean;
-		terminalBash?: boolean;
-		terminalBashIdleMs?: number;
-		terminalBashMaxForegroundMs?: number;
-		toolWatchdogTimeoutMs?: number;
-		readDirEnabled?: boolean;
-		bgAutoCleanupMin?: number;
-		toolLazyLoading?: boolean;
-		codemodeMode?: "on" | "only";
-		codemodeInlineBudget?: number;
-		toolApprovalEnabled?: boolean;
-		questionnaireEnabled?: boolean;
-		questionPresentation?: "queue" | "all" | "manual";
-		toolApprovalPresentation?: "queue" | "all" | "manual";
-		questionTimeoutSeconds?: number;
-		parallelReminderEnabled?: boolean;
-		goalModeEnabled?: boolean;
-		thinkingWrap?: boolean;
-		toolsWrap?: boolean;
-		toolImagesEnabled?: boolean;
-		keepRecentMessages?: number;
-		reversePagination?: boolean;
-		showForkedParentSessions?: boolean;
-		retainFinishedConversations?: boolean;
-		openRecentSessionOnProjectSwitch?: boolean;
-		devNoCache?: boolean;
-		autoReload?: boolean;
-		skillsFullText?: string[];
-		skillsCatalogMaxDesc?: number;
-		skillsCatalogShowLocation?: boolean;
-		skillsCatalogBudget?: number;
-		skillsMaxFileBytes?: number;
-		skillsFullTextMaxBytes?: number;
-		chatUploadMaxMb?: number;
-		workspaceUploadMaxMb?: number;
-		folderUploadMaxMb?: number;
-		visionBridgeEnabled?: boolean;
-		visionBridgeModel?: string | null;
-		visionBridgePromptMode?: PromptMode;
-		visionBridgePrompt?: string;
-		scmCommitMsgPromptMode?: PromptMode;
-		scmCommitMsgPrompt?: string;
-		quickAskEnabled?: QuickAskSettings["quickAskEnabled"];
-		quickAskModel?: QuickAskSettings["quickAskModel"];
-		quickAskThinking?: QuickAskSettings["quickAskThinking"];
-		botDraftModel?: BotDraftSettings["botDraftModel"];
-		botDraftThinking?: BotDraftSettings["botDraftThinking"];
-		quickAskSystemPrompt?: QuickAskSettings["quickAskSystemPrompt"];
-		quickAskExplainPrompt?: QuickAskSettings["quickAskExplainPrompt"];
-		quickAskTranslateModel?: QuickAskSettings["quickAskTranslateModel"];
-		quickAskTranslateEnabled?: QuickAskSettings["quickAskTranslateEnabled"];
-		quickAskTranslateTarget?: QuickAskSettings["quickAskTranslateTarget"];
-		quickAskTranslateStyle?: QuickAskSettings["quickAskTranslateStyle"];
-		quickAskTranslatePrompt?: QuickAskSettings["quickAskTranslatePrompt"];
-		quickAskReferenceMenus?: QuickAskSettings["quickAskReferenceMenus"];
-		quickAskConversationScope?: QuickAskSettings["quickAskConversationScope"];
-		quickAskFolderScope?: QuickAskSettings["quickAskFolderScope"];
-		planModePromptMode?: PromptMode;
-		planModePrompt?: string;
-		reviewPrompt?: string;
-		reviewDisabledSkills?: string[];
-		promptDisabled?: string[];
-		disabledPlugins?: string[];
-		uiLayout?: UiLayoutPrefs;
-		subagentDefaultModel?: string | null;
-		subagentMaxDepth?: number;
-		subagentAutoWakeMaxTurns?: number;
-		steeringMode?: QueueMode;
-		followUpMode?: QueueMode;
-		retryMaxAttempts?: number;
-		softCapTokens?: number;
-		softCapByModel?: Record<string, number>;
-		autoCompactionInstructions?: string;
-		disabledMarkers?: string[];
-		quickPhrases?: string[];
-		quickPhrasesEnabled?: boolean;
-		minimalNewChat?: boolean;
-		preserveDraftAcrossConversations?: boolean;
-	}): Promise<void> {
-		const before = this.host.stateStore.getSettings(this.host.clientId);
-		const next = structuredClone(before);
+	async set(partial: SettingsCommitInput): Promise<void> {
 		const needsReload =
 			partial.promptMode !== undefined ||
 			partial.customSystemPrompt !== undefined ||
@@ -779,280 +695,20 @@ export class SettingsService {
 			partial.questionnaireEnabled !== undefined ||
 			partial.toolPromptOverrides !== undefined ||
 			partial.toolLazyLoading !== undefined;
-		if (partial.promptMode !== undefined) next.promptMode = partial.promptMode;
-		if (partial.customSystemPrompt !== undefined) {
-			next.customSystemPrompt = partial.customSystemPrompt;
-		}
-		if (partial.promptTemplate !== undefined) {
-			next.promptTemplate = partial.promptTemplate;
-		}
-		if (partial.promptOverrides !== undefined) {
-			const overrides = { ...next.promptOverrides };
-			for (const [k, v] of Object.entries(partial.promptOverrides)) {
-				if (v && v.trim()) overrides[k] = v;
-				else delete overrides[k];
-			}
-			next.promptOverrides = overrides;
-		}
-		if (partial.promptDisabled !== undefined) next.promptDisabled = [...partial.promptDisabled];
-		if (partial.toolPromptOverrides !== undefined) {
-			const overrides = { ...next.toolPromptOverrides };
-			const normalized = normalizeToolPromptOverrides(partial.toolPromptOverrides);
-			for (const key of Object.keys(partial.toolPromptOverrides)) {
-				if (normalized[key]) overrides[key] = normalized[key];
-				else delete overrides[key];
-			}
-			next.toolPromptOverrides = normalizeToolPromptOverrides(overrides);
-		}
-		if (partial.disabledSkills !== undefined) {
-			next.disabledSkills = partial.disabledSkills;
-		}
-		if (partial.disabledExtensions !== undefined) {
-			next.disabledExtensions = partial.disabledExtensions;
-		}
-		if (partial.disabledPlugins !== undefined) {
-			next.disabledPlugins = partial.disabledPlugins;
-		}
-		if (partial.uiLayout !== undefined) {
-			next.uiLayout = normalizeUiLayout(partial.uiLayout);
-		}
-		if (partial.disabledAgentTools !== undefined) {
-			next.disabledAgentTools = normalizeDisabledAgentTools(partial.disabledAgentTools);
-		}
-		if (partial.toolOnDemandTools !== undefined) {
-			next.toolOnDemandTools = normalizeToolOnDemandList(partial.toolOnDemandTools);
-		}
-		if (partial.disabledPluginTools !== undefined) {
-			next.disabledPluginTools = normalizeDisabledPluginTools(partial.disabledPluginTools);
-		}
-		if (partial.terminalToolsEnabled !== undefined || partial.questionnaireEnabled !== undefined) {
-			next.disabledAgentTools = foldLegacyIntoDisabled(next.disabledAgentTools ?? [], {
-				terminalToolsEnabled: partial.terminalToolsEnabled,
-				questionnaireEnabled: partial.questionnaireEnabled,
-			});
-		}
-		{
-			const legacy = deriveLegacy(next.disabledAgentTools ?? []);
-			next.terminalToolsEnabled = legacy.terminalToolsEnabled;
-			next.questionnaireEnabled = legacy.questionnaireEnabled;
-		}
-		if (partial.nativeCliInheritModel !== undefined) {
-			next.nativeCliInheritModel = {
-				...before.nativeCliInheritModel,
-				...normalizeNativeCliInheritModel(partial.nativeCliInheritModel),
-			};
-		}
-		if (partial.terminalBash !== undefined) {
-			next.terminalBash = partial.terminalBash;
-		}
-		if (partial.terminalBashIdleMs !== undefined) {
-			next.terminalBashIdleMs = Math.max(0, Math.floor(partial.terminalBashIdleMs) || 0);
-		}
-		if (partial.terminalBashMaxForegroundMs !== undefined) {
-			next.terminalBashMaxForegroundMs = Math.max(0, Math.floor(partial.terminalBashMaxForegroundMs) || 0);
-		}
-		if (partial.toolWatchdogTimeoutMs !== undefined) {
-			next.toolWatchdogTimeoutMs = normalizeToolWatchdogTimeoutMs(partial.toolWatchdogTimeoutMs);
-		}
-		if (partial.readDirEnabled !== undefined) {
-			next.readDirEnabled = partial.readDirEnabled;
-		}
-		if (partial.bgAutoCleanupMin !== undefined) {
-			next.bgAutoCleanupMin = normalizeBgCleanupMinutes(partial.bgAutoCleanupMin);
-		}
-		if (partial.toolLazyLoading !== undefined) {
-			next.toolLazyLoading = partial.toolLazyLoading === true;
-		}
-		let codemodeChanged = false;
-		if (partial.codemodeMode !== undefined && partial.codemodeMode !== next.codemodeMode) {
-			next.codemodeMode = partial.codemodeMode;
-			codemodeChanged = true;
-		}
-		if (partial.codemodeInlineBudget !== undefined && partial.codemodeInlineBudget !== next.codemodeInlineBudget) {
-			next.codemodeInlineBudget = partial.codemodeInlineBudget;
-			codemodeChanged = true;
-		}
-		if (partial.toolApprovalEnabled !== undefined) {
-			next.toolApprovalEnabled = partial.toolApprovalEnabled;
-		}
-		if (partial.goalModeEnabled !== undefined) {
-			next.goalModeEnabled = partial.goalModeEnabled;
-		}
-		if (partial.parallelReminderEnabled !== undefined) {
-			next.parallelReminderEnabled = partial.parallelReminderEnabled;
-		}
-		if (partial.devNoCache !== undefined) {
-			next.devNoCache = partial.devNoCache;
-		}
-		if (partial.autoReload !== undefined) {
-			next.autoReload = partial.autoReload;
-		}
-		if (partial.thinkingWrap !== undefined) {
-			next.thinkingWrap = partial.thinkingWrap;
-		}
-		if (partial.toolsWrap !== undefined) {
-			next.toolsWrap = partial.toolsWrap;
-		}
-		if (partial.toolImagesEnabled !== undefined) {
-			next.toolImagesEnabled = partial.toolImagesEnabled;
-		}
-		if (partial.keepRecentMessages !== undefined) {
-			next.keepRecentMessages = normalizeKeepRecentMessages(partial.keepRecentMessages);
-		}
-		if (partial.reversePagination !== undefined) {
-			next.reversePagination = Boolean(partial.reversePagination);
-		}
-		if (partial.retainFinishedConversations !== undefined) {
-			next.retainFinishedConversations = Boolean(partial.retainFinishedConversations);
-		}
-		if (partial.openRecentSessionOnProjectSwitch !== undefined) {
-			next.openRecentSessionOnProjectSwitch = Boolean(partial.openRecentSessionOnProjectSwitch);
-		}
-		let sessionsFilterChanged = false;
-		if (partial.showForkedParentSessions !== undefined) {
-			const nextVal = Boolean(partial.showForkedParentSessions);
-			if (nextVal !== (next.showForkedParentSessions ?? true)) {
-				sessionsFilterChanged = true;
-			}
-			next.showForkedParentSessions = nextVal;
-		}
-		if (partial.skillsFullText !== undefined) {
-			next.skillsFullText = normalizeSkillList(partial.skillsFullText);
-		}
-		if (partial.skillsCatalogMaxDesc !== undefined) {
-			next.skillsCatalogMaxDesc = normalizeSkillsCatalogMaxDesc(partial.skillsCatalogMaxDesc);
-		}
-		if (partial.skillsCatalogShowLocation !== undefined) {
-			next.skillsCatalogShowLocation = Boolean(partial.skillsCatalogShowLocation);
-		}
-		if (partial.skillsCatalogBudget !== undefined) {
-			next.skillsCatalogBudget = normalizeSkillsCatalogBudget(partial.skillsCatalogBudget);
-		}
-		if (partial.skillsMaxFileBytes !== undefined) {
-			next.skillsMaxFileBytes = normalizeSkillsMaxFileBytes(partial.skillsMaxFileBytes);
-		}
-		if (partial.skillsFullTextMaxBytes !== undefined) {
-			next.skillsFullTextMaxBytes = normalizeSkillsFullTextMaxBytes(partial.skillsFullTextMaxBytes);
-		}
-		for (const key of ["chatUploadMaxMb", "workspaceUploadMaxMb", "folderUploadMaxMb"] as const) {
-			if (partial[key] !== undefined) next[key] = partial[key];
-		}
-		if (partial.visionBridgeEnabled !== undefined) {
-			next.visionBridgeEnabled = partial.visionBridgeEnabled;
-		}
-		if (partial.visionBridgeModel !== undefined) {
-			next.visionBridgeModel = partial.visionBridgeModel ?? null;
-		}
-		if (partial.visionBridgePromptMode !== undefined) {
-			next.visionBridgePromptMode = partial.visionBridgePromptMode;
-		}
-		if (partial.visionBridgePrompt !== undefined) {
-			next.visionBridgePrompt = partial.visionBridgePrompt;
-		}
-		if (partial.scmCommitMsgPromptMode !== undefined) {
-			next.scmCommitMsgPromptMode = partial.scmCommitMsgPromptMode;
-		}
-		if (partial.scmCommitMsgPrompt !== undefined) {
-			next.scmCommitMsgPrompt = partial.scmCommitMsgPrompt;
-		}
-		Object.assign(next, mergeQuickAskSettings(this.settings, partial));
-		Object.assign(next, mergeBotDraftSettings(this.settings, partial));
-		if (partial.planModePromptMode !== undefined) {
-			next.planModePromptMode = partial.planModePromptMode;
-		}
-		if (partial.planModePrompt !== undefined) {
-			next.planModePrompt = partial.planModePrompt;
-		}
-		if (partial.reviewPrompt !== undefined) {
-			next.reviewPrompt = partial.reviewPrompt;
-		}
-		if (partial.reviewDisabledSkills !== undefined) {
-			next.reviewDisabledSkills = partial.reviewDisabledSkills;
-		}
-		if (partial.subagentDefaultModel !== undefined) {
-			const m = partial.subagentDefaultModel?.trim() ?? "";
-			next.subagentDefaultModel = m ? m : null;
-		}
-		if (partial.questionPresentation !== undefined) {
-			if (!["queue", "all", "manual"].includes(partial.questionPresentation))
-				throw new Error("Invalid questionnaire presentation");
-			next.questionPresentation = partial.questionPresentation;
-		}
-		if (partial.toolApprovalPresentation !== undefined) {
-			if (!["queue", "all", "manual"].includes(partial.toolApprovalPresentation))
-				throw new Error("Invalid tool approval presentation");
-			next.toolApprovalPresentation = partial.toolApprovalPresentation;
-		}
-		if (partial.questionTimeoutSeconds !== undefined) {
-			const seconds = partial.questionTimeoutSeconds;
-			if (!Number.isSafeInteger(seconds) || seconds < 0 || seconds > 86400)
-				throw new Error("Question timeout must be 0–86400 seconds");
-			next.questionTimeoutSeconds = seconds;
-		}
-		if (partial.subagentMaxDepth !== undefined) {
-			const n = Math.floor(Number(partial.subagentMaxDepth));
-			next.subagentMaxDepth = Number.isFinite(n) && n > 0 ? n : 0;
-		}
-		if (partial.subagentAutoWakeMaxTurns !== undefined) {
-			next.subagentAutoWakeMaxTurns = normalizeSubagentAutoWakeMaxTurns(partial.subagentAutoWakeMaxTurns);
-		}
-		for (const key of ["steeringMode", "followUpMode"] as const) {
-			const mode = partial[key];
-			if (mode === undefined) continue;
-			if (mode !== "all" && mode !== "one-at-a-time") throw new Error(`Invalid ${key}`);
-			next[key] = mode;
-		}
-		if (partial.retryMaxAttempts !== undefined) {
-			next.retryMaxAttempts = normalizeRetryMaxAttempts(partial.retryMaxAttempts);
-		}
-		if (partial.autoCompactionInstructions !== undefined) {
-			next.autoCompactionInstructions = normalizeAutoCompactionInstructions(partial.autoCompactionInstructions);
-		}
-		if (partial.softCapTokens !== undefined || partial.softCapByModel !== undefined) {
-			if (partial.softCapTokens !== undefined) next.softCapTokens = normalizeSoftCapTokens(partial.softCapTokens);
-			if (partial.softCapByModel !== undefined) next.softCapByModel = normalizeSoftCapByModel(partial.softCapByModel);
-		}
-		if (partial.quickPhrases !== undefined) {
-			const seen = new Set<string>();
-			next.quickPhrases = (Array.isArray(partial.quickPhrases) ? partial.quickPhrases : [])
-				.map((p) => String(p).trim().slice(0, 200))
-				.filter((p) => p && !seen.has(p) && (seen.add(p), true))
-				.slice(0, 30);
-		}
-		if (partial.quickPhrasesEnabled !== undefined) {
-			next.quickPhrasesEnabled = partial.quickPhrasesEnabled;
-		}
-		if (partial.minimalNewChat !== undefined) {
-			next.minimalNewChat = partial.minimalNewChat;
-		}
-		if (partial.preserveDraftAcrossConversations !== undefined) {
-			next.preserveDraftAcrossConversations = Boolean(partial.preserveDraftAcrossConversations);
-		}
-		const patch: Partial<ClientSettings> = {};
-		for (const key of Object.keys(partial) as (keyof ClientSettings)[]) {
-			if (key in next && partial[key as keyof typeof partial] !== undefined) {
-				Object.assign(patch, { [key]: next[key] });
-			}
-		}
-		if (
-			partial.disabledAgentTools !== undefined ||
-			partial.terminalToolsEnabled !== undefined ||
-			partial.questionnaireEnabled !== undefined
-		) {
-			patch.disabledAgentTools = next.disabledAgentTools;
-			Object.assign(patch, deriveLegacy(next.disabledAgentTools ?? []));
-		}
-		this.commitSettings(patch);
-		if (codemodeChanged) this.host.applyCodemodeOverrides?.();
-		if (before.goalModeEnabled !== false && next.goalModeEnabled === false) this.host.onGoalModeDisabled?.();
+
+		const { before, after, changed } = commitSettingsPatch(this.host.stateStore, this.host.clientId, partial, {
+			save: (patch) => this.commitSettings(patch),
+		});
+
+		if (changed("codemodeMode", "codemodeInlineBudget")) this.host.applyCodemodeOverrides?.();
+		if (before.goalModeEnabled !== false && after.goalModeEnabled === false) this.host.onGoalModeDisabled?.();
 		if (partial.retryMaxAttempts !== undefined) this.host.applyRetryOverrides();
-		if (before.steeringMode !== next.steeringMode || before.followUpMode !== next.followUpMode)
-			this.host.applyQueueModes?.();
+		if (changed("steeringMode", "followUpMode")) this.host.applyQueueModes?.();
 		if (partial.softCapTokens !== undefined || partial.softCapByModel !== undefined)
 			this.host.applyCompactionOverrides();
 		if (toolGatingChanged) this.host.applyToolGating();
 		this.push();
-		if (sessionsFilterChanged) this.host.onSessionsFilterChanged?.();
+		if (changed("showForkedParentSessions")) this.host.onSessionsFilterChanged?.();
 		this.host.flushSnapshot();
 		if (needsReload) await this.applyRuntime();
 	}

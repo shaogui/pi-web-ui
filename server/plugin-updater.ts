@@ -12,8 +12,8 @@ export const BACKUP_KEEP = 3;
 const here = dirname(fileURLToPath(import.meta.url));
 
 export function resolveDefaultPkgRoot(): string | undefined {
-	if (process.env.PI_WEB_PKG_ROOT && existsSync(process.env.PI_WEB_PKG_ROOT)) {
-		return process.env.PI_WEB_PKG_ROOT;
+	if (process.env.KEEL_PKG_ROOT && existsSync(process.env.KEEL_PKG_ROOT)) {
+		return process.env.KEEL_PKG_ROOT;
 	}
 	const candidates = [resolve(here, ".."), resolve(here, "..", ".."), resolve(here, "..", "..", "..")];
 	for (const c of candidates) {

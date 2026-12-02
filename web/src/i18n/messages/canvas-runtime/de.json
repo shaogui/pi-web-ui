@@ -90,5 +90,8 @@
 	"canvas.runtime.error.duplicateNode": "Doppelte Canvas-Knoten-ID",
 	"canvas.runtime.error.missingEdgeNode": "Eine Canvas-Verbindung verweist auf einen nicht vorhandenen Knoten",
 	"canvas.runtime.error.reworkCycle": "Vorwärtszyklen im Canvas erfordern eine explizite Verbindung zur Überarbeitung",
-	"canvas.runtime.error.stale": "Canvas wurde aktualisiert. Bitte die neueste Version laden und erneut versuchen"
+	"canvas.runtime.error.stale": "Canvas wurde aktualisiert. Bitte die neueste Version laden und erneut versuchen",
+	"canvas.runtime.action.speechStarted": "Sprachknoten wird ausgeführt ({provider})…",
+	"canvas.runtime.action.speechCompleted": "Sprachknoten abgeschlossen",
+	"canvas.runtime.error.invalidRunInput": "Ungültige Zeichenflächen-Laufeingabe"
 }

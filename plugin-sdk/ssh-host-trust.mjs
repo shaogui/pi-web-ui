@@ -53,7 +53,8 @@ export function verifyKnownHosts(contents, host, port, key) {
 }
 
 function knownHostsFile() {
-	const configured = process.env.PI_WEB_SSH_KNOWN_HOSTS?.trim();
+	// KEEL_* 是规范名；PI_WEB_* 是改名前的旧名，插件可能被老配置拉起，仍认一次。
+	const configured = (process.env.KEEL_SSH_KNOWN_HOSTS ?? process.env.PI_WEB_SSH_KNOWN_HOSTS)?.trim();
 	return path.resolve(
 		configured ? configured.replace(/^~(?=[/\\])/, os.homedir()) : path.join(os.homedir(), ".ssh", "known_hosts"),
 	);
@@ -192,7 +193,7 @@ export async function createHostVerifier(host, port = 22) {
 					`若密钥已变更，须先由管理员确认轮换，再手动更新对应记录；不要盲目删除旧记录或直接信任 ssh-keyscan 输出。` +
 					` Independently verify the fingerprint with the server console/admin, then use OpenSSH ssh with StrictHostKeyChecking=ask and UserKnownHostsFile=${file} for the same host/port; accept only the verified key. ` +
 					`For rotated keys, confirm rotation before replacing the old entry. Do not trust ssh-keyscan output alone. ` +
-					`Preprovision verified OpenSSH entries in this file, or set PI_WEB_SSH_KNOWN_HOSTS to a trusted known_hosts file in the server environment. ` +
+					`Preprovision verified OpenSSH entries in this file, or set KEEL_SSH_KNOWN_HOSTS to a trusted known_hosts file in the server environment. ` +
 					`CA-only (@cert-authority) entries are not supported; provision the verified host public key.`,
 			);
 			failure.hostTrust = {

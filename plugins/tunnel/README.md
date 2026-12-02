@@ -89,7 +89,7 @@ tunnel_fetch {url: "http://myip.ipip.net"}          # 查出口设备网络的�
 tunnel_fetch {url: "http://192.168.x.1/", timeout: 5}  # 探测出口设备所在内网的网关
 ```
 
-**设备指挥（控制通道，REST 均带 ?token=PI_WEB_TOKEN）**：
+**设备指挥（控制通道，REST 均带 ?token=KEEL_TOKEN）**：
 
 ```
 POST /plugins-api/tunnel/device/task  {id, prompt, tools:"read,grep", timeoutS:600}   # 设备端 pi 裸执行
@@ -105,7 +105,7 @@ POST /plugins-api/tunnel/device/hw    {id}                                      
 
 - **SOCKS5 出口**：仅监听 `127.0.0.1`，宿主本机之外的外部进程不可访问。
 - **WS 隧道接入鉴权**：WS 隧道（`:wsPort`）端点（`/agent`、`/cli`、`/status`）强制要求隧道自身令牌（`?token=`，基于 SHA-256 的常时时间比较防时序侧信道）。
-- **面板路由与令牌防泄露**：面板路由（`/plugins-api/tunnel/*`）受宿主鉴权（`PI_WEB_TOKEN`）保护。当宿主未设置 `PI_WEB_TOKEN` 时，`/status` 下发的隧道令牌会自动脱敏（防止 frp 等反代公网暴露未设宿主口令时凭证全链路裸奔）。
+- **面板路由与令牌防泄露**：面板路由（`/plugins-api/tunnel/*`）受宿主鉴权（`KEEL_TOKEN`）保护。当宿主未设置 `KEEL_TOKEN` 时，`/status` 下发的隧道令牌会自动脱敏（防止 frp 等反代公网暴露未设宿主口令时凭证全链路裸奔）。
 - **连接与指令隔离**：SOCKS 数据传输、控制指令（`ctrl-resp` 使用高熵随机 UUID）、Mesh 异步回包均强制绑定目标设备 `aid`，阻断多设备环境下的跨设备伪造、抢答或 SOCKS 劫持。
 - **能力模型与任务硬闸门**：远程任务通道（`/device/task`）与文件读写均受设备能力（`fsRead`、`fsWrite`）在面板、服务端与 CLI 三层硬闸门约束。当设备 `fsWrite=false` 时，严禁下发任何写/执行类工具（`bash,edit,write`）；`/fs/browse` 目录浏览限定在用户主目录或挂载存储卷，禁止枚举系统敏感根目录。
 - **传输安全与凭据落地风险（重要）**：

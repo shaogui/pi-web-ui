@@ -2,6 +2,8 @@
  * 单测分层：哪些文件属于「重型集成」，默认 `npm test` 不跑。
  *
  * 判据只有一条：实测耗时 ≥60s（本机 Windows 12C/24T、maxWorkers=4 的稳态基线）。
+ * 例外：真起 ssh 握手 / pty 子进程的文件——它们自己很快，但在 8 fork 满载时会因为握手与 pty 读
+ * 拖过内部等待预算而假红，所以也归到串行池（`remote-ssh-integration`）。
  * 这些文件的成本不在断言，而在真跑 git 子进程 / 真起 Hub HTTP / 真执行验证命令，
  * 单条用例 15–35s 是常态，且在同一 worker 池里会把彼此拉长 2–3×（实测 8 worker 下有
  * 用例从 30s 膨胀到 83s 并撞超时）。所以它们单独成池、单独命令，串行跑反而更稳。
@@ -18,6 +20,8 @@ export const HEAVY_SUITE = [
 	"tests/unit/device-hub-integration.test.ts",
 	"tests/unit/task-workspace.test.ts",
 	"tests/unit/canvas-workspace.test.ts",
+	// 真 ssh2 服务端 + 真 ssh 客户端 + node-pty：满载时握手会拖过内部预算，串行池里才稳。
+	"tests/unit/remote-ssh-integration.test.ts",
 ];
 
 /** 重型池的硬性上限：这些用例靠子进程与 fsync 吃饭，再抬并发只会互相拖累（实测 8 worker 即破预算）。 */

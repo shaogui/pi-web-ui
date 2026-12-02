@@ -32,8 +32,8 @@ function contained(candidate, root) {
 export function safeWorkspacePath(absPath, cwd) {
 	if (!path.isAbsolute(absPath) || !path.isAbsolute(cwd)) throw new TypeError("Absolute paths required");
 	const absolute = path.resolve(absPath);
-	if (!contained(absolute, path.resolve(cwd))) throw workspaceError();
 	const root = fs.realpathSync(cwd);
+	if (!contained(absolute, path.resolve(cwd)) && !contained(absolute, root)) throw workspaceError();
 	let ancestor = absolute;
 	const suffix = [];
 	for (;;) {

@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { sleep } from "./async-utils.js";
+import { resolveDefaultDataDir } from "../shared/data-dir.js";
 import { chmodSync, existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
@@ -31,6 +32,7 @@ import {
 	loadCommands as keelLoadCommands,
 	saveCommandsFile as keelSaveCommandsFile,
 } from "../packages/keel/src/commands-file.js";
+import { isInsideRoots, realPathOrNearest } from "../packages/keel/src/path-boundary.js";
 import { armDelay } from "./plugin-schedule.js";
 import {
 	getGlobalRemoteSshService,
@@ -45,7 +47,7 @@ export interface CommandsFile {
 
 export function commandsFilePath(workspaceRoot: string): string {
 	if (isRemoteWorkspaceUri(workspaceRoot)) {
-		const dataDir = process.env.PI_WEB_DATA_DIR || join(homedir(), ".pi-web");
+		const dataDir = resolveDefaultDataDir();
 		return join(resolveWorkspaceSessionDir(dataDir, workspaceRoot), ".pi", "commands.json");
 	}
 	return join(workspaceRoot, ".pi", "commands.json");
@@ -139,12 +141,12 @@ const MAX_INPUT = 64 * 1024;
 const MAX_ID = 80;
 
 export function terminalIdleNotifyMs(): number {
-	const raw = Number(process.env.PI_WEB_TERMINAL_IDLE_MS);
+	const raw = Number(process.env.KEEL_TERMINAL_IDLE_MS);
 	return Number.isFinite(raw) && raw >= 0 ? raw : 15_000;
 }
 
 export function terminalIdleNotifyLines(): number {
-	const raw = Number(process.env.PI_WEB_TERMINAL_IDLE_LINES);
+	const raw = Number(process.env.KEEL_TERMINAL_IDLE_LINES);
 	const n = Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 10;
 	return Math.max(1, Math.min(n, 500));
 }
@@ -499,8 +501,8 @@ export function queryTerminalOutput(
 
 export function stripAnsi(s: string): string {
 	return s
-		.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
-		.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+		.replace(/\x1b[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+		.replace(/\x1b\[[0-9:;<=>?]*[ -/]*[@-~]/g, "")
 		.replace(/\x1b[@-_]/g, "")
 		.replace(/\r(?!\n)/g, "");
 }
@@ -518,7 +520,7 @@ function bashArgs(shell: string): string[] {
 
 function resolveShell(): { shell: string; args: string[] } {
 	if (isWindows) {
-		const explicit = process.env.PI_WEB_SHELL;
+		const explicit = process.env.KEEL_SHELL;
 		if (explicit) return { shell: explicit, args: bashArgs(explicit) };
 		const she = process.env.SHELL;
 		if (she && existsSync(she)) return { shell: she, args: bashArgs(she) };
@@ -530,7 +532,7 @@ function resolveShell(): { shell: string; args: string[] } {
 		]) {
 			if (cand && existsSync(cand)) return { shell: cand, args: ["-i"] };
 		}
-		const busybox = join(homedir(), ".pi-web", "bin", "bash.exe");
+		const busybox = join(resolveDefaultDataDir(), "bin", "bash.exe");
 		if (existsSync(busybox)) return { shell: busybox, args: ["-i"] };
 		return { shell: process.env.COMSPEC || "powershell.exe", args: [] };
 	}
@@ -539,7 +541,7 @@ function resolveShell(): { shell: string; args: string[] } {
 
 function resolveBashShell(): { shell: string; args: string[] } {
 	if (isWindows) {
-		const explicit = process.env.PI_WEB_SHELL;
+		const explicit = process.env.KEEL_SHELL;
 		if (explicit && existsSync(explicit)) return { shell: explicit, args: ["-i"] };
 		const she = process.env.SHELL;
 		if (she && existsSync(she) && she.toLowerCase().includes("bash")) return { shell: she, args: ["-i"] };
@@ -551,7 +553,7 @@ function resolveBashShell(): { shell: string; args: string[] } {
 		]) {
 			if (cand && existsSync(cand)) return { shell: cand, args: ["-i"] };
 		}
-		const busybox = join(homedir(), ".pi-web", "bin", "bash.exe");
+		const busybox = join(resolveDefaultDataDir(), "bin", "bash.exe");
 		if (existsSync(busybox)) return { shell: busybox, args: ["-i"] };
 	}
 	const she = process.env.SHELL;
@@ -852,7 +854,11 @@ export class TerminalManager {
 				const config = validateNativeCliConfig(opts.nativeCli);
 				if (config.keepAlive && !remote) throw new Error("CLI keep-alive requires an SSH workspace");
 				const safeCwd = this.safeCwd(cwd || fallbackCwd);
-				if (!safeCwd) throw new Error("Terminal cwd must be inside the current workspace");
+				if (!safeCwd) {
+					throw new Error(
+						`Terminal cwd must be inside the current workspace (cwd=${cwd || fallbackCwd}, root=${this.workspaceRoot})`,
+					);
+				}
 				const remoteService = remote ? getGlobalRemoteSshService() : null;
 				const persistentRef = config.keepAlive ? this.nativeCliRuntime?.reference?.(id) : void 0;
 				let observeOnly = false;
@@ -1627,12 +1633,19 @@ export class TerminalManager {
 			return `ssh://${root.username}@${root.host}:${root.port}${joined}`;
 		}
 		try {
-			const root = realpathSync(resolve(this.workspaceRoot));
-			const candidate = realpathSync(isAbsolute(raw) ? resolve(raw) : resolve(root, raw));
-			const rel = relative(root, candidate);
-			if (rel === "" || (!rel.startsWith(".." + sep) && rel !== ".." && !isAbsolute(rel))) {
-				return candidate;
+			const rootRaw = String(this.workspaceRoot ?? "").trim();
+			if (!rootRaw) return null;
+			const root = realpathSync(resolve(rootRaw));
+			const targetRaw = String(raw ?? "").trim();
+			const target = targetRaw ? (isAbsolute(targetRaw) ? resolve(targetRaw) : resolve(root, targetRaw)) : root;
+			if (isInsideRoots(target, [root], root)) {
+				try {
+					return realpathSync(target);
+				} catch {
+					return realPathOrNearest(target);
+				}
 			}
+			console.warn(`[terminals] safeCwd rejected: cwd=${targetRaw || "(empty)"}, root=${this.workspaceRoot}`);
 		} catch {}
 		return null;
 	}

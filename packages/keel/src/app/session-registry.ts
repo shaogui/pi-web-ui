@@ -20,6 +20,8 @@ export interface SessionRegistryOptions {
 	uiContextOf?(conversation: Conversation): unknown;
 	onOpened?(conversation: Conversation, opened: OpenedSession): void;
 	onClosed?(conversationId: string): void;
+	onTransferred?(sourceRegistry: SessionRegistry, sourceId: string, targetId: string): void;
+	onSessionFile?(conversation: Conversation, sessionFile: string): void;
 	/** 注册表把所有会话都关掉之后（客户端断开）：长生命周期的订阅在这里收口。 */
 	onCloseAll?(): void;
 	/** 门控重放（计划/审查者模式拨开关之后）：活动集的写口在 app 层，注册表只负责转发。 */
@@ -41,6 +43,8 @@ export class SessionUnavailableError extends Error {
  */
 export class SessionRegistry {
 	private readonly byConversation = new Map<string, OpenedSession>();
+	private readonly inFlight = new Map<string, Promise<OpenedSession>>();
+	private disposed = false;
 	private readonly options: SessionRegistryOptions;
 	/** 提示词覆写端口（宿主渲染正文）：缺省 = 内核不改提示词。 */
 	private promptRender: PromptRenderHost | undefined;
@@ -78,14 +82,31 @@ export class SessionRegistry {
 		if (this.byConversation.has(targetId)) return undefined;
 		other.byConversation.delete(sourceId);
 		this.byConversation.set(targetId, opened);
+		this.options.onTransferred?.(other, sourceId, targetId);
 		return opened;
 	}
 
 	async ensure(conv: Conversation, options?: { cwd?: string }): Promise<OpenedSession> {
 		const existing = this.byConversation.get(conv.id);
 		if (existing) return existing;
-		if (!conv.acceptsTurns) throw new SessionUnavailableError(conv.id, `phase ${conv.phase}`);
+		const pending = this.inFlight.get(conv.id);
+		if (pending) return pending;
+		const promise = this.openAndRegister(conv, options).finally(() => {
+			if (this.inFlight.get(conv.id) === promise) this.inFlight.delete(conv.id);
+		});
+		this.inFlight.set(conv.id, promise);
+		return promise;
+	}
+
+	private async openAndRegister(conv: Conversation, options?: { cwd?: string }): Promise<OpenedSession> {
+		if (this.disposed || !conv.acceptsTurns) {
+			throw new SessionUnavailableError(conv.id, this.disposed ? "disposed" : `phase ${conv.phase}`);
+		}
 		await this.options.prepare?.(conv);
+		if (this.disposed || !conv.acceptsTurns) {
+			this.options.onClosed?.(conv.id);
+			throw new SessionUnavailableError(conv.id, this.disposed ? "disposed" : `phase ${conv.phase}`);
+		}
 		const opened = await openTurnSession({
 			// 远程工作区的 SDK 会话目录与 cwd 分离（`cwd` 是 URI，会话落本地镜像目录）。
 			cwd: options?.cwd ?? conv.meta.cwd,
@@ -101,15 +122,35 @@ export class SessionRegistry {
 			// 模板子代理（`kind: "subagent"`）的提示词完全由 loader 的模板槽位决定，组合模板不接进去
 			// （老实现 `pi-webui-persona` 钩子里的 `if (apply) return undefined` 同一语义）。
 			...(this.promptRender && conv.meta.kind !== "subagent"
-				? { promptRender: { ...this.promptRender, conversationId: conv.id } }
+				? {
+						promptRender: {
+							...this.promptRender,
+							conversationId: conv.id,
+							botId: () => conv.meta.botId,
+						},
+					}
 				: {}),
 		});
-		if (opened.sessionFile && opened.sessionFile !== conv.meta.sessionFile) conv.setSessionFile(opened.sessionFile);
+		if (this.disposed || !conv.acceptsTurns) {
+			opened.dispose();
+			this.options.onClosed?.(conv.id);
+			throw new SessionUnavailableError(conv.id, this.disposed ? "disposed" : `phase ${conv.phase}`);
+		}
+		if (opened.sessionFile && opened.sessionFile !== conv.meta.sessionFile) {
+			conv.setSessionFile(opened.sessionFile);
+			this.options.onSessionFile?.(conv, opened.sessionFile);
+		}
 		try {
 			if (this.options.bindBotSession) await this.options.bindBotSession(conv, opened);
 		} catch (error) {
 			opened.dispose();
+			this.options.onClosed?.(conv.id);
 			throw error;
+		}
+		if (this.disposed || !conv.acceptsTurns) {
+			opened.dispose();
+			this.options.onClosed?.(conv.id);
+			throw new SessionUnavailableError(conv.id, this.disposed ? "disposed" : `phase ${conv.phase}`);
 		}
 		this.byConversation.set(conv.id, opened);
 		this.options.onOpened?.(conv, opened);
@@ -128,6 +169,7 @@ export class SessionRegistry {
 	}
 
 	closeAll(): void {
+		this.disposed = true;
 		for (const id of this.byConversation.keys()) this.close(id);
 		this.options.onCloseAll?.();
 	}

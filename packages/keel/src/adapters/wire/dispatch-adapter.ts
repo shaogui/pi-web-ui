@@ -1,6 +1,6 @@
 import type { DispatchSession } from "../../engine-service.js";
 import { CoreEngineNotReadyError } from "../../contracts/core-engine-errors.js";
-import { DISPATCH_SURFACE, type DispatchSessionMember } from "./dispatch-surface.js";
+import { DISPATCH_OPTIONAL_MEMBERS, DISPATCH_SURFACE, type DispatchSessionMember } from "./dispatch-surface.js";
 
 export type DispatchHandler = (...args: never[]) => unknown;
 
@@ -18,8 +18,14 @@ export type DispatchHandlers = Pick<DispatchSession, NonFunctionMember> &
 
 export type DispatchValueMembers = Pick<DispatchSession, NonFunctionMember>;
 
+const OPTIONAL_MEMBER_SET = new Set<string>(DISPATCH_OPTIONAL_MEMBERS);
+
 function isValueMember(member: DispatchSessionMember): member is NonFunctionMember {
 	return (DISPATCH_VALUE_MEMBERS as readonly string[]).includes(member);
+}
+
+function isOptionalMember(member: DispatchSessionMember): boolean {
+	return OPTIONAL_MEMBER_SET.has(member);
 }
 
 function notImplemented(member: DispatchSessionMember): never {
@@ -44,7 +50,14 @@ export function createDispatchSurfaceAdapter(
 	}
 	for (const member of DISPATCH_SURFACE) {
 		if (isValueMember(member)) continue;
-		surface[member] = handlers[member] ?? (() => notImplemented(member));
+		const handler = handlers[member];
+		if (handler !== undefined) {
+			surface[member] = handler;
+		} else if (!isOptionalMember(member)) {
+			// 必需成员未接入时 fail-closed；可选成员（DISPATCH_OPTIONAL_MEMBERS）保持 undefined，
+			// 让调用方的 `cs.opt?.()` / `if (cs.opt)` 按能力探测语义正常工作。
+			surface[member] = () => notImplemented(member);
+		}
 	}
 	return surface as unknown as DispatchSession;
 }

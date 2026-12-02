@@ -21,7 +21,7 @@ let context: NativeCliReferenceContext;
 
 beforeEach(() => {
 	root = mkdtempSync(join(tmpdir(), "pi-native-cli-references-"));
-	vi.stubEnv("PI_WEB_DATA_DIR", root);
+	vi.stubEnv("KEEL_DATA_DIR", root);
 	context = {
 		clientId: "reference-client",
 		settings: { chatUploadMaxMb: 1 },

@@ -41,13 +41,13 @@ describe("subagents tools", () => {
 		expect(computeWaitCapMs(100_000)).toBe(80_000);
 		expect(computeWaitCapMs(2_000)).toBe(5_000);
 
-		const oldEnv = process.env.PI_WEB_SUBAGENT_WAIT_CAP_SECONDS;
+		const oldEnv = process.env.KEEL_SUBAGENT_WAIT_CAP_SECONDS;
 		try {
-			process.env.PI_WEB_SUBAGENT_WAIT_CAP_SECONDS = "120";
+			process.env.KEEL_SUBAGENT_WAIT_CAP_SECONDS = "120";
 			expect(computeWaitCapMs(1000_000)).toBe(120_000);
 		} finally {
-			if (oldEnv === undefined) delete process.env.PI_WEB_SUBAGENT_WAIT_CAP_SECONDS;
-			else process.env.PI_WEB_SUBAGENT_WAIT_CAP_SECONDS = oldEnv;
+			if (oldEnv === undefined) delete process.env.KEEL_SUBAGENT_WAIT_CAP_SECONDS;
+			else process.env.KEEL_SUBAGENT_WAIT_CAP_SECONDS = oldEnv;
 		}
 	});
 
@@ -1165,24 +1165,24 @@ describe("active subagent quota & retention decoupling (issue #589)", () => {
 		expect(snapDone.state).toBe("done");
 	});
 
-	it("getMaxSubagents 默认返回 MAX_SUBAGENTS (16)，支持 PI_WEB_MAX_SUBAGENTS 覆盖", () => {
-		const prev = process.env.PI_WEB_MAX_SUBAGENTS;
+	it("getMaxSubagents 默认返回 MAX_SUBAGENTS (16)，支持 KEEL_MAX_SUBAGENTS 覆盖", () => {
+		const prev = process.env.KEEL_MAX_SUBAGENTS;
 		try {
-			delete process.env.PI_WEB_MAX_SUBAGENTS;
+			delete process.env.KEEL_MAX_SUBAGENTS;
 			expect(getMaxSubagents()).toBe(MAX_SUBAGENTS);
 			expect(getMaxSubagents()).toBe(16);
 
-			process.env.PI_WEB_MAX_SUBAGENTS = "32";
+			process.env.KEEL_MAX_SUBAGENTS = "32";
 			expect(getMaxSubagents()).toBe(32);
 
-			process.env.PI_WEB_MAX_SUBAGENTS = "0";
+			process.env.KEEL_MAX_SUBAGENTS = "0";
 			expect(getMaxSubagents()).toBe(16);
 
-			process.env.PI_WEB_MAX_SUBAGENTS = "invalid";
+			process.env.KEEL_MAX_SUBAGENTS = "invalid";
 			expect(getMaxSubagents()).toBe(16);
 		} finally {
-			if (prev === undefined) delete process.env.PI_WEB_MAX_SUBAGENTS;
-			else process.env.PI_WEB_MAX_SUBAGENTS = prev;
+			if (prev === undefined) delete process.env.KEEL_MAX_SUBAGENTS;
+			else process.env.KEEL_MAX_SUBAGENTS = prev;
 		}
 	});
 });

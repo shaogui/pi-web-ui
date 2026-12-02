@@ -19,31 +19,12 @@ export const DEFAULT_PI_CAPABILITIES: Readonly<AgentEngineCapabilities> = Object
 	ephemeralChat: true,
 });
 
-export const DEFAULT_DSH_CAPABILITIES: Readonly<AgentEngineCapabilities> = Object.freeze({
-	remoteSsh: false,
-	sandboxes: false,
-	workspaceRoots: false,
-	conversationRef: false,
-	pageRef: false,
-	presentFiles: false,
-	planMode: false,
-	delegateMode: false,
-	subagents: false,
-	toolPromptOverride: false,
-	lazyTools: false,
-	softCap: false,
-	treeFork: false,
-	messageEdit: false,
-	steer: false,
-	ephemeralChat: false,
-});
-
 export const DEFAULT_UNIVERSAL_CAPABILITIES: Readonly<AgentEngineCapabilities> = Object.freeze({
 	remoteSsh: false,
 	sandboxes: false,
 	workspaceRoots: false,
 	conversationRef: false,
-	pageRef: false,
+	pageRef: true,
 	presentFiles: false,
 	planMode: false,
 	delegateMode: false,

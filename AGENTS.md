@@ -1,5 +1,5 @@
 <!-- prettier-ignore-start -->
-# AGENTS.md — pi-web-ui 关键功能 → 事实源 → 文档
+# AGENTS.md — keel 关键功能 → 事实源 → 文档
 
 > **本文件只做映射与索引，不写细则**：想知道某块能力怎么改、有哪些禁令，按下表去读 `docs/` 对应文档。
 > 新规则请写进对应 `docs/`（红线细则执行 [`docs/agent-rules.md`](docs/agent-rules.md)），**不要再往本文件堆段落**——体积与死链由 `tests/unit/agents-md.test.ts` 守卫。
@@ -15,6 +15,7 @@ pi 编码智能体（`@earendil-works/pi-coding-agent` SDK）的 Web 聊天界�
 | 功能 | 事实源文件（★=唯一单源） | 文档 |
 | --- | --- | --- |
 | **文档总索引**（主题 / 权重 / 按场景阅读路线） | — | [`docs/README.md`](docs/README.md) |
+| **CLI 短命令 / 服务生命周期 / 自升级** | `bin/keel.mjs`★ · `bin/lib/cli-upgrade.mjs`★ | [`deployment.md`](docs/deployment.md#cli) |
 | 快照驱动 / 出帧闸 / 协议单源 / 多对话并发 | `server/snapshot-channel.ts`★ · `packages/keel/src/protocol.ts`★ · `packages/keel/src/engine-service.ts`★ · `packages/keel/src/app/core-engine.ts` · `web/src/app-globals.ts` · `web/src/types.ts`（shim） | [`architecture-core.md`](docs/architecture-core.md) |
 | 侧栏会话排序 / 用户发送置顶 / 对话↔历史行归属与身份 | `web/src/conversation-order.ts`★ · `packages/keel/src/conversation-rows.ts`★ · `web/src/session-identity.ts`★ · `web/src/components/LeftPanel.tsx` · `web/src/use-chat.ts` | [`architecture-ui.md`](docs/architecture-ui.md#侧栏历史会话加载) |
 | 安全边界（loopback/Origin/Cookie/appUrl/口令落盘与限速） | `server/index.ts` · `server/auth-cookie.ts` · `server/server-config.ts` · `server/auth-throttle.ts`★ | [`architecture-core.md`](docs/architecture-core.md) · [`agent-rules.md`](docs/agent-rules.md#一通信协议与数据安全) |
@@ -22,7 +23,7 @@ pi 编码智能体（`@earendil-works/pi-coding-agent` SDK）的 Web 聊天界�
 | 前端 HTTP 请求（URL + 口令 + 失败回执） | `web/src/api-client.ts`★（`requestJson` / `apiFetch` / `readApiFailure`） · `web/src/base-url.ts` · `web/src/auth-token.ts` | [`architecture-ui.md`](docs/architecture-ui.md#http-请求websrcapi-clientts-单源) |
 | 安静模式（只显示每轮最终回复 / 折叠与零痕迹） | `web/src/quiet-fold.ts`★ · `web/src/quiet-mode.ts`★ · `web/src/components/MessageList.tsx` · `web/src/components/SettingsModal.tsx` | [`architecture-ui.md`](docs/architecture-ui.md#安静模式issue-956) |
 | 随手问 / 选中文字解释 | `server/quick-ask.ts` · `web/src/quick-ask.ts` · `web/src/components/QuickAskPopover.tsx` | [`architecture-ui.md`](docs/architecture-ui.md#随手问独立小窗) |
-| 系统提示词组装 / 设置保存回执 | `server/prompt-composer.ts`★ · `server/prompt-base-store.ts`★ · `web/src/settings-sync.ts`★ | [`architecture-system-prompt.md`](docs/architecture-system-prompt.md) |
+| 系统提示词组装 / 设置保存回执 | `server/prompt-composer.ts`★ · `server/prompt-base-store.ts`★ · `server/global-prompt-files.ts` · `web/src/settings-sync.ts`★ | [`architecture-system-prompt.md`](docs/architecture-system-prompt.md) |
 | 工具开关 / 工具提示词 / 内置工具覆盖 | `server/tool-manager.ts`★ · `server/tool-prompts.ts`★ · `packages/keel/src/tool-overrides.ts` · `server/bash-timeout.ts`（默认超时单源） | [`agent-rules.md`](docs/agent-rules.md#二工具定义与提示词规范) · [`tool-context-budget.md`](docs/tool-context-budget.md) |
 | 上下文预算 / 延迟加载 / 证据外置 | `server/soft-cap.ts` · `server/request-context.ts` · `server/evidence-tool-hooks.ts` · `server/context-recovery.ts` | [`tool-context-budget.md`](docs/tool-context-budget.md) |
 | **完整性单源** | `packages/keel/src/versioned-doc.ts`★ · `server/web-build.ts`★ | [`agent-rules.md`](docs/agent-rules.md#四架构与运行态约束) · [`architecture-kernel.md`](docs/architecture-kernel.md#31-界面资源缺失) |
@@ -40,7 +41,7 @@ pi 编码智能体（`@earendil-works/pi-coding-agent` SDK）的 Web 聊天界�
 | 手机 App / 多设备切换 / 原生通知 | `mobile/` · `web/src/mobile-runtime.ts` · `server/mobile-push.ts` · `server/device-center/hub-mobile.ts` | [`mobile.md`](docs/mobile.md) |
 | 终端 PTY / 原生 CLI / bash 接管 / SCM | `server/terminals.ts` · `server/terminal-query.ts`（终端查询/回话单源） · `server/native-cli.ts` · `packages/keel/src/engine-catalog.ts`★ · `server/engine-cli.ts` · `web/src/components/NativeCliPanel.tsx` · `web/src/components/BottomDock.tsx` · `web/src/components/TerminalPanel.tsx` · `web/src/components/SCMPanel.tsx` | [`architecture-terminal.md`](docs/architecture-terminal.md) |
 | 终端右键引用（终端 / 输出文字） | `web/src/terminal-quote.ts`★ · `web/src/components/TerminalPanel.tsx`（标签/输出两处右键） · `web/src/components/TerminalContextMenu.tsx` · `server/attachments.ts`（`mode: "terminal"` → `<terminal-ref>`） · `server/terminals.ts`（`resolveExternal` 只读读用户标签） | [`architecture-terminal.md`](docs/architecture-terminal.md#终端右键引用终端对象与引用输出文字) |
-| 命令执行防卡死 / 硬超时 / 后台托管 / Windows 批处理 shim 解析 | `server/job-runner.ts`★（`bash({background:true})` job）· `scripts/safe-exec.mjs`（源码仓库 / CI 执行器）· `server/process-utils.ts` · `server/command-spawn.ts` | [`development.md`](docs/development.md#命令执行防卡死) · [`agent-rules.md`](docs/agent-rules.md#七终端命令执行防卡死) |
+| 命令执行防卡死 / 硬超时 / 后台托管 / Windows 批处理 shim 解析 | `server/bg-tasks/`★（后台托管单源）· `scripts/safe-exec.mjs`（源码仓库 / CI 执行器）· `server/process-utils.ts` · `server/command-spawn.ts` | [`development.md`](docs/development.md#命令执行防卡死) · [`agent-rules.md`](docs/agent-rules.md#七终端命令执行防卡死) |
 | 附件 / 图片预览 / OCR / 标注 / 系统截图 | `server/file-save.ts` · `web/src/components/ImageLightbox.tsx` · `plugins/image-ocr/` · `server/system-screenshot.ts` · `server/system-screenshot-macos.ts` | [`architecture-attachments.md`](docs/architecture-attachments.md) |
 | 插件体系 / UI 插槽 / MCP 项目运行态 | `server/plugins.ts` · `web/src/ui-slots.ts`★ · `server/mcp-project-runtime.ts` · `server/command-spawn.ts` | [`architecture-plugins.md`](docs/architecture-plugins.md) · [`architecture-plugin-ui.md`](docs/architecture-plugin-ui.md) · [`architecture-plugin-host-api.md`](docs/architecture-plugin-host-api.md) |
 | 插件物化 / 状态目录 | `server/plugin-paths.ts`★ · `server/plugin-materialize.ts`★ · `server/fs-copy.ts`★ | [`architecture-plugins.md`](docs/architecture-plugins.md#插件目录代码是纯缓存状态独立存放plugin-pathsts--plugin-materializets) |
@@ -48,12 +49,11 @@ pi 编码智能体（`@earendil-works/pi-coding-agent` SDK）的 Web 聊天界�
 | 子代理 / 对话通信 / 工作树 / 过户 | `packages/keel/src/subagents.ts` · `server/conversation-identity.ts` · `#take_over_conversation` | [`architecture-runtime.md`](docs/architecture-runtime.md) · [`architecture-core.md`](docs/architecture-core.md) · [`root-cause-boundaries.md`](docs/root-cause-boundaries.md) |
 | 目标模式 2.0 / 委派 / 计划模式 | `server/goal-service.ts` · `packages/keel/src/delegate-mode.ts` · `packages/keel/src/plan-mode.ts` | [`goal-conversation-design.md`](docs/goal-conversation-design.md) · [`agent-rules.md`](docs/agent-rules.md#四架构与运行态约束) |
 | 无人值守 / 常驻执行者 / `alwaysOn` 插件 | `server/background-executors.ts`★ · `server/plugins.ts` · `manifest.alwaysOn` | [`unattended-operation.md`](docs/unattended-operation.md) |
-| DSH 预设 / 问卷 / 底栏统计 | `server/dsh-*.ts` · `server/dsh/dsh-usage.ts` | [`dsh-engine.md`](docs/dsh-engine.md) |
 | 沙盒工作区 | `docs/architecture-sandbox.md` 列出的执行会话身份链 | [`architecture-sandbox.md`](docs/architecture-sandbox.md) |
 | 设备中心 / 群组 Bot / 远程桌面 / 文件同步 | `server/device-center/`（`hub-conversations.ts` · `task-recovery.ts` · `desktop*.ts`） | [`device-center.md`](docs/device-center.md) · [`device-collaboration.md`](docs/device-collaboration.md) · [`device-desktop.md`](docs/device-desktop.md) |
 | **Bot 独立化 / 私聊** | `server/device-center/bot-chat.ts`★（私聊=普通对话+会话级 Bot 能力）· `server/bot-draft-runner.ts`（一句话→草案）· `web/src/bot-create.ts`（＋新建入口）· `web/src/bot-import.ts`（导入）· `packages/keel/src/app/core-engine.ts` · `server/device-center/local.ts`★（房间引擎本机：`roomConfig()` / `bot-panel`）· `server/device-center/bots.ts`★（`LOCAL_BOT_SCOPE` 机器作用域）· `server/device-center/local-task-bridge.ts`★（本机直调）· `server/device-center/bot-memory.ts`★ · `server/device-center/direct-rooms.ts`（仅 legacy 清理/校验）· `web/src/bot-chat.ts`（`openBotChat`）· `web/src/components/BotEditDialog.tsx`· `web/src/components/AgentBotsSection.tsx`· `web/src/bot-reference.ts` | [`agent-bot-design.md`](docs/agent-bot-design.md) |
 | Hub 在线升级 / 发布包验收 | `bin/hub-upgrade.mjs`★ · `server/device-center/hub-upgrade.ts` · `tests/hub-upgrade-release-test.mjs` | [`device-center.md`](docs/device-center.md#hub-在线升级) · [`release.md`](docs/release.md#hub-发布包升级验收) |
-| 画布协同（版本 / 运行 / 产物） | `server/canvas/` · `server/workspace-handle.ts`（共享工作树原语） | [`architecture-canvas.md`](docs/architecture-canvas.md) |
+| 画布协同 / 语音 / 自动触发 | `server/canvas/canvas-triggers.ts`★ · `server/stt-service.ts`★ · `server/workspace-handle.ts` | [`architecture-canvas.md`](docs/architecture-canvas.md) |
 | 预设导入导出 / 社区分享 | `server/preset-share.ts` · `server/preset-fields.ts` | [`preset-sharing.md`](docs/preset-sharing.md) |
 | 本地化 / 模块字典 / 语言包同步 | `web/src/i18n/catalog.ts`★ · `web/src/i18n/messages/` · `scripts/lib/i18n-catalog.mjs` | [`i18n.md`](docs/i18n.md) |
 | UI 布局 / 主题 / 样式红线 | `web/src/styles.css` · `themes/` | [`agent-rules.md`](docs/agent-rules.md#三ui-布局与样式规范) |
@@ -65,17 +65,18 @@ pi 编码智能体（`@earendil-works/pi-coding-agent` SDK）的 Web 聊天界�
 | 主题 | 文档 | 常用入口 |
 | --- | --- | --- |
 | 开发工作流 / CI | [`development.md`](docs/development.md) | `npm run dev` · `npm run typecheck` · `npm run lint` · `npm test` · `npm run test:smoke` · `npm run ci:local`（本地复刻 CI 门禁） |
-| 测试规范 | [`development.md`](docs/development.md) | 端口 ≥8900、data-dir `mkdtemp`、禁 `pkill -f`、冒烟禁用 `ensure-build.mjs` |
+| 测试规范 | [`development.md`](docs/development.md) | 端口 ≥8900、data-dir `mkdtemp`、禁 `pkill -f`、测试不自行重建 `dist`（旧套件已移出仓库） |
 | 发布 | [`release.md`](docs/release.md) | `npm run changelog:i18n` → commit → tag `vX.Y.Z`（自动出说明/桌面/扩展/手机 APK）→ `npm run release:npm` → `npm run release:check` |
-| 部署 | [`deployment.md`](docs/deployment.md) | `pi-web-ui server install` · `docker compose up -d` |
-| 环境变量全表 | [`env-vars.md`](docs/env-vars.md) | `PI_WEB_PORT` · `PI_WEB_HOST` · `PI_WEB_CWD` · `PI_WEB_DATA_DIR` · `PI_WEB_TOKEN` · `PI_WEB_SDK` |
+| 部署 | [`deployment.md`](docs/deployment.md) | `keel server install` · `docker compose up -d` |
+| 环境变量全表 | [`env-vars.md`](docs/env-vars.md) | `KEEL_PORT` · `KEEL_HOST` · `KEEL_DATA_DIR` · `KEEL_TOKEN` · `KEEL_SDK` |
 
 ## 3. 红线（细则见 `docs/agent-rules.md`，守卫均对应 `tests/unit/<守卫>.test.ts`）
 
 | 域 | 一句话禁令 | 守卫 |
 | --- | --- | --- |
 | **安全/协议** | `details` ≤64KB；服务端 URL 必包 `appUrl()`；Cookie 校验前先解码；未登录页口令表单必须原生 `POST /__pi/auth`（禁 JS 拼 `?token=`） | `auth-login` |
-| **提示词/工具** | 工具提示词三处职责分离、纯英文精简；schema 只留字段名/类型；提示词只走结构化槽位（禁解析渲染文本）；soul/base 归属 session 的 loader | `tool-prompt-hygiene` · `tool-schema-slim` · `lazy-tools-test` · `prompt-render-parse-guard` · `subagent-template-soul` · `prompt-base-scope` |
+| **安全/协议** | 画布 Hook 仅精确路径自验；触发器走版本化存储与单一入口 | canvas-hooks-route · canvas-trigger-store · canvas-triggers-run |
+| **提示词/工具** | 工具提示词三处职责分离、纯英文精简；schema 只留字段名/类型；提示词只走结构化槽位（禁解析渲染文本）；soul/base 归属 session 的 loader | `tool-prompt-hygiene` · `tool-schema-slim` · `core-domain-tools-lazy-state` · `prompt-render-parse-guard` · `subagent-template-soul` · `prompt-base-scope` |
 | **提示词/工具** | 新增可开关工具三处联动（catalog / customTools / 注册单测） | `tool-registration` |
 | **服务端/运行态** | 压缩软上限双层监控；换模型只走 `applySessionModel` | — |
 | **服务端/运行态** | 出帧只走 `snapshot-channel`；禁在 emit 处手判全量/增量、禁把基线挂回会话级；`flushSnapshot(true)` 只留给「客户端没状态」 | `snapshot-channel` |
@@ -83,11 +84,11 @@ pi 编码智能体（`@earendil-works/pi-coding-agent` SDK）的 Web 聊天界�
 | **内核/客户端** | 一个数据目录只允许一个内核（锁只住 `shared/instance-lock.ts`）；壳要不要自拉内核只由 `desktop/kernel-mode.ts` 裁定；内核身份/形态只由 `server/kernel-identity.ts` 推导，`/api/health.kernel` 不带 pid/路径 | `kernel-single-source` |
 | **服务端/运行态** | Bot 私聊按“一对一”执行：固定指令走 chat 分支、工具授权按**执行会话**解析；同一 Bot 不并发（私聊回合持租约、任务遇 BOT_BUSY 有界等待）；禁把私聊当群任务 | `bot-lease-wait` |
 | **服务端/运行态** | 入站投递只由 `deliveryMode()` 判定、门关入意图队列、门开排空；禁直连 `sendUserMessage`/`session.steer`，禁新增 `isCompacting` 直读 | `delivery-gate-single-source` |
-| **服务端/运行态** | 会话过户必须事务性回滚；跨 await 用稳定身份，禁读 active | `takeover-rollback-test` |
+| **服务端/运行态** | 会话过户必须事务性回滚；跨 await 用稳定身份，禁读 active | `takeover-rollback` |
 | **服务端/运行态** | 工作区命令（set_cwd/new_chat/switch_*/沙盒）一律走 `server/workspace-queue.ts` 队列；`new_chat.cwd` 切不过去就不建会话 | `workspace-queue` · `pending-workspace` |
 | **服务端/运行态** | 服务端禁同步子进程（`spawnSync`/`execSync`/`execFileSync`），热路径改异步 spawn 或静态推导 | `sync-child-process-guard` |
 | **服务端/运行态** | 版本化存储读写只走 `packages/keel/src/versioned-doc.ts`（认不出就拒写、不写回） | `versioned-doc-single-source` |
-| **服务端/运行态** | 远期定时器 >6h 必须 `armDelay` 分片；预设分享必须白名单净化 + dryRun | `plugin-cron-overflow-test` · `preset-share` |
+| **服务端/运行态** | 远期定时器 >6h 必须 `armDelay` 分片；预设分享必须白名单净化 + dryRun | `plugin-schedule` · `preset-share` |
 | **前端/样式** | 强调色/语义色实底文字走 `--accent-contrast` / `--on-*`；主题文字令牌有对比度下限 | `accent-contrast` · `semantic-contrast` · `theme-text-contrast` |
 | **前端/样式** | 长文本/路径防溢出三件套；独立浮层才可 `overscroll-behavior: contain`；卡头只放自身复制键 | `text-wrap` · `messages-behind-composer` |
 | **前端/样式** | 叠栈浮层禁写死 z-index，一律 `useOverlayZIndex()`；输入框上带子单源 `--composer-strip`，禁把短语行改回 `absolute` | `overlay-stack` · `messages-behind-composer` |

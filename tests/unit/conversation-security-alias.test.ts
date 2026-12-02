@@ -26,7 +26,7 @@ afterEach(() => {
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-const readonlyActions = ["get_result", "list", "templates", "read", "files", "status"];
+const readonlyActions = ["get_result", "list", "templates"];
 const writeActions = ["spawn", "steer", "stop", "handoff", "wait_all", "dismiss", "unknown", ""];
 describe.each(CONVERSATION_TOOL_NAMES)("%s security alias", (name) => {
 	it("shares visibility and execution restrictions across every read-only gate", () => {

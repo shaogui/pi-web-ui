@@ -183,7 +183,7 @@ for(const mode of ['timeout','abort']) {
 		const result = await promisify(execFile)(
 			process.execPath,
 			["--import", "tsx", "--import", "./server/resolve-global-sdk.ts", "--input-type=module", "-e", code],
-			{ cwd: process.cwd(), timeout: 20_000, env: { ...process.env, PI_WEB_SDK: "bundled" } },
+			{ cwd: process.cwd(), timeout: 20_000, env: { ...process.env, KEEL_SDK: "bundled" } },
 		);
 		expect(result.stdout).toContain("exit=1");
 		expect(result.stdout).toContain("timeout=ok");

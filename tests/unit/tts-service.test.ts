@@ -25,7 +25,7 @@ describe("shared TTS engine center", () => {
 		center.registerEngine("core", provider);
 		expect(center.listEngines()).toEqual([{ id: "builtin", label: "builtin" }]);
 		expect(await center.listVoices("builtin")).toEqual([{ id: "voice-1", label: "Voice 1", lang: "zh-CN" }]);
-		const audio = await center.synthesize({ text: "  你好  ", voice: "voice-1", rate: 8 });
+		const audio = await center.synthesize({ text: "  你好  ", model: "voice-model", voice: "voice-1", rate: 8 });
 		expect(Buffer.from(audio.buffer).toString()).toBe("audio");
 		expect(provider.synthesize).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -33,6 +33,7 @@ describe("shared TTS engine center", () => {
 				voice: "voice-1",
 				rate: 2,
 				engine: "builtin",
+				model: "voice-model",
 				signal: expect.any(AbortSignal),
 			}),
 		);

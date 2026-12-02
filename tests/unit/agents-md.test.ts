@@ -21,7 +21,6 @@ const REQUIRED_DOCS = [
 	"tool-context-budget.md",
 	"goal-conversation-design.md",
 	"preset-sharing.md",
-	"dsh-engine.md",
 	"development.md",
 	"release.md",
 	"deployment.md",

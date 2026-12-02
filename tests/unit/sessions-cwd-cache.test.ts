@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import { describe, expect, it, beforeEach } from "vitest";
 import { readCachedSessions, sessionsStorageKey, clearCachedSession } from "../../web/src/use-chat.js";
+import {
+	readCachedConversations,
+	writeCachedConversations,
+	writeCachedSessions,
+} from "../../web/src/state/chat/session-cache.js";
 
 describe("sessionsStorageKey and readCachedSessions (#439)", () => {
 	beforeEach(() => {
@@ -50,5 +55,31 @@ describe("sessionsStorageKey and readCachedSessions (#439)", () => {
 
 		expect(readCachedSessions("/proj/c")).toEqual(sessC);
 		expect(readCachedSessions("/proj/c", "default")).toEqual(sessC);
+	});
+
+	it("readCachedSessions 优先读取 all 缓存，writeCachedSessions(..., 'all') 会清理旧 engine 缓存", () => {
+		const oldPi = [{ path: "/proj/d/old.jsonl", name: "old", firstMessage: "old", messageCount: 1, modified: 1 }];
+		const freshAll = [{ path: "/proj/d/new.jsonl", name: "new", firstMessage: "new", messageCount: 1, modified: 2 }];
+		localStorage.setItem(sessionsStorageKey("/proj/d", "pi"), JSON.stringify(oldPi));
+		localStorage.setItem(sessionsStorageKey("/proj/d", "all"), JSON.stringify(freshAll));
+
+		expect(readCachedSessions("/proj/d")).toEqual(freshAll);
+
+		writeCachedSessions("/proj/d", freshAll, "all");
+		expect(localStorage.getItem(sessionsStorageKey("/proj/d", "pi"))).toBeNull();
+		expect(readCachedSessions("/proj/d")).toEqual(freshAll);
+	});
+
+	it("readCachedConversations / writeCachedConversations 持久化运行态摘要", () => {
+		expect(readCachedConversations()).toEqual({ conversations: [], elsewhere: [], activeConversationId: "" });
+		const snapshot = {
+			conversations: [
+				{ id: "c1", cwd: "/proj/d", title: "running", isStreaming: false, messageCount: 2, modified: 10 },
+			] as any,
+			elsewhere: [] as any,
+			activeConversationId: "c1",
+		};
+		writeCachedConversations(snapshot);
+		expect(readCachedConversations()).toEqual(snapshot);
 	});
 });

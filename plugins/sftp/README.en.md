@@ -22,7 +22,7 @@ notification.
 On first connection the panel shows the host, port, key type, SHA256 fingerprint and where `known_hosts` is stored.
 Verify the fingerprint independently through the server console or an administrator, tick the confirmation, then click
 「信任并重新连接」(Trust and reconnect). The plugin saves the record on **the machine running the pi-web-ui service**
-(default `~/.ssh/known_hosts`, override with `PI_WEB_SSH_KNOWN_HOSTS`), then re-reads the remote directory; uploads,
+(default `~/.ssh/known_hosts`, override with `KEEL_SSH_KNOWN_HOSTS`), then re-reads the remote directory; uploads,
 deletions and other operations that failed earlier must be started again.
 
 If the key changes, the panel warns explicitly and requires you to confirm that a server reinstall or key rotation has

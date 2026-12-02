@@ -13,7 +13,6 @@ import { describe, expect, it } from "vitest";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const ENGINES = [
 	"server/universal/universal-session.ts", // claude / codex 底座
-	"server/dsh/dsh-agent-service.ts", // DSH
 ];
 
 describe("左栏行归属由引擎裁定", () => {
@@ -25,7 +24,7 @@ describe("左栏行归属由引擎裁定", () => {
 	});
 
 	it("客户端只在兼容分支里保留启发式", () => {
-		const panel = readFileSync(join(root, "web/src/components/LeftPanel.tsx"), "utf8");
+		const panel = readFileSync(join(root, "web/src/features/sidebar/project-tree.ts"), "utf8");
 		expect(panel.includes('c.rowKind !== "history"')).toBe(true);
 		expect(panel.includes("legacyOwnsRow")).toBe(true);
 		// 启发式只允许出现在 legacyOwnsRow 内部

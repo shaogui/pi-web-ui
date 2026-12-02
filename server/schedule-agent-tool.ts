@@ -12,12 +12,20 @@ import {
 } from "./scheduler-tasks.js";
 import { parseCronSpec } from "./plugin-schedule.js";
 
+/** 报告落到哪里：`conversation` = 投回创建它的对话（默认）；`panel` = 只进后台任务面板历史。 */
+export type ScheduleDelivery = "conversation" | "panel";
+
 export interface ScheduleToolHost {
 	store: () => SchedulerStore | undefined;
 	executionSource?: () => { cwd: string; conversationId: string; sessionFile: string };
 	cwd: () => string;
 	activeConversationId: () => string;
 	conversationInfo?: (id?: string) => { cwd: string; sessionFile: string } | undefined;
+	/**
+	 * 谁能收到报告。非标准引擎（工具桥接）不能唤醒自己的对话，只能无头执行：
+	 * 那种情况必须显式声明 `panel`，否则工具会谎报「触发时投回本对话」。
+	 */
+	delivery?: ScheduleDelivery;
 }
 
 export interface ParsedSchedule {
@@ -162,6 +170,8 @@ export function makeScheduleTool(
 		execute: async (_id, p, signal) => {
 			signal?.throwIfAborted();
 			const source = host.executionSource?.();
+			/** `panel`：本引擎不能唤醒原对话，任务落成无头执行，不绑对话 id（绑了也投不回去）。 */
+			const panelDelivery = (host.delivery ?? "conversation") === "panel";
 			const action = (p.action ?? "").trim().toLowerCase();
 			if (!action) {
 				return text(
@@ -228,14 +238,15 @@ export function makeScheduleTool(
 					}
 					const labelRaw = typeof p.label === "string" ? p.label.trim().slice(0, 80) : "";
 					const name = labelRaw || prompt.split("\n")[0]!.slice(0, 40) || (isCanvas ? `Canvas ${graphId}` : "定时任务");
-					const convId =
-						source?.conversationId ??
-						((ownerConversationId ?? "").trim() || String(host.activeConversationId() ?? "").trim());
+					const convId = panelDelivery
+						? ""
+						: (source?.conversationId ??
+							((ownerConversationId ?? "").trim() || String(host.activeConversationId() ?? "").trim()));
 					let bindCwd = cwd;
-					let bindSessionFile = source?.sessionFile ?? "";
+					let bindSessionFile = panelDelivery ? "" : (source?.sessionFile ?? "");
 					try {
 						const info =
-							isCanvas || source
+							isCanvas || source || panelDelivery
 								? undefined
 								: host.conversationInfo?.((ownerConversationId ?? "").trim() || convId || undefined);
 						if (info) {
@@ -291,9 +302,13 @@ export function makeScheduleTool(
 							? L === "zh"
 								? `汇报：触发时投回本对话（按转录寻址：对话没打开会先按记录恢复再投；确实找不回来才转后台执行，绑定不变）。`
 								: `Reports: delivered back into this conversation (addressed by transcript: it is reopened from disk if closed; headless only when the transcript is gone, and the binding never changes).`
-							: L === "zh"
-								? "汇报：无头执行，报告进调度面板历史（创建时没拿到对话 id）。"
-								: "Reports: headless run, report in panel history (no conversation id captured at creation).";
+							: panelDelivery
+								? L === "zh"
+									? "汇报：当前引擎不能唤醒原对话，触发时无头执行，报告进后台任务面板历史。"
+									: "Reports: this engine cannot wake its conversations, so runs are headless and reports land in the background-tasks panel history."
+								: L === "zh"
+									? "汇报：无头执行，报告进调度面板历史（创建时没拿到对话 id）。"
+									: "Reports: headless run, report in panel history (no conversation id captured at creation).";
 					const tail =
 						L === "zh"
 							? `取消：schedule(action="cancel", id="${task.id}")，或后台任务面板手动取消；查看：schedule(action="list")。`

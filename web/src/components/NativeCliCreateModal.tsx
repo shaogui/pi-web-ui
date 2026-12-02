@@ -9,7 +9,7 @@ import {
 	type ReactNode,
 } from "react";
 import { FiChevronRight, FiCommand, FiDownload, FiTerminal } from "react-icons/fi";
-import { ENGINE_CATALOG } from "../../../server/engine-catalog";
+import { ENGINE_CATALOG } from "../../../packages/keel/src/engine-catalog";
 import type { NativeCliConfig, NativeCliDiscoveryResult } from "../types";
 import { appUrl } from "../base-url";
 import { parseRemoteWorkspaceUri } from "../remote-ssh-client";

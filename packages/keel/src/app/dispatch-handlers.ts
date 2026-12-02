@@ -3,6 +3,7 @@ import { isPersistedSession, persistSessionFile } from "../adapters/sdk/session-
 import { sessionMessageSeqOf } from "../adapters/sdk/view.js";
 import { resolveWorkspaceSessionDir } from "../remote-workspace.js";
 import type { DispatchHandlers } from "../adapters/wire/index.js";
+import { applyConversationApprovalPolicy, createBlankChatOp, isConvBackgroundActive } from "./dispatch-blank-chat.js";
 import { CoreEngineNotReadyError } from "../contracts/core-engine-errors.js";
 import type { Conversation, ConversationInit, ConversationRegistry } from "../kernel/conversation/index.js";
 import type { ComposerDraftsStore } from "../composer-drafts.js";
@@ -34,7 +35,7 @@ import { createGoalHandlersFor } from "./goal-handlers.js";
 import { createNativeCliHandlersFor } from "./native-cli-handlers.js";
 import { createBotChatHandlersFor } from "./bot-chat-handlers.js";
 import { createConversationDispatchHandlers } from "./conversation-handlers.js";
-import { deleteSession } from "./session-delete.js";
+import { deleteProjectSessions, deleteSession } from "./session-delete.js";
 import { createExtraHandlers } from "./extra-handlers.js";
 import { createToolInfoHandlersFor } from "./tool-info-handlers.js";
 import { createPresetHandlers } from "./preset-handlers.js";
@@ -42,7 +43,7 @@ import { createQuickAskHandlersFor } from "./quick-ask-handlers.js";
 import { createEngineExtrasHandlersFor } from "./engine-extras-handlers.js";
 import { createUiBridgeHandlersFor } from "./ui-bridge-handlers.js";
 import type { SessionSurface } from "./session-surface.js";
-import type { ClientFrames, ClientRuntimeOptions } from "./client-runtime.js";
+import type { ClientFrames, ClientRuntimeOptions, NoteStructured } from "./client-runtime.js";
 import { createPromptEntry } from "./prompt-entry.js";
 import { dispatchToDelegate } from "./delegate-dispatch.js";
 
@@ -77,6 +78,7 @@ export interface DispatchRuntime {
 	openChildConversation(init: { parentId: string; title: string; cwd?: string }): Conversation;
 	activeConversationId(): string | undefined;
 	historyRoot(): string | undefined;
+	historyRootFor(cwd: string): string | undefined;
 	historyState(): ReadonlyMap<string, SessionListScanState>;
 	/** 重绑 / 钉住 / 编辑面共用的帧出口：全量刷一帧 + 会话帧 + 项目帧。 */
 	rebindFrames(): {
@@ -90,8 +92,8 @@ export interface DispatchRuntime {
 	setWorktreeInfo(info: WorktreeInfo | null): void;
 	/** 唯一喂轮出口（目标运行交接与 `prompt` handler 共用）。 */
 	feedTurn(text: string, queue?: boolean): Promise<void>;
-	/** 把一句系统说明投回指定对话（只有 `abortBash` 用）：仍走 `TurnRunner` 那一出口。 */
-	noteConversation(conversationId: string, text: string): Promise<void>;
+	/** 把一句系统说明投回指定对话（`abortBash` / 后台任务通知）：带 `structured` 时落一条 custom 消息。 */
+	noteConversation(conversationId: string, text: string, structured?: NoteStructured): Promise<void>;
 	/** 推一帧 `conversations`（固化对话后由新转录重算这一帧）。 */
 	pushConversations(): void;
 	/** 分发表：私聊入口调用时才取（装配期取会与 `handlers()` 成环）。 */
@@ -109,10 +111,8 @@ export interface DispatchAssembly {
 
 /**
  * 一个客户端连接的分发表装配：`handlers()` 里那一大坨对象字面量与各域 handler 组的装配参数都在这里。
- *
- * 搬出 `client-runtime.ts` 的原因只有一个：那边要守住「运行时 = 状态 + 出帧 + 生命周期」，
- * 而各组 handler 的端口拼装是另一件事（每加一组就长十行）。**谁都没变**：域名、参数、顺序逐字保留。
- *
+ * 搬出 `client-runtime.ts` 只为守住「运行时 = 状态 + 出帧 + 生命周期」：各组 handler 的端口拼装是另一件事
+ * （每加一组就长十行）。**谁都没变**：域名、参数、顺序逐字保留。
  * 顺序即覆盖顺序（后 spread 的赢）：额外成员（`forkSession` / `setModel` / …）与对话级派发在最后。
  */
 export function createDispatchHandlers(runtime: DispatchRuntime): DispatchAssembly {
@@ -165,7 +165,7 @@ export function createDispatchHandlers(runtime: DispatchRuntime): DispatchAssemb
 		flushSnapshot: () => {
 			if (!runtime.isDisposed()) runtime.publisher.request();
 		},
-		deliverNote: (conversationId, text) => runtime.noteConversation(conversationId, text),
+		deliverNote: (conversationId, text, structured) => runtime.noteConversation(conversationId, text, structured),
 		activeConversationId: () => runtime.activeConversationId(),
 	});
 
@@ -188,6 +188,7 @@ export function createDispatchHandlers(runtime: DispatchRuntime): DispatchAssemb
 		pushSessions: () => {
 			if (!runtime.isDisposed()) void runtime.optionalFrames()?.refreshSessions();
 		},
+		closeSession: (convId) => runtime.options.sessions?.close(convId),
 	});
 
 	/** 工作树：`git worktree` 的细节全在宿主，内核只编排「删当前树先回退 cwd → 刷帧」。 */
@@ -249,6 +250,8 @@ export function createDispatchHandlers(runtime: DispatchRuntime): DispatchAssemb
 	const conversationDispatch = createConversationDispatchHandlers({
 		registry: runtime.registry,
 		transport: runtime.options.transport,
+		persistSessionTitle: runtime.options.persistSessionTitle,
+		refreshSessionsFor: (cwd) => runtime.optionalFrames()?.refreshSessionsFor?.(cwd),
 		cwd: () => runtime.cwd,
 		...(runtime.options.viewOf ? { viewOf: runtime.options.viewOf } : {}),
 		onActivated: (id) => runtime.publisher.switchConversation(id),
@@ -343,6 +346,7 @@ export function createDispatchHandlers(runtime: DispatchRuntime): DispatchAssemb
 	 */
 	const promptEntry = createPromptEntry({
 		clientId: runtime.options.clientId,
+		currentCwd: () => runtime.cwd,
 		registry: runtime.registry,
 		isDisposed: () => runtime.isDisposed(),
 		...(runtime.options.sessions ? { sessions: runtime.options.sessions } : {}),
@@ -434,6 +438,27 @@ export function createDispatchHandlers(runtime: DispatchRuntime): DispatchAssemb
 		},
 	});
 
+	const sessionDeleteBase = {
+		registry: runtime.registry,
+		transport: () => runtime.options.transport,
+		historyState: () => runtime.historyState(),
+		createBlankConversation: () => {
+			runtime.createConversation();
+			runtime.pushConversations();
+			runtime.publisher.flush({ forceFull: true });
+		},
+		now: () => runtime.options.clock.now(),
+		...(runtime.options.sessions ? { closeSession: (id: string) => runtime.options.sessions?.close(id as never) } : {}),
+		...(runtime.options.isAllowedPath ? { isAllowedPath: runtime.options.isAllowedPath } : {}),
+		refreshSessions: async (cwd?: string) => {
+			const f = runtime.optionalFrames();
+			await (cwd && f?.refreshSessionsFor ? f.refreshSessionsFor(cwd) : f?.refreshSessions());
+		},
+		isBackgroundActive: (conv: Conversation) => isConvBackgroundActive(runtime.options.retainEvidence, conv),
+		...(runtime.options.stateStore
+			? { clearPinnedSession: (t: string) => runtime.options.stateStore?.()?.clearPinnedSession?.(t) }
+			: {}),
+	};
 	const handlers: DispatchHandlers = {
 		cwd: runtime.cwd,
 		workspaceRoots: runtime.roots,
@@ -459,6 +484,15 @@ export function createDispatchHandlers(runtime: DispatchRuntime): DispatchAssemb
 		},
 		newChat: async (...args: Parameters<DispatchSession["newChat"]>) => {
 			if (runtime.isDisposed()) return false;
+			if (!runtime.cwd) {
+				runtime.options.transport.send({
+					type: "notice",
+					level: "error",
+					text: "请先打开一个项目再新建对话。",
+					textEn: "Please open a project before starting a new conversation.",
+				});
+				return false;
+			}
 			const [, ephemeral, onReady, , botId] = args; // `botId` → `kind: "bot"`：私聊 = 普通对话 + 一个会话级 Bot 身份。
 			let botName: string | undefined;
 			if (botId) {
@@ -494,6 +528,7 @@ export function createDispatchHandlers(runtime: DispatchRuntime): DispatchAssemb
 			await runtime.options.answerQuestion?.(id, answers, cancelled, cancelReason);
 		},
 		pushSettings: () => frames().pushSettings(),
+		pushDefaultModel: () => frames().pushDefaultModel(),
 		refreshSessions: () => frames().refreshSessions(),
 		pushProjects: () => frames().pushProjects(),
 		listModels: () => frames().listModels(),
@@ -515,7 +550,6 @@ export function createDispatchHandlers(runtime: DispatchRuntime): DispatchAssemb
 		...presets,
 		...quickAsk,
 		...engineExtras,
-		// UI 桥的 8 个分发面成员（`phoneCall` / `settleConversationCalls` / `dispose` 是面外成员，不进分发表）。
 		resolveDialog: (id, value) => bridge.resolveDialog(id, value),
 		handleTuiOverlayInput: (id, data) => bridge.handleTuiOverlayInput(id, data),
 		handleTuiOverlayResize: (id, cols, rows) => bridge.handleTuiOverlayResize(id, cols, rows),
@@ -524,6 +558,7 @@ export function createDispatchHandlers(runtime: DispatchRuntime): DispatchAssemb
 		pageCall: (req, signal, conversationId) => bridge.pageCall(req, signal, conversationId),
 		resolvePageCall: (id, ok, result, error) => bridge.resolvePageCall(id, ok, result, error),
 		resolvePhoneCall: (id, ok, result, error) => bridge.resolvePhoneCall(id, ok, result, error),
+		phoneCall: (req, signal, conversationId) => bridge.phoneCall(req, signal, conversationId),
 		...compacted,
 		...persist,
 		...createExtraHandlers(runtime, frames),
@@ -543,39 +578,19 @@ export function createDispatchHandlers(runtime: DispatchRuntime): DispatchAssemb
 		setDefaultModel: (modelId: string) => models.setDefaultModel(modelId),
 		clearDefaultModel: () => models.clearDefaultModel(),
 		setThinking: (level: string) => models.setThinking(level),
-		// 审批策略：写对话聚合根（唯一所有者）→ 设置帧真了 + 出快照；子代理对话不接策略（老口径）。
-		setApprovalPolicy: (partial: { conversationId?: string; allowAll?: boolean; categories?: string[] }) => {
-			const conv = partial.conversationId
-				? runtime.registry.get(partial.conversationId)
-				: runtime.registry.activeConv();
-			if (!conv || conv.meta.kind === "subagent") return;
-			conv.setApprovalPolicy({ allowAll: partial.allowAll, categories: partial.categories });
-			// 帧通道还没装配（未 attach）时写入照样成立，推帧只在有出口时做。
-			runtime.optionalFrames()?.pushSettings();
-			runtime.publisher.request();
-		},
-		// 删一份转录（含「删的是当前对话」时的挑开语义）：整段在 `app/session-delete.ts`。
+		setApprovalPolicy: (partial: { conversationId?: string; allowAll?: boolean; categories?: string[] }) =>
+			applyConversationApprovalPolicy(runtime, partial),
 		deleteSession: (path: string) =>
 			deleteSession(
 				{
-					registry: runtime.registry,
-					transport: () => runtime.options.transport,
+					...sessionDeleteBase,
 					historyRoot: () => runtime.historyRoot(),
-					historyState: () => runtime.historyState(),
-					switchSessionTo: (target) => surface.entity().switchSession(target),
-					createBlankConversation: () => void runtime.createConversation(),
-					...(runtime.options.sessions
-						? { closeSession: (id: string) => runtime.options.sessions?.close(id as never) }
-						: {}),
-					...(runtime.options.isAllowedPath ? { isAllowedPath: runtime.options.isAllowedPath } : {}),
-					now: () => runtime.options.clock.now(),
-					refreshSessions: () => void runtime.optionalFrames()?.refreshSessions(),
-					...(runtime.options.stateStore
-						? { clearPinnedSession: (target: string) => runtime.options.stateStore?.()?.clearPinnedSession?.(target) }
-						: {}),
+					switchSessionTo: (t) => surface.entity().switchSession(t),
 				},
 				path,
 			),
+		deleteProjectSessions: (path: string) =>
+			deleteProjectSessions({ ...sessionDeleteBase, historyRootFor: (cwd) => runtime.historyRootFor(cwd) }, path),
 		renameSession: async (path: string, name: string) => {
 			const { title } = renameSession({ sessionFile: path, title: name });
 			await runtime.options.persistSessionTitle?.(path, title);
@@ -583,8 +598,8 @@ export function createDispatchHandlers(runtime: DispatchRuntime): DispatchAssemb
 		// 对话级派发（切对话 / 终端归属 / 脚本 / 计数 / 消息 / 改名 / 关闭 / 中止）。
 		...conversationDispatch,
 	};
-	// 分发表晚绑定：腾位（`vacateActive`）要用同一份 `newChat`（构造期不能自引，只在实际移出时取值）。
-	newBlankChat = async () => handlers.newChat?.();
+	// 分发表晚绑定：腾位（`vacateActive`）需要建一条**不复用当前对话**的新空白对话，否则唯一空白对话无法移出。
+	newBlankChat = createBlankChatOp(runtime, promptEntry, displacePrevious);
 
 	return {
 		handlers,

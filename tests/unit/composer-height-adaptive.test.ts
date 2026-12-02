@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CHAT_INPUT_SRC = readFileSync(join(ROOT, "web/src/components/ChatInput.tsx"), "utf8");
+const RESIZE_SRC = readFileSync(join(ROOT, "web/src/features/composer/use-composer-resize.ts"), "utf8");
 
 describe("输入框高度自适应与手动拉高交互规则", () => {
 	it("COMPOSER_MAX_H 必须是有安全保护的紧凑值（<=360px），绝不能是 720px 遮挡正文", () => {
@@ -16,14 +17,14 @@ describe("输入框高度自适应与手动拉高交互规则", () => {
 	});
 
 	it("必须定义安全视口截断函数 getComposerSafeMaxH() 防止在大屏或小屏上遮蔽正文", () => {
-		expect(CHAT_INPUT_SRC).toContain("function getComposerSafeMaxH()");
-		expect(CHAT_INPUT_SRC).toContain("window.innerHeight");
+		expect(RESIZE_SRC).toContain("function getComposerSafeMaxH(");
+		expect(RESIZE_SRC).toContain("window.innerHeight");
 	});
 
 	it("手动拖拽拉高后必须固定高度（不自适应），最低高度开始写才自适应", () => {
-		expect(CHAT_INPUT_SRC).toContain("isManualFixed");
-		expect(CHAT_INPUT_SRC).toMatch(/if\s*\(isManualFixed\)\s*\{\s*h\s*=\s*Math\.min\(composerH,\s*maxCap\);/);
-		expect(CHAT_INPUT_SRC).toMatch(/h\s*=\s*Math\.min\(Math\.max\(naturalH,\s*COMPOSER_MIN_H\),\s*maxCap\);/);
+		expect(RESIZE_SRC).toContain("isManualFixed");
+		expect(RESIZE_SRC).toMatch(/if\s*\(isManualFixed\)\s*\{\s*h\s*=\s*Math\.min\(composerH,\s*maxCap\);/);
+		expect(RESIZE_SRC).toMatch(/h\s*=\s*Math\.min\(Math\.max\(naturalH,\s*COMPOSER_MIN_H\),\s*maxCap\);/);
 	});
 
 	it("拖拽回最低高度时必须自动解除固定，恢复最低高度自适应并清除持久化", () => {

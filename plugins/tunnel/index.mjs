@@ -297,7 +297,7 @@ export default {
 		const lanIp = detectLanIp();
 
 		const hostHasToken = () => {
-			if (process.env.PI_WEB_TOKEN && process.env.PI_WEB_TOKEN.trim()) return true;
+			if (process.env.KEEL_TOKEN && process.env.KEEL_TOKEN.trim()) return true;
 			try {
 				const cfgPath = path.join(os.homedir(), ".pi-web", "config.json");
 				if (fs.existsSync(cfgPath)) {

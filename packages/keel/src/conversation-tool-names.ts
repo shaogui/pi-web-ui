@@ -2,7 +2,7 @@ import { CONVERSATION_TOOL_NAME } from "./tool-names.js";
 
 export const CONVERSATION_TOOL_NAMES = [CONVERSATION_TOOL_NAME] as const;
 
-export const READ_ONLY_CONVERSATION_ACTIONS = ["get_result", "list", "templates", "read", "files", "status"] as const;
+export const READ_ONLY_CONVERSATION_ACTIONS = ["get_result", "list", "templates"] as const;
 
 export function isReadOnlyConversationAction(action: unknown): boolean {
 	return (

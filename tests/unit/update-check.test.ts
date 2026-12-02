@@ -423,7 +423,10 @@ describe("checkAll", () => {
 			authHeader: "Bearer sekrit",
 		});
 		expect(seen[0]!.url).toBe("https://registry.npmmirror.com/foo");
-		expect(seen[0]!.init?.headers).toEqual({ authorization: "Bearer sekrit" });
+		expect(seen[0]!.init?.headers).toMatchObject({
+			authorization: "Bearer sekrit",
+			accept: expect.stringContaining("application/vnd.npm.install-v1+json"),
+		});
 	});
 });
 
@@ -572,9 +575,9 @@ describe("parseGitExtensionSource (issue #178)", () => {
 describe("isGitExtensionCheckEnabled (issue #178)", () => {
 	it("defaults on; 0/false/no/off disable", () => {
 		expect(isGitExtensionCheckEnabled({})).toBe(true);
-		expect(isGitExtensionCheckEnabled({ PI_WEB_GIT_EXTENSION_CHECK: "1" })).toBe(true);
+		expect(isGitExtensionCheckEnabled({ KEEL_GIT_EXTENSION_CHECK: "1" })).toBe(true);
 		for (const v of ["0", "false", "FALSE", "no", "off", " 0 "]) {
-			expect(isGitExtensionCheckEnabled({ PI_WEB_GIT_EXTENSION_CHECK: v }), v).toBe(false);
+			expect(isGitExtensionCheckEnabled({ KEEL_GIT_EXTENSION_CHECK: v }), v).toBe(false);
 		}
 	});
 });
@@ -663,7 +666,7 @@ describe("listGitExtensions (issue #178)", () => {
 	it("env switch disables the whole git list", () => {
 		const { agentDir, projCwd } = makeTree();
 		try {
-			expect(listGitExtensions(agentDir, projCwd, { PI_WEB_GIT_EXTENSION_CHECK: "0" })).toEqual([]);
+			expect(listGitExtensions(agentDir, projCwd, { KEEL_GIT_EXTENSION_CHECK: "0" })).toEqual([]);
 		} finally {
 			rmSync(agentDir, { recursive: true, force: true });
 			rmSync(projCwd, { recursive: true, force: true });

@@ -11,7 +11,7 @@ describe("PluginInbox（至少一次 + 幂等键）", () => {
 		dir = mkdtempSync(join(tmpdir(), "plugin-inbox-test-"));
 	});
 	afterEach(() => {
-		rmSync(dir, { recursive: true, force: true });
+		rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 	});
 
 	function makeInbox(over: Partial<ConstructorParameters<typeof PluginInbox>[0]> = {}): PluginInbox {

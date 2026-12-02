@@ -82,7 +82,7 @@ export type TextFetcher = (
 export const defaultTextFetcher: TextFetcher = defaultFetcher as unknown as TextFetcher;
 
 export function presetShareRepo(): string {
-	const raw = process.env.PI_WEB_PRESET_REPO?.trim();
+	const raw = process.env.KEEL_PRESET_REPO?.trim();
 	if (raw === undefined || raw === "") return DEFAULT_PRESET_REPO;
 	if (/^(0|off|false|no)$/i.test(raw)) return "";
 	return raw
@@ -92,7 +92,7 @@ export function presetShareRepo(): string {
 }
 
 export function presetCatalogUrl(repo = presetShareRepo()): string {
-	const raw = process.env.PI_WEB_PRESET_CATALOG_URL?.trim();
+	const raw = process.env.KEEL_PRESET_CATALOG_URL?.trim();
 	if (raw !== undefined && raw !== "") {
 		if (/^(0|off|false|no)$/i.test(raw)) return "";
 		return raw;
@@ -106,7 +106,7 @@ export function presetRepoUrl(repo = presetShareRepo()): string {
 }
 
 export function presetShareToken(): string {
-	return (process.env.PI_WEB_PRESET_TOKEN ?? process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN ?? "").trim();
+	return (process.env.KEEL_PRESET_TOKEN ?? process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN ?? "").trim();
 }
 
 export function slugifyPresetName(name: string): string {
@@ -280,6 +280,7 @@ const PRESET_FIELD_KINDS = {
 	scmCommitMsgPrompt: "text",
 	planModePromptMode: "promptMode",
 	planModePrompt: "text",
+	botDraftPrompt: "text",
 	goalModeEnabled: "bool",
 	parallelReminderEnabled: "bool",
 	uiLayout: "uiLayout",
@@ -766,8 +767,8 @@ export async function fetchPresetCatalog(
 			fetchedAt: 0,
 			error: pick(
 				lang,
-				"未配置共享预设目录（PI_WEB_PRESET_CATALOG_URL）",
-				"No shared preset catalog configured (PI_WEB_PRESET_CATALOG_URL)",
+				"未配置共享预设目录（KEEL_PRESET_CATALOG_URL）",
+				"No shared preset catalog configured (KEEL_PRESET_CATALOG_URL)",
 				"presets.catalog.disabled",
 			),
 			errorKey: "presets.catalog.disabled",
@@ -923,7 +924,7 @@ export async function createPresetIssue(opts: {
 }): Promise<{ ok: true; url: string } | { ok: false; error: string; errorKey: string }> {
 	const dir = mkdtempSync(join(tmpdir(), "pi-preset-"));
 	const bodyFile = join(dir, "body.md");
-	const gh = opts.ghPath ?? process.env.PI_WEB_PRESET_GH?.trim() ?? "gh";
+	const gh = opts.ghPath ?? process.env.KEEL_PRESET_GH?.trim() ?? "gh";
 	try {
 		writeFileSync(bodyFile, opts.body, "utf8");
 		const { stdout } = await execFileAsync(
@@ -1208,8 +1209,8 @@ export function diagnoseShareFailure(opts: {
 		if (/401|bad credentials/i.test(apiError)) {
 			return pick(
 				lang,
-				"GitHub 令牌无效或已过期（PI_WEB_PRESET_TOKEN）。请检查令牌有效性；也可直接在网页提交。",
-				"GitHub token is invalid or expired (PI_WEB_PRESET_TOKEN). Check token validity; or submit via the web link below.",
+				"GitHub 令牌无效或已过期（KEEL_PRESET_TOKEN）。请检查令牌有效性；也可直接在网页提交。",
+				"GitHub token is invalid or expired (KEEL_PRESET_TOKEN). Check token validity; or submit via the web link below.",
 				"presets.share.apiTokenInvalid",
 			);
 		}
@@ -1233,8 +1234,8 @@ export function diagnoseShareFailure(opts: {
 	if (ghErrorKey === "presets.share.ghMissing" || /ENOENT|not found/i.test(ghError)) {
 		return pick(
 			lang,
-			"未检测到 GitHub CLI (gh)。可安装 gh（如 winget install --id GitHub.cli 或 brew install gh）并执行 gh auth login；或配置环境变量 PI_WEB_PRESET_TOKEN；也可直接在网页提交。",
-			"GitHub CLI (gh) not found. Install it (e.g. winget install --id GitHub.cli or brew install gh) and run 'gh auth login'; or set the PI_WEB_PRESET_TOKEN env var; or submit via the web link below.",
+			"未检测到 GitHub CLI (gh)。可安装 gh（如 winget install --id GitHub.cli 或 brew install gh）并执行 gh auth login；或配置环境变量 KEEL_PRESET_TOKEN；也可直接在网页提交。",
+			"GitHub CLI (gh) not found. Install it (e.g. winget install --id GitHub.cli or brew install gh) and run 'gh auth login'; or set the KEEL_PRESET_TOKEN env var; or submit via the web link below.",
 			"presets.share.ghMissingHint",
 		);
 	}
@@ -1242,8 +1243,8 @@ export function diagnoseShareFailure(opts: {
 	if (/auth|login|credential|not logged in/i.test(ghError)) {
 		return pick(
 			lang,
-			"GitHub CLI (gh) 尚未登录。请在终端执行 gh auth login 登录，或配置环境变量 PI_WEB_PRESET_TOKEN；也可直接在网页提交。",
-			"GitHub CLI (gh) is not logged in. Run 'gh auth login' in terminal, or set the PI_WEB_PRESET_TOKEN env var; or submit via the web link below.",
+			"GitHub CLI (gh) 尚未登录。请在终端执行 gh auth login 登录，或配置环境变量 KEEL_PRESET_TOKEN；也可直接在网页提交。",
+			"GitHub CLI (gh) is not logged in. Run 'gh auth login' in terminal, or set the KEEL_PRESET_TOKEN env var; or submit via the web link below.",
 			"presets.share.ghNotLoggedInHint",
 		);
 	}
@@ -1277,8 +1278,8 @@ export async function sharePresetVia(port: PresetSharePort, msg: ShareMsg): Prom
 			json: built.json,
 			error: pick(
 				port.lang(),
-				"分享已关闭（PI_WEB_PRESET_REPO）",
-				"Sharing is disabled (PI_WEB_PRESET_REPO)",
+				"分享已关闭（KEEL_PRESET_REPO）",
+				"Sharing is disabled (KEEL_PRESET_REPO)",
 				"presets.share.disabled",
 			),
 		});

@@ -138,7 +138,21 @@ async function main() {
 			console.log(`\n✓ dry-run 完成：发布时会传 ${packed.file}（${(packed.size / 1024 / 1024).toFixed(1)} MB）`);
 			return 0;
 		}
-		console.log(`\n✓ 已发布 ${name}@${version}`);
+		// npm 退出 0 不等于已经看得见（0.127.1 实测）：开了 2FA 的账号用 granular token 发布会被
+		// registry 降级成 staged，npm 只回「being processed」，registry 上十几分钟都是 404。
+		if (await publishedOnRegistry()) {
+			console.log(`\n✓ 已发布 ${name}@${version}`);
+			return 0;
+		}
+		step("npm 接受了这次发布，但 registry 里还看不见（staged）");
+		console.log(`  这不是失败：staged 队列要一会儿才落库（0.127.1 实测 ~23 分钟）。`);
+		console.log(`  别重试——staged 记录还在时重发只会 409；要立刻可见就上去批准：`);
+		console.log(`  https://www.npmjs.com/package/${name}`);
+		if (await waitForStagedPublish()) {
+			console.log(`\n✓ ${name}@${version} 已落库`);
+			return 0;
+		}
+		console.log(`\n! 暂时仍不可见（staged 可能还在等人批）。发布本身已被接受，不要再跑一次。`);
 		return 0;
 	}
 

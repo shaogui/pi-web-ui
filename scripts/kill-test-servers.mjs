@@ -5,7 +5,7 @@
  *   node scripts/kill-test-servers.mjs            # 列出残留（dry-run）
  *   node scripts/kill-test-servers.mjs --kill     # 真的杀（进程树）
  *
- * 判定只看命令行特征（`dist/server/index.js` / `tests/*-test.mjs` / `tests/run-smoke.mjs`），
+ * 判定只看命令行特征（`dist/server/index.js` / `tests[-legacy]/*-test.mjs` / `tests/e2e-ui/NN-*.mjs`），
  * **不按端口段盲杀**：同一台机器上可能还有别人的 `npm run dev` 或另一份测试在跑。
  */
 import { sweepTestResidue } from "../tests/lib/process-cleanup.mjs";

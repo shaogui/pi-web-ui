@@ -413,8 +413,8 @@ describe("Hub native mobile API", () => {
 	});
 
 	it("scopes central push registration and authoritative device events, rejecting spoofed identities", async () => {
-		vi.stubEnv("PI_WEB_JPUSH_APP_KEY", "hub-test-key");
-		vi.stubEnv("PI_WEB_JPUSH_MASTER_SECRET", "hub-test-secret");
+		vi.stubEnv("KEEL_JPUSH_APP_KEY", "hub-test-key");
+		vi.stubEnv("KEEL_JPUSH_MASTER_SECRET", "hub-test-secret");
 		const pushes = vi.fn<typeof fetch>(async () => new Response("{}", { status: 200 }));
 		vi.stubGlobal("fetch", pushes);
 		const f = await fixture();

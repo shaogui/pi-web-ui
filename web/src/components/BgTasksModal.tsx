@@ -1,6 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
-import { FiLayers, FiPlay, FiRefreshCw, FiSquare, FiX } from "react-icons/fi";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { FiChevronDown, FiChevronRight, FiLayers, FiRefreshCw, FiSquare, FiX } from "react-icons/fi";
 import type { BgServer, UiPluginInfo } from "../types";
+import type { BgTaskEntry } from "../bg-task-entry";
+import { bgTaskStatusDotClass, bgTaskStatusKey } from "../bg-task-entry";
+import { normalizeBgTaskStatus, type BgTaskStatus } from "../bg-task-list";
+import { requestJson } from "../api-client";
+import { openFilePreview } from "../file-preview-bridge";
 import { useI18n, useT } from "../i18n";
 import { appSend } from "../app-globals";
 import { buildUiSlots, withPluginViewItems, type UiSlotEntry } from "../ui-slots";
@@ -9,7 +14,10 @@ import { PluginPage } from "./PluginPage";
 
 interface BgTasksModalProps {
 	servers: BgServer[];
-	projectScripts?: { cwd: string; scripts: Record<string, string> } | null;
+	/** `pi-background-tasks` 在本对话里的任务（运行中 + 未清除的终态），由转录派生。 */
+	tasks?: BgTaskEntry[];
+	onClearFinished?: () => void;
+	onClearTask?: (taskId: string) => void;
 	onClose: () => void;
 	plugins?: UiPluginInfo[];
 	epoch?: number;
@@ -28,9 +36,16 @@ function formatSince(since: number, t: ReturnType<typeof useT>): string {
 	return t("bgTaskDays", { n: Math.floor(hr / 24) });
 }
 
+/** 行类别：帧里没写 `kind` 的老行只能按 `taskId` 有无推断（端口行没有 taskId）。 */
+function kindOf(s: BgServer): NonNullable<BgServer["kind"]> {
+	return s.kind ?? (s.taskId ? "plugin" : "port");
+}
+
 export function BgTasksModal({
 	servers,
-	projectScripts,
+	tasks = [],
+	onClearFinished,
+	onClearTask,
 	onClose,
 	plugins = [],
 	epoch = 0,
@@ -43,20 +58,17 @@ export function BgTasksModal({
 
 	useEffect(() => {
 		appSend({ type: "list_bg_servers" });
-		appSend({ type: "project_scripts" });
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, []);
 
-	const jobs = useMemo(() => servers.filter((s) => (s.kind ?? (s.taskId ? "plugin" : "port")) === "job"), [servers]);
-	const runningScripts = useMemo(() => {
-		const set = new Set<string>();
-		for (const j of jobs) {
-			const m = /npm run ([A-Za-z0-9 _.:-]+)/.exec(j.command ?? "");
-			if (m) set.add(m[1]);
-		}
-		return set;
-	}, [jobs]);
-	const scriptEntries = useMemo(() => Object.entries(projectScripts?.scripts ?? {}), [projectScripts]);
+	const jobs = useMemo(() => servers.filter((s) => kindOf(s) === "job"), [servers]);
+	/** job 行的状态词（终态行也会留在面板上：回看「刚才跑完的是什么」）。 */
+	const jobStatusOf = (s: BgServer): BgTaskStatus =>
+		kindOf(s) === "job" ? (normalizeBgTaskStatus(s.status) ?? "running") : "running";
+	const runningCount = useMemo(
+		() => servers.filter((s) => (kindOf(s) === "job" ? jobStatusOf(s) === "running" : true)).length,
+		[servers],
+	);
 
 	const pluginPanels = useMemo(() => {
 		const slots = buildUiSlots(withPluginViewItems(plugins), {
@@ -67,25 +79,175 @@ export function BgTasksModal({
 	}, [plugins, locale, t]);
 
 	const [stopping, setStopping] = useState<Set<string>>(new Set());
-	const stopServer = (s: BgServer) => {
-		const key = s.taskId ?? String(s.port);
-		setStopping((prev) => new Set(prev).add(key));
-		const kind = s.kind ?? (s.taskId ? "plugin" : "port");
-		if (kind === "plugin" || kind === "job") appSend({ type: "kill_background_server", taskId: s.taskId });
-		else appSend({ type: "kill_background_server", port: s.port });
-		// 后端杀进程是异步的（等 taskkill + close），立即重刷一次 + 延迟再刷一次，
-		// 否则列表不变，看着像“点击停止无效”。
-		appSend({ type: "list_bg_servers" });
-		setTimeout(() => appSend({ type: "list_bg_servers" }), 1500);
-		setTimeout(() => appSend({ type: "list_bg_servers" }), 4000);
+	/** 「全部关闭」的收尾窗口：一个都没停成也要给回执，不然按钮看起来是坏的。 */
+	const [stoppingAll, setStoppingAll] = useState(false);
+	const [liveLogTarget, setLiveLogTarget] = useState<{ rowKey: string; id: string; label: string } | null>(null);
+	const [liveLogText, setLiveLogText] = useState("");
+	const [liveLogStatus, setLiveLogStatus] = useState<string>("running");
+	const [liveLogError, setLiveLogError] = useState<string | null>(null);
+	const [stdinInput, setStdinInput] = useState("");
+	const liveLogOffsetRef = useRef<number | null>(null);
+	const liveLogPreRef = useRef<HTMLPreElement | null>(null);
+
+	const toggleLiveLog = (rowKey: string, id: string, label: string) => {
+		setLiveLogTarget((prev) => (prev?.rowKey === rowKey ? null : { rowKey, id, label }));
+	};
+
+	const renderLiveLogPanel = (rowKey: string) => {
+		if (!liveLogTarget || liveLogTarget.rowKey !== rowKey) return null;
+		return (
+			<div className="bg-task-live-log" onClick={(e) => e.stopPropagation()}>
+				{liveLogError ? (
+					<div className="bg-task-run-error">{liveLogError}</div>
+				) : (
+					<pre ref={liveLogPreRef} className="bg-task-live-pre mono">
+						{liveLogText || "..."}
+					</pre>
+				)}
+				{liveLogStatus === "running" && (
+					<form
+						className="bg-task-live-input"
+						onSubmit={(e) => {
+							e.preventDefault();
+							void sendStdin();
+						}}
+					>
+						<input
+							type="text"
+							className="bg-task-stdin-field mono"
+							placeholder="stdin..."
+							value={stdinInput}
+							onChange={(e) => setStdinInput(e.target.value)}
+						/>
+						<button type="submit" className="btn bg-task-btn sm" disabled={!stdinInput}>
+							Send
+						</button>
+					</form>
+				)}
+			</div>
+		);
+	};
+
+	useEffect(() => {
+		if (!liveLogTarget) return;
+		let cancelled = false;
+		liveLogOffsetRef.current = null;
+		setLiveLogText("");
+		setLiveLogStatus("running");
+		setLiveLogError(null);
+
+		const poll = async () => {
+			try {
+				const offset = liveLogOffsetRef.current;
+				const url =
+					offset === null
+						? `/api/bg-tasks/${encodeURIComponent(liveLogTarget.id)}/log`
+						: `/api/bg-tasks/${encodeURIComponent(liveLogTarget.id)}/log?offset=${offset}`;
+				const res = await requestJson<{ text: string; next: number; status: string }>(url);
+				if (cancelled) return;
+				liveLogOffsetRef.current = res.next;
+				setLiveLogStatus(res.status);
+				if (res.text) {
+					setLiveLogText((prev) => {
+						const combined = offset === null ? res.text : prev + res.text;
+						return combined.length > 100_000 ? combined.slice(-100_000) : combined;
+					});
+				}
+				if (res.status !== "running") {
+					clearInterval(timer);
+				}
+			} catch (err) {
+				if (!cancelled) {
+					setLiveLogError(err instanceof Error ? err.message : String(err));
+					clearInterval(timer);
+				}
+			}
+		};
+
+		void poll();
+		const timer = setInterval(() => void poll(), 800);
+		return () => {
+			cancelled = true;
+			clearInterval(timer);
+		};
+	}, [liveLogTarget]);
+
+	useEffect(() => {
+		const el = liveLogPreRef.current;
+		if (el) el.scrollTop = el.scrollHeight;
+	}, [liveLogText]);
+
+	const sendStdin = async () => {
+		if (!liveLogTarget || !stdinInput) return;
+		const payload = `${stdinInput}\n`;
+		setStdinInput("");
+		try {
+			await requestJson(`/api/bg-tasks/${encodeURIComponent(liveLogTarget.id)}/input`, {
+				body: { input: payload },
+			});
+		} catch (err) {
+			setLiveLogError(err instanceof Error ? err.message : String(err));
+		}
+	};
+
+	/**
+	 * 停一条后台任务的**唯一实现**（服务行与「本对话的任务」行共用）。
+	 * `token` 是面板回传 token：job 行是 `job:<id>` 这样的 `taskId`，端口行只有 `:port`。
+	 */
+	const stopTask = (token: string, dispatch: () => void) => {
+		setStopping((prev) => new Set(prev).add(token));
+		dispatch();
+		// job: 行由后端注册表 onChange 实时推帧，无需延迟轮询；仅端口扫描行保留延迟复查。
+		if (!token.startsWith("job:")) {
+			appSend({ type: "list_bg_servers" });
+			setTimeout(() => appSend({ type: "list_bg_servers" }), 1500);
+			setTimeout(() => appSend({ type: "list_bg_servers" }), 4000);
+		}
 		// 8 秒后还没消失（杀失败）就恢复按钮，让用户能再点一次
 		setTimeout(() => {
 			setStopping((prev) => {
 				const next = new Set(prev);
-				next.delete(key);
+				next.delete(token);
 				return next;
 			});
 		}, 8000);
+	};
+	const stopServer = (s: BgServer) => {
+		const token = s.taskId ?? String(s.port);
+		const kind = kindOf(s);
+		stopTask(token, () => {
+			if (kind === "plugin" || kind === "job") appSend({ type: "kill_background_server", taskId: s.taskId });
+			else appSend({ type: "kill_background_server", port: s.port });
+		});
+	};
+
+	/** 终态行的「清除」：只是不再回看（走 `forget_bg_job`，不是停止）。 */
+	const forgetRow = (s: BgServer) => {
+		if (s.taskId) appSend({ type: "forget_bg_job", taskId: s.taskId });
+	};
+	const clearRow = (s: BgServer) => {
+		forgetRow(s);
+		appSend({ type: "list_bg_servers" });
+	};
+
+	/**
+	 * 底部「全部关闭」的**唯一实现**：先停（`kill_background_servers` 把端口行与 job 行一起收），
+	 * 再把已经收场的 job 行 `forget` 掉——否则点完满屏还是那几行终态记录，按钮看起来像坏了
+	 * （全部都是终态时更是“点了什么也没发生”）。停不成的行由宿主发 notice 说明。
+	 */
+	const stopAll = () => {
+		setStoppingAll(true);
+		appSend({ type: "kill_background_servers" });
+		for (const s of servers) {
+			if (kindOf(s) === "job" && jobStatusOf(s) !== "running") forgetRow(s);
+		}
+		// 对话视角的终态任务（转录派生）也一起收，否则上半段还挂着“已完成”的行。
+		onClearFinished?.();
+		// 端口行要等进程真退出才会消失：立即 + 两次复查（与 `stopTask` 同一套节奏）。
+		appSend({ type: "list_bg_servers" });
+		setTimeout(() => appSend({ type: "list_bg_servers" }), 1500);
+		setTimeout(() => appSend({ type: "list_bg_servers" }), 4000);
+		setTimeout(() => setStoppingAll(false), 8000);
 	};
 
 	return (
@@ -94,17 +256,20 @@ export function BgTasksModal({
 				<div className="bg-task-title">
 					<FiLayers aria-hidden />
 					<span>{t("bgTasks")}</span>
-					{servers.length > 0 && <em className="bg-task-count">{servers.length} 运行</em>}
+					{servers.length > 0 && (
+						<em className="bg-task-count">
+							{servers.length === runningCount
+								? `${servers.length} ${t("bgTaskRunning")}`
+								: `${runningCount} ${t("bgTaskRunning")} · ${servers.length}`}
+						</em>
+					)}
 				</div>
 				<div className="bg-task-head-actions">
 					<button
 						type="button"
 						className="bg-task-icon-btn"
 						title={t("bgTaskRefresh")}
-						onClick={() => {
-							appSend({ type: "list_bg_servers" });
-							appSend({ type: "project_scripts" });
-						}}
+						onClick={() => appSend({ type: "list_bg_servers" })}
 					>
 						<FiRefreshCw />
 					</button>
@@ -115,7 +280,7 @@ export function BgTasksModal({
 			</div>
 
 			<div className="bg-task-body">
-				{servers.length === 0 && scriptEntries.length === 0 ? (
+				{servers.length === 0 && tasks.length === 0 ? (
 					<div className="bg-task-empty">
 						<FiLayers />
 						<span>{t("bgTasksEmpty")}</span>
@@ -123,103 +288,209 @@ export function BgTasksModal({
 					</div>
 				) : null}
 
+				{tasks.length > 0 && (
+					<div className="bg-task-chat">
+						<div className="bg-task-kicker">
+							<span>{t("bgTaskChatTitle")}</span>
+							<span className="sp" />
+							<button
+								type="button"
+								className="btn bg-task-btn ghost sm"
+								disabled={tasks.every((task) => task.status === "running")}
+								title={t("bgTaskClearFinished")}
+								onClick={onClearFinished}
+							>
+								{t("bgTaskClearFinished")}
+							</button>
+						</div>
+						<div className="bg-task-running">
+							{tasks.map((task) => {
+								const jobId = task.taskId ?? task.id;
+								const rowKey = `chat:${task.id}`;
+								const expanded = liveLogTarget?.rowKey === rowKey;
+								return (
+									<div
+										key={task.id}
+										className={`bg-task-run-card ${jobId ? "expandable" : ""} ${expanded ? "expanded" : ""}`}
+										title={task.command || undefined}
+										onClick={() => {
+											if (jobId) toggleLiveLog(rowKey, jobId, task.name);
+										}}
+									>
+										<div className="bg-task-run-row">
+											<span className={bgTaskStatusDotClass(task.status)} aria-hidden />
+											<div className="bg-task-run-main">
+												<div className="bg-task-run-name">{task.name}</div>
+												<div className="bg-task-run-sub">
+													<span className={`bgn-status ${task.status}`}>{t(bgTaskStatusKey(task.status))}</span>
+													<span className="bg-task-cwd mono">{task.id}</span>
+													{task.exitCode !== undefined && task.status !== "completed" ? (
+														<span>{t("exitCode", { code: task.exitCode })}</span>
+													) : null}
+												</div>
+												{task.outputPath ? (
+													<button
+														type="button"
+														className="bg-task-run-path mono"
+														title={`${t("bgTaskOpenOutput")}\n${task.outputPath}`}
+														onClick={(e) => {
+															e.stopPropagation();
+															openFilePreview({
+																path: task.outputPath,
+																name: task.outputPath.split(/[\\/]/).pop() || task.name,
+															});
+														}}
+													>
+														{task.outputPath}
+													</button>
+												) : null}
+												{task.error ? <div className="bg-task-run-error">{task.error}</div> : null}
+											</div>
+											<div className="bg-task-run-actions" onClick={(e) => e.stopPropagation()}>
+												{jobId && (
+													<button
+														type="button"
+														className="bg-task-live-btn"
+														aria-expanded={expanded}
+														title={t("bgTaskOpenOutput")}
+														onClick={() => toggleLiveLog(rowKey, jobId, task.name)}
+													>
+														{expanded ? <FiChevronDown /> : <FiChevronRight />}
+													</button>
+												)}
+												{/* 运行中：能停就停（没有 `taskId` 的老插件条目停不了，不给假按钮）。 */}
+												{task.status === "running" ? (
+													task.taskId ? (
+														<button
+															type="button"
+															className="btn bg-task-btn danger sm"
+															disabled={stopping.has(task.taskId)}
+															onClick={() =>
+																stopTask(task.taskId!, () =>
+																	appSend({ type: "kill_background_server", taskId: task.taskId }),
+																)
+															}
+														>
+															{stopping.has(task.taskId) ? t("bgTaskStopping") : t("bgTaskStop")}
+														</button>
+													) : null
+												) : (
+													<button
+														type="button"
+														className="bg-task-icon-btn"
+														title={t("bgTaskClearOne")}
+														aria-label={t("bgTaskClearOne")}
+														onClick={() => onClearTask?.(task.id)}
+													>
+														<FiX />
+													</button>
+												)}
+											</div>
+										</div>
+										{renderLiveLogPanel(rowKey)}
+									</div>
+								);
+							})}
+						</div>
+					</div>
+				)}
+
 				{servers.length > 0 && (
 					<div className="bg-task-running">
 						{servers.map((s) => {
-							const kind = s.kind ?? (s.taskId ? "plugin" : "port");
+							const kind = kindOf(s);
 							const isPlugin = kind === "plugin";
 							const isJob = kind === "job";
+							const jobStatus = jobStatusOf(s);
+							const finishedJob = isJob && jobStatus !== "running";
 							const key = s.taskId ?? String(s.port);
 							const label = isPlugin ? s.plugin : isJob ? s.name || t("bgTaskJobKind") : `:${s.port}`;
 							const meta = [
 								s.name && !isJob ? s.name : null,
 								isPlugin && s.status ? s.status : null,
-								t("bgTaskSince") + " " + formatSince(s.since, t),
+								finishedJob ? t(bgTaskStatusKey(jobStatus)) : null,
+								finishedJob && s.exitCode !== undefined && s.exitCode !== null ? `exit=${s.exitCode}` : null,
+								finishedJob ? null : t("bgTaskSince") + " " + formatSince(s.since, t),
 								!isPlugin && s.pid ? `${t("bgTaskPid")} ${s.pid}` : null,
 							]
 								.filter(Boolean)
 								.join(" · ");
+							const rowKey = `srv:${key}`;
+							const jobId = isJob ? s.taskId : undefined;
+							const expanded = Boolean(jobId && liveLogTarget?.rowKey === rowKey);
 							return (
-								<div key={key} className="bg-task-run-card" title={s.command || undefined}>
-									<span className="bg-task-dot" aria-hidden />
-									<div className="bg-task-run-main">
-										<div className="bg-task-run-name">{label}</div>
-										<div className="bg-task-run-sub">{meta}</div>
+								<div
+									key={key}
+									className={`bg-task-run-card ${jobId ? "expandable" : ""} ${expanded ? "expanded" : ""}`}
+									title={s.command || undefined}
+									onClick={() => {
+										if (jobId) toggleLiveLog(rowKey, jobId, label ?? jobId);
+									}}
+								>
+									<div className="bg-task-run-row">
+										<span className={isJob ? bgTaskStatusDotClass(jobStatus) : "bg-task-dot"} aria-hidden />
+										<div className="bg-task-run-main">
+											<div className="bg-task-run-name">{label}</div>
+											<div className="bg-task-run-sub">{meta}</div>
+										</div>
+										<div className="bg-task-run-actions" onClick={(e) => e.stopPropagation()}>
+											{jobId && (
+												<button
+													type="button"
+													className="bg-task-live-btn"
+													aria-expanded={expanded}
+													title={t("bgTaskOpenOutput")}
+													onClick={() => toggleLiveLog(rowKey, jobId, label ?? jobId)}
+												>
+													{expanded ? <FiChevronDown /> : <FiChevronRight />}
+												</button>
+											)}
+											{kind === "port" && (
+												<button
+													type="button"
+													className={`bg-task-icon-btn ${s.keep ? "active" : ""}`}
+													title={s.keep ? t("bgTaskKeepOn") : t("bgTaskKeep")}
+													aria-pressed={!!s.keep}
+													onClick={() => appSend({ type: "set_bg_keep", port: s.port ?? 0, keep: !s.keep })}
+												>
+													📌
+												</button>
+											)}
+											{isJob && !finishedJob && (
+												<button
+													type="button"
+													className="bg-task-icon-btn"
+													title={t("bgTaskRestart")}
+													onClick={() => appSend({ type: "restart_bg_job", taskId: s.taskId ?? "" })}
+												>
+													<FiRefreshCw />
+												</button>
+											)}
+											{finishedJob ? (
+												<button
+													type="button"
+													className="btn bg-task-btn sm"
+													title={t("bgTaskClearOne")}
+													onClick={() => clearRow(s)}
+												>
+													{t("bgTaskClearOne")}
+												</button>
+											) : (
+												<button
+													type="button"
+													className="btn bg-task-btn danger sm"
+													disabled={stopping.has(s.taskId ?? String(s.port))}
+													onClick={() => stopServer(s)}
+												>
+													{stopping.has(s.taskId ?? String(s.port)) ? t("bgTaskStopping") : t("bgTaskStop")}
+												</button>
+											)}
+										</div>
 									</div>
-									<div className="bg-task-run-actions">
-										{kind === "port" && (
-											<button
-												type="button"
-												className={`bg-task-icon-btn ${s.keep ? "active" : ""}`}
-												title={s.keep ? t("bgTaskKeepOn") : t("bgTaskKeep")}
-												aria-pressed={!!s.keep}
-												onClick={() => appSend({ type: "set_bg_keep", port: s.port ?? 0, keep: !s.keep })}
-											>
-												📌
-											</button>
-										)}
-										{isJob && (
-											<button
-												type="button"
-												className="bg-task-icon-btn"
-												title={t("bgTaskRestart")}
-												onClick={() => appSend({ type: "restart_bg_job", taskId: s.taskId ?? "" })}
-											>
-												<FiRefreshCw />
-											</button>
-										)}
-										<button
-											type="button"
-											className="btn bg-task-btn danger sm"
-											disabled={stopping.has(s.taskId ?? String(s.port))}
-											onClick={() => stopServer(s)}
-										>
-											{stopping.has(s.taskId ?? String(s.port)) ? t("bgTaskStopping") : t("bgTaskStop")}
-										</button>
-									</div>
+									{renderLiveLogPanel(rowKey)}
 								</div>
 							);
 						})}
-					</div>
-				)}
-
-				{scriptEntries.length > 0 && (
-					<div className="bg-task-scripts">
-						<div className="bg-task-kicker">
-							<span>{t("bgTaskQuickStart")}</span>
-							{projectScripts?.cwd ? (
-								<span className="bg-task-cwd mono" title={projectScripts.cwd}>
-									{projectScripts.cwd}
-								</span>
-							) : null}
-						</div>
-						<div className="bg-task-script-list">
-							{scriptEntries.map(([name, cmd]) => {
-								const running = runningScripts.has(name);
-								return (
-									<div key={name} className="bg-task-script-row" title={cmd}>
-										<div className="bg-task-script-cmd mono">
-											<span className="bg-task-npm">npm run </span>
-											<span className="bg-task-script-name">{name}</span>
-										</div>
-										<button
-											type="button"
-											className={`btn bg-task-btn sm ${running ? "" : "primary"}`}
-											disabled={running}
-											onClick={() => appSend({ type: "start_bg_script", script: name })}
-										>
-											{running ? (
-												t("bgTaskRunning")
-											) : (
-												<>
-													<FiPlay aria-hidden /> {t("bgTaskStart")}
-												</>
-											)}
-										</button>
-									</div>
-								);
-							})}
-						</div>
 					</div>
 				)}
 
@@ -264,14 +535,15 @@ export function BgTasksModal({
 					</select>
 				</label>
 				<span className="sp" />
+				{/* 面板上任何一行都算“有事可做”：只看 `servers` 会让只有对话任务时按钮点不动。 */}
 				<button
 					type="button"
 					className="btn bg-task-btn ghost danger sm"
-					disabled={servers.length === 0}
+					disabled={stoppingAll || (servers.length === 0 && tasks.length === 0)}
 					title={t("bgTaskStopAll")}
-					onClick={() => appSend({ type: "kill_background_servers" })}
+					onClick={stopAll}
 				>
-					<FiSquare aria-hidden /> {t("bgTaskStopAll")}
+					<FiSquare aria-hidden /> {stoppingAll ? t("bgTaskStopping") : t("bgTaskStopAll")}
 				</button>
 			</div>
 		</Modal>

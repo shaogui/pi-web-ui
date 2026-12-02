@@ -62,7 +62,7 @@ describe("Claude 权限桥：宿主侧审批", () => {
 				// Windows 上残留句柄会让清理抛 EPERM：临时目录留给 OS，用例结论不受影响
 			}
 		}
-		delete process.env.PI_WEB_UNATTENDED_APPROVAL_TIMEOUT;
+		delete process.env.KEEL_UNATTENDED_APPROVAL_TIMEOUT;
 	});
 
 	function build(clientId: string) {
@@ -114,7 +114,7 @@ describe("Claude 权限桥：宿主侧审批", () => {
 	});
 
 	it("无人值守会话（plugin:/scheduler:）超时后拒绝，并把弹窗收回去", async () => {
-		process.env.PI_WEB_UNATTENDED_APPROVAL_TIMEOUT = "0.05";
+		process.env.KEEL_UNATTENDED_APPROVAL_TIMEOUT = "0.05";
 		const { driver, sink, sent, session } = build("plugin:demo");
 		await session.prompt("跑个命令");
 		sink().onApprovalRequest("req-3", "Bash", { command: "ls" });

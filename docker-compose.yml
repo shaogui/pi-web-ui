@@ -5,9 +5,9 @@ services:
     ports:
       - "8787:8787"
     environment:
-      PI_WEB_PORT: "8787"
-      PI_WEB_TOKEN: "change-me"
-      PI_WEB_HOST: "0.0.0.0"
+      KEEL_PORT: "8787"
+      KEEL_TOKEN: "change-me"
+      KEEL_HOST: "0.0.0.0"
     volumes:
       - pi-web-data:/app/.pi-web
     restart: unless-stopped

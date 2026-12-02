@@ -44,7 +44,7 @@ afterEach(() => {
 
 describe("全局菜单挂载", () => {
 	it("独立于群组和其他视图分支，始终挂载唯一菜单", () => {
-		const source = readFileSync(new URL("../../web/src/App.tsx", import.meta.url), "utf8");
+		const source = readFileSync(new URL("../../web/src/app/WorkspaceShell.tsx", import.meta.url), "utf8");
 		expect(source.match(/<ContextMenu\b/g)).toHaveLength(1);
 		const providerChildren = source.slice(source.indexOf("<TemplateProvider "));
 		expect(providerChildren).toMatch(/^<TemplateProvider[^\n]*>\s*(?:\{\/\*[\s\S]*?\*\/\}\s*)?<ContextMenu\b/);

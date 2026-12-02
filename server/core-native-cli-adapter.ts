@@ -41,7 +41,7 @@ export function asCoreNativeCliTerminals(manager: unknown): CoreNativeCliTermina
  * （转录 + 绑定 + hook 观察 + 状态账 + 标题写回），判定/合并全部复用老树抽出来的单源叶子。
  */
 export interface CoreNativeCliSinks {
-	/** CLI 转录与 hook 暂存目录的根（宿主 `PI_WEB_DATA_DIR`）。 */
+	/** CLI 转录与 hook 暂存目录的根（宿主 `KEEL_DATA_DIR`）。 */
 	dataDir: string;
 	/** 该对话懒建的终端管理器（没有 = 还没起过终端）；`cwd` 只用于懒建时定工作区根。 */
 	terminalOf(conversationId: string, cwd?: string): CoreNativeCliTerminals | undefined;

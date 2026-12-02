@@ -148,7 +148,7 @@ describe("desktop/portable.ts 便携模式纯逻辑", () => {
 
 			const customPaths = resolvePortablePaths(exePath, {
 				PI_PORTABLE_ROOT: tempDir,
-				PI_WEB_DATA_DIR: join(tempDir, "custom-web"),
+				KEEL_DATA_DIR: join(tempDir, "custom-web"),
 				PI_CODING_AGENT_DIR: join(tempDir, "custom-agent"),
 				NPM_CONFIG_PREFIX: join(tempDir, "custom-npm-global"),
 				NPM_CONFIG_CACHE: join(tempDir, "custom-npm-cache"),
@@ -207,15 +207,16 @@ describe("desktop/portable.ts 便携模式纯逻辑", () => {
 
 			expect(env.PI_PORTABLE).toBe("1");
 			expect(env.PI_PORTABLE_ROOT).toBe(tempDir);
-			expect(env.PI_WEB_DATA_DIR).toBe(join(tempDir, "data", "web"));
+			expect(env.KEEL_DATA_DIR).toBe(join(tempDir, "data", "web"));
 			expect(env.PI_CODING_AGENT_DIR).toBe(join(tempDir, "data", "agent"));
-			expect(env.PI_WEB_CWD).toBe(join(tempDir, "data", "workspace"));
+			// 服务端不再认环境变量里的工作区（只认 --cwd / 上次打开的项目），便携模式只保证目录在
+			expect(existsSync(join(tempDir, "data", "workspace"))).toBe(true);
 			expect(env.GIT_CONFIG_GLOBAL).toBe(join(tempDir, "data", "git", ".gitconfig"));
 			expect(env.HOME).toBe(join(tempDir, "data", "home"));
 			expect(env.USERPROFILE).toBe(join(tempDir, "data", "home"));
 
 			expect(env.SHELL).toBe(join(gitDir, "usr", "bin", "bash.exe"));
-			expect(env.PI_WEB_SHELL).toBe(join(gitDir, "usr", "bin", "bash.exe"));
+			expect(env.KEEL_SHELL).toBe(join(gitDir, "usr", "bin", "bash.exe"));
 			expect(env.PATH).toContain(join(gitDir, "cmd"));
 			expect(env.PATH).toContain(join(gitDir, "usr", "bin"));
 

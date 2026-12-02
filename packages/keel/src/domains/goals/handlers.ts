@@ -76,7 +76,7 @@ export interface GoalHandlers {
 	clearGoal(conversationId?: string): Promise<void>;
 	startGoalWizard(text: string, opts?: GoalWizardOptions): Promise<void>;
 	setGoalPrefs(opts?: GoalPrefsPatch): Promise<void>;
-	updatePlan(steps: PlanStep[], activeStepId?: string | null, conversationId?: string): void;
+	updatePlan(steps: PlanStep[], activeStepId?: string | null, conversationId?: string): PlanState | null;
 	updatePlanStep(stepId: string, patch: Partial<PlanStep>, conversationId?: string): void;
 	deletePlanStep(stepId: string, conversationId?: string): void;
 	addPlanStep(step: PlanStep, afterStepId?: string, conversationId?: string): void;
@@ -188,9 +188,11 @@ export function createGoalHandlers(options: GoalHandlersOptions): GoalHandlers {
 			return Promise.resolve();
 		},
 
-		updatePlan(steps: PlanStep[], activeStepId?: string | null, conversationId?: string) {
+		updatePlan(steps: PlanStep[], activeStepId?: string | null, conversationId?: string): PlanState | null {
 			const id = conversationOf(conversationId);
-			publishPlan(id, planStore().setPlan(id, steps, activeStepId, options.sessionIdOf?.(id)));
+			const plan = planStore().setPlan(id, steps, activeStepId, options.sessionIdOf?.(id));
+			publishPlan(id, plan);
+			return plan;
 		},
 		updatePlanStep(stepId: string, patch: Partial<PlanStep>, conversationId?: string) {
 			stepWrite(conversationId, (plans, id, sessionId) => plans.updateStep(id, stepId, patch, sessionId));

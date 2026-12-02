@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	applyPlan,
+	applyVisibilityDelta,
 	contentFingerprint,
 	estimateMessageHeight,
 	getPlaceholderHeight,
@@ -83,6 +84,21 @@ describe("applyPlan", () => {
 	it("hide/show 正确增删且不改入参", () => {
 		const prev = new Set(["a", "b"]);
 		const next = applyPlan(prev, { show: ["a"], hide: ["c"], shrinkAbove: 0 });
+		expect(next).toEqual(new Set(["b", "c"]));
+		expect(prev).toEqual(new Set(["a", "b"]));
+	});
+});
+
+describe("applyVisibilityDelta", () => {
+	it("无实际变化时返回原引用", () => {
+		const prev = new Set(["a", "b"]);
+		expect(applyVisibilityDelta(prev, ["x"], ["a"])).toBe(prev);
+		expect(applyVisibilityDelta(prev, [], [])).toBe(prev);
+	});
+
+	it("按 show / hide 增量更新集合且不改入参", () => {
+		const prev = new Set(["a", "b"]);
+		const next = applyVisibilityDelta(prev, ["a"], ["c"]);
 		expect(next).toEqual(new Set(["b", "c"]));
 		expect(prev).toEqual(new Set(["a", "b"]));
 	});

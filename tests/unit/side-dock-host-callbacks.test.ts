@@ -11,7 +11,8 @@ import { LanguageProvider } from "../../web/src/i18n.js";
 import type { UiSlotEntry } from "../../web/src/ui-slots.js";
 import type { ChatState } from "../../web/src/use-chat.js";
 
-const APP_TSX = fs.readFileSync(path.join(__dirname, "../../web/src/App.tsx"), "utf8");
+const SHELL_TSX = fs.readFileSync(path.join(__dirname, "../../web/src/app/WorkspaceShell.tsx"), "utf8");
+const NAV_TSX = fs.readFileSync(path.join(__dirname, "../../web/src/app/use-workspace-navigation.tsx"), "utf8");
 const DOCK_TSX = fs.readFileSync(path.join(__dirname, "../../web/src/components/SideDock.tsx"), "utf8");
 
 const chatStub = {
@@ -69,11 +70,11 @@ describe("侧栏停靠栏的宿主回调", () => {
 	});
 
 	it("App 给两侧停靠栏喂同一份 barProps，且里面带齐沙箱 / 打开项目 / 终端高亮", () => {
-		expect(APP_TSX).toContain("<SideDock");
-		expect(APP_TSX.match(/barProps=\{sidebarBarProps\}/g)?.length).toBe(2);
-		const start = APP_TSX.indexOf("const sidebarBarProps: BarHostProps");
+		expect(SHELL_TSX).toContain("<SideDock");
+		expect(SHELL_TSX.match(/barProps=\{sidebarBarProps\}/g)?.length).toBe(2);
+		const start = NAV_TSX.indexOf("const sidebarBarProps: BarHostProps");
 		expect(start).toBeGreaterThan(-1);
-		const body = APP_TSX.slice(start, APP_TSX.indexOf("\n\t};", start));
+		const body = NAV_TSX.slice(start, NAV_TSX.indexOf("\n\t};", start));
 		for (const key of [
 			"onOpenSandboxModal",
 			"onOpenProjectPicker",
@@ -88,12 +89,12 @@ describe("侧栏停靠栏的宿主回调", () => {
 	});
 
 	it("项目选择器在 App 里只挂一个实例（顶栏 chip / 停靠栏 / cwd chip 共用）", () => {
-		expect(APP_TSX.match(/<ProjectPickerHost/g)?.length).toBe(1);
+		expect(SHELL_TSX.match(/<ProjectPickerHost/g)?.length).toBe(1);
 		// 对话框与 set_cwd / make_dir 载荷只写在宿主组件里，不能再在顶栏 / 停靠栏各自弹一个
 		const host = fs.readFileSync(path.join(__dirname, "../../web/src/components/ProjectPickerHost.tsx"), "utf8");
 		expect(host).toContain('type: "set_cwd"');
 		expect(host).toContain("setAsCwd: true");
-		expect(APP_TSX).not.toContain("<ProjectPicker\n");
+		expect(SHELL_TSX).not.toContain("<ProjectPicker\n");
 	});
 
 	it("挪到侧栏的「沙箱」按钮点得动（onOpenSandboxModal）", () => {

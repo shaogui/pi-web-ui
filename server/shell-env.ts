@@ -26,7 +26,7 @@ const DEFAULT_TIMEOUT_MS = 1500;
 const MAX_PATH_CHARS = 64 * 1024;
 const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 
-/** 捕获默认硬超时（`PI_WEB_PATH_CAPTURE_TIMEOUT_MS` 未设时）；`node-path.ts` 做范围归一，那边是单源。 */
+/** 捕获默认硬超时（`KEEL_PATH_CAPTURE_TIMEOUT_MS` 未设时）；`node-path.ts` 做范围归一，那边是单源。 */
 export const DEFAULT_CAPTURE_TIMEOUT_MS = DEFAULT_TIMEOUT_MS;
 
 export interface ShellEnvOptions {
@@ -57,8 +57,8 @@ export function captureCommands(marker: string, options: ShellEnvOptions = {}): 
 			{ command: "pwsh", args: ["-NoLogo", "-NonInteractive", "-Command", expression] },
 			{ command: "powershell", args: ["-NoLogo", "-NonInteractive", "-Command", expression] },
 		];
-		if (env.PI_WEB_SHELL)
-			specs.push({ command: env.PI_WEB_SHELL, args: ["-ilc", `printf '${marker}%s${marker}' "$PATH"`] });
+		if (env.KEEL_SHELL)
+			specs.push({ command: env.KEEL_SHELL, args: ["-ilc", `printf '${marker}%s${marker}' "$PATH"`] });
 		return specs;
 	}
 	const shell = env.SHELL || "/bin/bash";

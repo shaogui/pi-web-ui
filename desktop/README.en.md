@@ -30,12 +30,12 @@ This capability requires updating and restarting the desktop shell; updating onl
 
 ## Choosing and running
 
-| Form                                               | Fits                                           | Install and start                                                                                                                                  |
-| -------------------------------------------------- | ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Windows NSIS installer `*-setup.exe`               | A fixed machine                                | Run the installer, choose the install directory, then open the app                                                                                 |
-| macOS `.dmg`                                       | Mac desktop app                                | Drag the `.app` into Applications, then open it                                                                                                    |
-| Linux `.AppImage`                                  | Linux desktop app                              | Make it executable and run it, e.g. `chmod +x ./文件名.AppImage`                                                                                   |
-| Windows `pi-web-ui-desktop-<version>-portable.zip` | Carry the program and data on a portable drive | Extract fully into a writable directory and run `启动Pi.bat` or `PiPortable.bat` in the root, see [portable build notes](../launcher/README.en.md) |
+| Form                                  | Fits                                                                  | Install and start                                                                                                                                  |
+| ------------------------------------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Windows NSIS installer `*-setup.exe`  | A fixed machine                                                       | Run the installer, choose the install directory, then open the app                                                                                 |
+| macOS `.dmg`                          | Mac desktop app                                                       | Drag the `.app` into Applications, then open it                                                                                                    |
+| Linux `.AppImage`                     | Linux desktop app                                                     | Make it executable and run it, e.g. `chmod +x ./文件名.AppImage`                                                                                   |
+| Windows `keel-<version>-portable.zip` | Carry the program and data on a portable drive (with built-in kernel) | Extract fully into a writable directory and run `启动Pi.bat` or `PiPortable.bat` in the root, see [portable build notes](../launcher/README.en.md) |
 
 The Windows portable ZIP is an Electron app plus a `.bat` launcher script and needs no Python to run; it isn't the same distribution form as the Python launcher. The current repo's `launcher/` contains no Python launcher. The macOS update ZIP is also not a Windows portable package.
 
@@ -44,24 +44,24 @@ Configure the model and authentication on first entry. `/setup` is for service a
 Unsigned or notarized packages may be blocked by the system; the downloaded artifact is the source of truth. Windows may show a SmartScreen prompt. If macOS reports 「已损坏」(damaged) or Gatekeeper blocks it, after confirming the source is trustworthy and placing the app in Applications, clear the quarantine attribute and open it:
 
 ```bash
-xattr -dr com.apple.quarantine /Applications/pi-web-ui-desktop.app
-open -a /Applications/pi-web-ui-desktop.app
+xattr -dr com.apple.quarantine /Applications/keel.app
+open -a /Applications/keel.app
 ```
 
 ## Data, ports and usage limits
 
 In non-portable mode, Electron's own state lives in the system's Electron `userData` directory; service data defaults to its `data/` subdirectory. The exact `userData` location depends on the OS and app name — confirm it from the startup log rather than treating the install directory as the data directory.
 
-| Setting                    | Actual behaviour                                                                                                                                                                       |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PI_WEB_DATA_DIR`          | Overrides the data directory for WebUI config, plugins, etc.; non-portable default `<userData>/data`, separate from the CLI's `~/.pi-web`                                              |
-| `PI_CODING_AGENT_DIR`      | Overrides the pi config, auth and session directory; non-portable default shares `~/.pi/agent`                                                                                         |
-| `PI_WEB_CWD`               | Overrides the initial workspace; non-portable default is the user's home directory, so specify a project directory explicitly instead of making the whole home directory the workspace |
-| `PI_WEB_PORT`              | When set explicitly, that port is tried first; otherwise `8790` is preferred, falling back to a random free port if it's taken                                                         |
-| `PI_WEB_HEALTH_TIMEOUT_MS` | Milliseconds to wait for `/api/health`, default `60000`; a positive value is at least `1000`, invalid or non-positive values fall back to the default                                  |
-| Access-token env var       | Sets the service access token; the desktop window loads with `?token=` once to authenticate, after which the frontend strips the token from the URL                                    |
-| `PI_WEB_DESKTOP_URL`       | Development mode only: points the window at an existing service; ignored in packaged builds, see the integration workflow below                                                        |
-| `PI_WEB_SDK=bundled`       | Forces the bundled pi SDK; by default it follows a newer pi copy detected on the machine, see [environment variables](../docs/env-vars.md)                                             |
+| Setting                  | Actual behaviour                                                                                                                                                                       |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `KEEL_DATA_DIR`          | Overrides the data directory for WebUI config, plugins, etc.; non-portable default `<userData>/data`, separate from the CLI's `~/.pi-web`                                              |
+| `PI_CODING_AGENT_DIR`    | Overrides the pi config, auth and session directory; non-portable default shares `~/.pi/agent`                                                                                         |
+| `KEEL_CWD`               | Overrides the initial workspace; non-portable default is the user's home directory, so specify a project directory explicitly instead of making the whole home directory the workspace |
+| `KEEL_PORT`              | When set explicitly, that port is tried first; otherwise `8790` is preferred, falling back to a random free port if it's taken                                                         |
+| `KEEL_HEALTH_TIMEOUT_MS` | Milliseconds to wait for `/api/health`, default `60000`; a positive value is at least `1000`, invalid or non-positive values fall back to the default                                  |
+| Access-token env var     | Sets the service access token; the desktop window loads with `?token=` once to authenticate, after which the frontend strips the token from the URL                                    |
+| `KEEL_DESKTOP_URL`       | Development mode only: points the window at an existing service; ignored in packaged builds, see the integration workflow below                                                        |
+| `KEEL_SDK=bundled`       | Forces the bundled pi SDK; by default it follows a newer pi copy detected on the machine, see [environment variables](../docs/env-vars.md)                                             |
 
 A fixed port keeps Chromium's Origin stable, which helps preserve localStorage settings such as theme and panel widths; after falling back to a random port, those per-origin UI states may differ. The desktop sidecar always listens on `127.0.0.1`; for remote deployment see the [deployment guide](../docs/deployment.md).
 
@@ -90,14 +90,14 @@ npm run desktop:dev     # compile the desktop shell, then start the local sideca
 
 ```bash
 # POSIX shell
-PI_WEB_DESKTOP_URL=http://localhost:5173 npm run desktop:dev
+KEEL_DESKTOP_URL=http://localhost:5173 npm run desktop:dev
 ```
 
 ```powershell
 # PowerShell
-$env:PI_WEB_DESKTOP_URL = 'http://localhost:5173'
+$env:KEEL_DESKTOP_URL = 'http://localhost:5173'
 npm run desktop:dev
-Remove-Item Env:PI_WEB_DESKTOP_URL
+Remove-Item Env:KEEL_DESKTOP_URL
 ```
 
 This override uses the existing address directly and starts no sidecar; integration-test data and ports are whatever the separately started dev service provides.

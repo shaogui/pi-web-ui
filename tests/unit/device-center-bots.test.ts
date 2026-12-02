@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, parse } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -10,7 +10,7 @@ afterEach(async () => {
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 async function fixture() {
-	const dir = await mkdtemp(join(tmpdir(), "device-bots-"));
+	const dir = await realpath(await mkdtemp(join(tmpdir(), "device-bots-")));
 	cleanups.push(() => rm(dir, { recursive: true, force: true }));
 	const dataDir = join(dir, "data");
 	const cwd = join(dir, "project");
@@ -361,6 +361,24 @@ describe("local Bot registry", () => {
 		}
 		await expect(f.registry.upsert({ ...bot, cwd: "ssh://bad-uri" })).rejects.toMatchObject({
 			code: "WORKSPACE_INVALID",
+		});
+	});
+
+	it("persists useGlobalPrompt boolean and rejects non-boolean values", async () => {
+		const f = await fixture();
+		const bot = await f.registry.upsert({ ...f.input, useGlobalPrompt: false });
+		expect(bot.useGlobalPrompt).toBe(false);
+		expect((await createLocalBotRegistry(f.dataDir)).get(bot.id)?.useGlobalPrompt).toBe(false);
+		const updated = await f.registry.upsert({ ...bot, useGlobalPrompt: true });
+		expect(updated.useGlobalPrompt).toBe(true);
+		await expect(
+			f.registry.upsert({ ...updated, useGlobalPrompt: "false" } as unknown as LocalBotInput),
+		).rejects.toMatchObject({ code: "BOT_INVALID" });
+
+		const scoped = await f.registry.upsert({ ...updated, promptSections: ["tools", "cwd"] });
+		expect(scoped.promptSections).toEqual(["tools", "cwd"]);
+		await expect(f.registry.upsert({ ...scoped, promptSections: ["unknown_section"] })).rejects.toMatchObject({
+			code: "BOT_INVALID",
 		});
 	});
 });

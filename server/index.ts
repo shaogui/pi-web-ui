@@ -1,5 +1,5 @@
 /**
- * pi-web-ui server entry.
+ * keel server entry.
  *
  * - Serves the built frontend (web/dist) in production; in dev, Vite serves it
  *   on :5173 and proxies /ws to this server.
@@ -7,9 +7,8 @@
  *   protocol defined in protocol.ts.
  *
  * Env:
- *   PI_WEB_PORT     HTTP port (default 8787)
- *   PI_WEB_CWD      workspace the agent operates in (default: process.cwd())
- *   PI_WEB_DATA_DIR where per-client UI state is stored (client-state.json,
+ *   KEEL_PORT     HTTP port (default 8787)
+ *   KEEL_DATA_DIR where per-client UI state is stored (client-state.json,
  *   default: <home>/.pi-web). Chat sessions are NOT stored here — they live
  *   in the pi agent's global TUI session dir (~/.pi/agent/sessions/--<cwd>--/)
  *   via the SDK default, so this web UI, the dev instance, and the pi CLI/TUI
@@ -19,7 +18,13 @@
 // 必须排在所有 import 之前：先装上「Windows 不弹控制台」进程级开关，后面求值的模块
 // （含 module 作用域里的 `promisify(execFile)` 捕获、插件里的 spawn）才都吃到它。
 import "../shared/hide-console-windows.js";
+import { migrateLegacyEnv } from "../shared/env-compat.js";
+migrateLegacyEnv();
+import { resolveDefaultDataDir } from "../shared/data-dir.js";
 import { sleep } from "./async-utils.js";
+import * as compactionSidecar from "./compaction-state.js";
+import { UnifiedSessionIndex } from "./unified-sessions.js";
+import { bootstrapUnifiedSessionIndex } from "./unified-sessions-bootstrap.js";
 import { botExecutionMessageAllowed } from "./device-center/bot-execution.js";
 import { createBotDraftStore, normalizeBotDraft } from "./device-center/bot-drafts.js";
 import { createBotDraftRunner } from "./bot-draft-runner.js";
@@ -29,7 +34,9 @@ import { startBotMemoryMaintenance } from "./device-center/bot-memory-scheduler.
 import { ALL_AGENT_TOOL_ENTRIES, effectiveDisabledAgentTools, isToolSupportedOnPlatform } from "./tool-manager.js";
 import "./patch-remote-catalog.js";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { createDirectoryStrict, DirectoryCreateError } from "./files-service.js";
 import { registerPromptTemplateRoutes } from "./prompt-templates.js";
+import { registerGlobalPromptRoutes } from "./global-prompt-files.js";
 import { createQuickAskRuntime, registerQuickAskRoutes } from "./quick-ask.js";
 import { QuickAskError, readQuickAskHistoryConversation } from "./quick-ask-context.js";
 import { SandboxManager } from "./sandbox-service.js";
@@ -59,6 +66,7 @@ import { resolvePiEngineAttach } from "../packages/keel/src/app/engine-mode.js";
 import { createGroupRouterModelDirectory } from "./group-router-models.js";
 import { createCoreModelAdmin } from "./core-model-adapter.js";
 import { createCoreSettingsAdapter } from "./core-settings-adapter.js";
+import { MarkerService } from "./marker-service.js";
 import { createCoreSlashCommands } from "./core-commands-adapter.js";
 import { createCoreAttachments } from "./core-attachments-adapter.js";
 import { createCoreFiles } from "./core-files-adapter.js";
@@ -69,6 +77,8 @@ import { createCorePlugins } from "./core-plugin-adapter.js";
 import { createCorePluginToolSync } from "./core-plugin-tool-sync-adapter.js";
 import { createCoreWorktree } from "./core-worktree-adapter.js";
 import { createCoreBackground } from "./core-background-adapter.js";
+import { BackgroundTaskService, handleHostBackgroundTaskMessage } from "./background-task-service.js";
+import { pickLatestClientSnapshot } from "./plugin-conversation-view.js";
 import { asCoreNativeCliTerminals, createCoreNativeCli } from "./core-native-cli-adapter.js";
 import { createCoreBotChat } from "./core-bot-adapter.js";
 import { createCoreChatModePort } from "./core-chat-mode-adapter.js";
@@ -76,13 +86,13 @@ import { createCoreGoalRunPort } from "./core-goal-run-adapter.js";
 import { createCorePresetTranscriptPort } from "./core-preset-adapter.js";
 import { createCoreToolInfoAdapter } from "./core-tool-info-adapter.js";
 import { createCoreQuickAskAdapter } from "./core-quick-ask-adapter.js";
-import { createCoreDshPatches, createCoreEnginePermissionMode } from "./core-engine-extras-adapter.js";
+import { createCoreEnginePermissionMode } from "./core-engine-extras-adapter.js";
 import { CoreUiBridges } from "./core-ui-bridge-adapter.js";
 import { WebUIContext } from "./webui-context.js";
 import { ClientStateStore } from "./client-state.js";
 import { isAbsoluteWirePath, wireToAbs } from "./files-service.js";
 import { WS_MAX_PAYLOAD_BYTES } from "./payload-limits.js";
-import { httpHostAllowed, isLoopbackHost, hostWithoutPort } from "./host-guard.js";
+import { httpHostAllowed, isLoopbackHost } from "./host-guard.js";
 import { registerFileTransferRoutes } from "./file-transfer-routes.js";
 import { initAttachmentStore, findAttachment } from "./attachment-store.js";
 import { isOfficeFile, OFFICE_MAX_FILE_BYTES, unzipFiles } from "./office-parse.js";
@@ -91,6 +101,13 @@ import { scheduleUploadCleanup } from "./uploads.js";
 import { ensureWindowsBash, windowsBashDir } from "./ensure-bash.js";
 import { augmentNodePath, augmentNodePathFromShell } from "./node-path.js";
 import { listThemes, readThemeCss, resolveThemeFile } from "./themes.js";
+import {
+	installCommunityTheme,
+	OFFICIAL_THEME_CATALOG_URL,
+	readThemeCatalog,
+	syncThemeCatalog,
+	uninstallCommunityTheme,
+} from "./theme-catalog.js";
 import { isManaged, managedRefusal } from "./managed.js";
 import { launchOrigin, toServiceInfo } from "./launch-origin.js";
 import { acquireKernelLock, formatLockDenied, releaseKernelLock } from "../shared/instance-lock.js";
@@ -134,19 +151,44 @@ import { createDeviceLanAccess } from "./device-center/device-lan-access.js";
 import { isSelfAuthenticatedWebhook } from "./device-center/hub-webhooks.js";
 
 import { createHostMetricsSampler } from "./host-metrics.js";
+import { makeScheduleTool } from "./schedule-agent-tool.js";
+import { makePresentFilesTool } from "./present-files-tool.js";
+import { makeSkillTool, type SkillCatalogEntry } from "./skill-tool.js";
+import { makeWorktreeTool } from "./worktree-tool.js";
+import { makeSandboxTool } from "./sandbox-tool.js";
+import { makeMcpManageTool } from "./mcp-agent-tool.js";
+import { createMcpManageToolHost } from "./mcp-manage-host.js";
+import { makePhoneTool } from "./phone-tool.js";
+import { runWorkspaceCommand } from "./workspace-queue.js";
+import { makeBrowserScriptTool } from "./browser-script-tool.js";
+import { makeBrowserDesignTool } from "./browser-design-tool.js";
+import { makeClaimFilesTool } from "./claim-files-tool.js";
+import { ClaimStore } from "./claim-store.js";
+import { makeCanvasTool } from "./canvas/canvas-agent-tool.js";
+import { buildCompactionInstructions, makeCompactContextTool } from "./compact-context-tool.js";
+import { discoverDiskSkills } from "./skill-discovery.js";
 import { SchedulerStore } from "./scheduler-tasks.js";
 import { deliverScheduledRun, type SchedulerWakeReceipt } from "./scheduler-delivery.js";
 import { BackgroundExecutorRegistry } from "./background-executors.js";
 import { initHttpProxy } from "./http-proxy.js";
 import { getLiveLspDiagnostics, globalLspPool, makeLspTool } from "./lsp-tool.js";
-import { buildPiWebTokenCookie, decodeCookieToken, isTlsRequest } from "./auth-cookie.js";
+import {
+	TOKEN_COOKIE_MAX_AGE_SECONDS,
+	buildPiWebTokenCookie,
+	clearPiWebTokenCookies,
+	decodeCookieToken,
+	isTlsRequest,
+} from "./auth-cookie.js";
+import { createAuthSessionStore } from "./auth-session.js";
 import { authBlocked, noteAuthFailure, resetAuth } from "./auth-throttle.js";
 import { AUTH_ERROR_PARAM, AUTH_LOGIN_PATH, loginFailureLocation, sanitizeNextPath } from "./auth-login.js";
 import {
 	configFilePath,
 	isLoopbackAddress,
 	loadServerFileConfig,
+	resolveConfigEnv,
 	saveServerFileConfig,
+	setActiveServerConfig,
 	tokenWarning,
 } from "./server-config.js";
 import { renderSetupHtml } from "./setup-page.js";
@@ -160,6 +202,8 @@ import {
 	webBuildHealth,
 } from "./web-build.js";
 import { storageIntegritySnapshot } from "./versioned-doc.js";
+import { backgroundTaskHost, disposeBackgroundTaskHost } from "./bg-tasks/host.js";
+import { JOB_TASK_PREFIX, outputSize, readFromOffset, readTailText } from "./bg-tasks/index.js";
 import { buildLangCookie, readLangCookie, renderUnauthorizedHtml, resolvePageLang } from "./unauthorized-page.js";
 import { formatStartupBannerLines } from "./startup-banner.js";
 import { getAppVersion, getPkgRoot } from "./pkg-info.js";
@@ -191,6 +235,13 @@ import { CanvasOrchestrator } from "./canvas/canvas-orchestrator.js";
 import { executeScheduledCanvas, validateScheduledCanvas } from "./canvas/canvas-scheduled-task.js";
 import { setCanvasBroadcaster, setCanvasRuntime } from "./canvas/canvas-agent-tool.js";
 import { handleCanvasMessage } from "./canvas/canvas-dispatch.js";
+import { registerCanvasHookRoutes, isCanvasHookRequest } from "./canvas/canvas-hooks.js";
+import { registerCanvasMediaRoutes } from "./canvas/canvas-media-routes.js";
+import { CanvasTriggerRunner } from "./canvas/canvas-triggers.js";
+import { CanvasTriggerStore } from "./canvas/canvas-trigger-store.js";
+import { CanvasTriggerPoller } from "./canvas/canvas-trigger-poller.js";
+import { handleCanvasTriggerMessage } from "./canvas/canvas-trigger-dispatch.js";
+import { ClientTerminalRegistry } from "./client-terminals.js";
 import type { ClientMessage, ServerMessage } from "./protocol.js";
 
 for (const k of Object.keys(process.env)) {
@@ -214,33 +265,40 @@ function cliFlag(name: string): string | undefined {
 	return undefined;
 }
 
-const CWD = resolve(cliFlag("--cwd") ?? process.env.PI_WEB_CWD ?? process.cwd());
-const DATA_DIR = resolve(cliFlag("--data-dir") ?? process.env.PI_WEB_DATA_DIR ?? join(homedir(), ".pi-web"));
+const DATA_DIR = resolveDefaultDataDir({ explicit: cliFlag("--data-dir") });
 try {
 	mkdirSync(DATA_DIR, { recursive: true });
 } catch (err) {
 	console.warn(`[data] 无法创建数据目录 ${DATA_DIR}: ${(err as Error).message}`);
 }
-try {
-	mkdirSync(CWD, { recursive: true });
-} catch (err) {
-	console.warn(`[cwd] 无法创建工作区目录 ${CWD}: ${(err as Error).message}`);
+const sharedStateStore = new ClientStateStore(join(DATA_DIR, "client-state.json"));
+const EXPLICIT_CWD = cliFlag("--cwd");
+const CWD = EXPLICIT_CWD ? resolve(EXPLICIT_CWD) : (sharedStateStore.getLastCwd() ?? "");
+if (CWD) {
+	try {
+		mkdirSync(CWD, { recursive: true });
+	} catch (err) {
+		console.warn(`[cwd] 无法创建工作区目录 ${CWD}: ${(err as Error).message}`);
+	}
 }
 const FILE_CFG = loadServerFileConfig(DATA_DIR);
-const PORT = Number(cliFlag("--port") ?? process.env.PI_WEB_PORT ?? FILE_CFG.port ?? 8787);
+setActiveServerConfig(FILE_CFG);
+const PORT = Number(cliFlag("--port") ?? process.env.KEEL_PORT ?? FILE_CFG.port ?? 8787);
 if (!Number.isInteger(PORT) || PORT <= 0 || PORT > 65535) {
-	console.error(`无效端口: ${cliFlag("--port") ?? process.env.PI_WEB_PORT} (--port / PI_WEB_PORT)`);
-	console.error(`Invalid port: ${cliFlag("--port") ?? process.env.PI_WEB_PORT} (--port / PI_WEB_PORT)`);
+	console.error(`无效端口: ${cliFlag("--port") ?? process.env.KEEL_PORT} (--port / KEEL_PORT)`);
+	console.error(`Invalid port: ${cliFlag("--port") ?? process.env.KEEL_PORT} (--port / KEEL_PORT)`);
 	process.exit(1);
 }
-try {
-	if (resolve(CWD) === resolve(homedir())) {
-		console.warn(
-			`[ws] 工作区为用户主目录 ${CWD}：目录扫描可能因外部卷/同步盘挂载而长时间阻塞，` +
-				`建议用 \`pi-web-ui server install --cwd <项目目录>\` 重装迁移。`,
-		);
-	}
-} catch {}
+if (CWD) {
+	try {
+		if (resolve(CWD) === resolve(homedir())) {
+			console.warn(
+				`[ws] 工作区为用户主目录 ${CWD}：目录扫描可能因外部卷/同步盘挂载而长时间阻塞，` +
+					`建议在界面中打开具体项目目录。`,
+			);
+		}
+	} catch {}
+}
 // route runs before any client attaches). Reads the same global settings blob.
 function readDevNoCacheSetting(): boolean | undefined {
 	try {
@@ -253,19 +311,19 @@ function readDevNoCacheSetting(): boolean | undefined {
 	}
 }
 
-const HOST = cliFlag("--host") ?? process.env.PI_WEB_HOST ?? FILE_CFG.host ?? "127.0.0.1";
-const ALLOW_HOSTS = (process.env.PI_WEB_ALLOW_HOSTS ?? FILE_CFG.allowHosts ?? "")
+const HOST = cliFlag("--host") ?? process.env.KEEL_HOST ?? FILE_CFG.host ?? "127.0.0.1";
+const ALLOW_HOSTS = (process.env.KEEL_ALLOW_HOSTS ?? FILE_CFG.allowHosts ?? "")
 	.split(",")
 	.map((s) => s.trim().toLowerCase())
 	.filter(Boolean);
-const ALLOW_ORIGINS = (process.env.PI_WEB_ALLOW_ORIGINS ?? FILE_CFG.allowOrigins ?? "")
+const ALLOW_ORIGINS = (process.env.KEEL_ALLOW_ORIGINS ?? FILE_CFG.allowOrigins ?? "")
 	.split(",")
 	.map((s) => s.trim().toLowerCase())
 	.filter(Boolean);
-let AUTH_TOKEN = (process.env.PI_WEB_TOKEN ?? FILE_CFG.token ?? "").trim();
+let AUTH_TOKEN = (process.env.KEEL_TOKEN ?? FILE_CFG.token ?? "").trim();
 
 const ALLOW_INSECURE_NO_AUTH = /^(1|true|yes)$/i.test(
-	process.env.PI_WEB_INSECURE_NO_AUTH ?? process.env.PI_WEB_ALLOW_INSECURE_NO_AUTH ?? "",
+	process.env.KEEL_INSECURE_NO_AUTH ?? process.env.KEEL_ALLOW_INSECURE_NO_AUTH ?? "",
 );
 
 let autoGeneratedToken = "";
@@ -281,7 +339,7 @@ if (!isLoopbackHost(HOST) && !AUTH_TOKEN && !ALLOW_INSECURE_NO_AUTH) {
 	}
 }
 const LOCALE_BASE_URL =
-	process.env.PI_WEB_LOCALE_BASE_URL?.trim() || "https://raw.githubusercontent.com/xing-shuyin/keel";
+	process.env.KEEL_LOCALE_BASE_URL?.trim() || "https://raw.githubusercontent.com/xing-shuyin/keel";
 function appVersion(): string {
 	return getAppVersion();
 }
@@ -314,7 +372,7 @@ if (proxyInfo.active) {
 const nodePathDirs = augmentNodePath();
 if (nodePathDirs.length > 0) console.log(`[path] prepended node dirs: ${nodePathDirs.join(delimiter)}`);
 // 还找不到 npm/node 时走机制层：抓一次交互式登录 shell 的真实环境（VS Code resolveShellEnv 同款）。
-// 硬超时可用 PI_WEB_PATH_CAPTURE_TIMEOUT_MS（默认 1500ms，夹 200ms～10s）单独放宽。
+// 硬超时可用 KEEL_PATH_CAPTURE_TIMEOUT_MS（默认 1500ms，夹 200ms～10s）单独放宽。
 const shellPath = await augmentNodePathFromShell();
 if (shellPath.reason === "merged")
 	console.log(
@@ -390,8 +448,27 @@ const webhookJson = express.json({
 		if (isSuperagentWebhook(req)) (req as IncomingMessage & { rawBody: Buffer }).rawBody = Buffer.from(buffer);
 	},
 });
+const canvasHookJson = express.json({
+	limit: "64kb",
+	type: () => true,
+	verify: (req, _res, buffer) => {
+		if (isCanvasHookRequest(req)) (req as IncomingMessage & { rawBody: Buffer }).rawBody = Buffer.from(buffer);
+	},
+});
 const defaultJson = express.json({ limit: "10mb" });
-app.use((req, res, next) => (isSuperagentWebhook(req) ? webhookJson : defaultJson)(req, res, next));
+app.use((req, res, next) =>
+	(isSuperagentWebhook(req) ? webhookJson : isCanvasHookRequest(req) ? canvasHookJson : defaultJson)(req, res, next),
+);
+app.use((error: unknown, req: IncomingMessage, res: Response, next: (error?: unknown) => void) => {
+	if (isCanvasHookRequest(req) && (error as { type?: string })?.type === "entity.too.large") {
+		res.status(413).json({ error: "Canvas webhook body exceeds 64 KiB" });
+		return;
+	}
+	next(error);
+});
+
+let canvasTriggerRunner: CanvasTriggerRunner | undefined;
+registerCanvasHookRoutes(app, () => canvasTriggerRunner);
 
 export { setupGate };
 
@@ -427,11 +504,22 @@ app.post("/api/setup/save", setupGate, async (req, res) => {
 		res.status(result.status).json({ ok: false, error: result.error });
 		return;
 	}
+	const prevToken = AUTH_TOKEN;
 	AUTH_TOKEN = result.nextToken;
+	if (result.tokenApplied || prevToken !== AUTH_TOKEN) {
+		closeSocketsForSids(authSessions.revokeAll());
+	}
 	if (AUTH_TOKEN) {
-		res.setHeader("Set-Cookie", buildPiWebTokenCookie(encodeURIComponent(AUTH_TOKEN), 31536000, isTlsRequest(req)));
+		const { sid } = authSessions.create({
+			ip: req.socket?.remoteAddress,
+			userAgent: req.headers["user-agent"],
+		});
+		res.setHeader(
+			"Set-Cookie",
+			buildPiWebTokenCookie(encodeURIComponent(sid), TOKEN_COOKIE_MAX_AGE_SECONDS, isTlsRequest(req)),
+		);
 	} else if (result.tokenApplied) {
-		res.setHeader("Set-Cookie", [buildPiWebTokenCookie("", 0, false), buildPiWebTokenCookie("", 0, true)]);
+		res.setHeader("Set-Cookie", clearPiWebTokenCookies());
 	}
 	res.json({
 		ok: true,
@@ -441,28 +529,38 @@ app.post("/api/setup/save", setupGate, async (req, res) => {
 	});
 });
 
-function requestTokens(req: { headers: IncomingMessage["headers"]; url?: string }): string[] {
+const authSessions = createAuthSessionStore();
+
+function closeSocketsForSids(sids: Iterable<string>): void {
+	const revoked = new Set(sids);
+	if (revoked.size === 0) return;
+	for (const client of wss.clients) {
+		const tracked = client as TrackedWebSocket;
+		if (tracked.authSid && revoked.has(tracked.authSid)) {
+			try {
+				client.close(4001, "session_revoked");
+			} catch {}
+		}
+	}
+}
+
+function queryToken(req: { url?: string }): string {
+	try {
+		const q = new URL(req.url ?? "/", "http://localhost").searchParams.get("token");
+		return q ? q.trim() : "";
+	} catch {
+		return "";
+	}
+}
+
+function requestMasterTokens(req: { headers: IncomingMessage["headers"]; url?: string }): string[] {
 	const out: string[] = [];
 	const auth = req.headers.authorization;
 	if (typeof auth === "string" && auth.startsWith("Bearer ")) out.push(auth.slice(7).trim());
 	const header = req.headers["x-pi-token"];
 	if (typeof header === "string") out.push(header.trim());
-	try {
-		const q = new URL(req.url ?? "/", "http://localhost").searchParams.get("token");
-		if (q) out.push(q.trim());
-	} catch {}
-	const cookie = req.headers.cookie;
-	if (typeof cookie === "string") {
-		for (const part of cookie.split(";")) {
-			const [k, ...rest] = part.trim().split("=");
-			if (k !== "pi_web_token") continue;
-			const raw = rest.join("=").trim();
-			if (!raw) continue;
-			out.push(raw);
-			const decoded = decodeCookieToken(raw);
-			if (decoded !== raw) out.push(decoded);
-		}
-	}
+	const q = queryToken(req);
+	if (q) out.push(q);
 	return out.filter(Boolean);
 }
 
@@ -472,17 +570,30 @@ function sameSecret(candidate: string): boolean {
 	return timingSafeEqual(a, b);
 }
 
-function tokenOk(req: Parameters<typeof requestTokens>[0] & { socket?: { remoteAddress?: string } }): boolean {
-	// 口令失败计数的唯一接入点（issue #969）：cookie / `?token=` / header / Bearer / WS 升级
-	// 全部经过这里，所以限速必须在“比对口令”这个动作上，而不是挂在某条路由上。
+type RequestAuthResult = { ok: true; kind: "session"; sid: string } | { ok: true; kind: "token" } | { ok: false };
+
+function verifyRequestAuth(
+	req: Parameters<typeof requestMasterTokens>[0] & { socket?: { remoteAddress?: string } },
+): RequestAuthResult {
+	// 口令失败计数的唯一接入点（issue #969）：cookie(sid) / `?token=` / header / Bearer / WS 升级
+	// 全部经过这里，所以限速必须在“比对口令/会话”这个动作上，而不是挂在某条路由上。
 	const address = req.socket?.remoteAddress;
-	if (authBlocked(address)) return false;
-	if (requestTokens(req).some(sameSecret)) {
+	if (authBlocked(address)) return { ok: false };
+	const sid = cookieToken(req);
+	if (sid && authSessions.verify(sid)) {
 		resetAuth(address);
-		return true;
+		return { ok: true, kind: "session", sid };
+	}
+	if (requestMasterTokens(req).some(sameSecret)) {
+		resetAuth(address);
+		return { ok: true, kind: "token" };
 	}
 	noteAuthFailure(address);
-	return false;
+	return { ok: false };
+}
+
+function tokenOk(req: Parameters<typeof verifyRequestAuth>[0]): boolean {
+	return verifyRequestAuth(req).ok;
 }
 
 function cookieToken(req: { headers: IncomingMessage["headers"] }): string {
@@ -520,6 +631,22 @@ app.use((req, res, next) => {
 	pluginMgr.handleHttp("superagent", "POST", `/webhooks/${provider}`, req, res);
 });
 
+app.all("/__pi/internal-mcp", express.json({ limit: "2mb" }), (req, res) => {
+	if (!isLoopbackAddress(req.socket?.remoteAddress)) {
+		res.status(403).end();
+		return;
+	}
+	if (req.method === "POST") {
+		void internalMcpRegistry.handleHttp(req, res);
+		return;
+	}
+	if (req.method === "DELETE") {
+		res.status(204).end();
+		return;
+	}
+	res.status(405).end();
+});
+
 // 口令登录表单：原生 POST → 303 → GET，浏览器密码管理器才愿意询问「是否保存密码」
 // （JS preventDefault + `?token=` 跳转不满足条件）。安全约束见 server/auth-login.ts。
 // 必须注册在下面的鉴权中间件之前。
@@ -536,12 +663,51 @@ app.post(AUTH_LOGIN_PATH, express.urlencoded({ extended: false, limit: "8kb" }),
 	}
 	if (AUTH_TOKEN && submitted && sameSecret(submitted)) {
 		resetAuth(address);
-		res.setHeader("Set-Cookie", buildPiWebTokenCookie(encodeURIComponent(AUTH_TOKEN), 31536000, isTlsRequest(req)));
+		const { sid } = authSessions.create({ ip: address, userAgent: req.headers["user-agent"] });
+		res.setHeader(
+			"Set-Cookie",
+			buildPiWebTokenCookie(encodeURIComponent(sid), TOKEN_COOKIE_MAX_AGE_SECONDS, isTlsRequest(req)),
+		);
 		res.redirect(303, next);
 		return;
 	}
 	if (AUTH_TOKEN && submitted) noteAuthFailure(address);
 	res.redirect(303, loginFailureLocation(next));
+});
+
+// 移动端 / 原生客户端用主口令换取会话 sid（issue #969 第二层）：
+// 受同一份 `auth-throttle` 限速保护，换取成功后下发 sid 与 HttpOnly cookie。
+app.post("/__pi/session/exchange", (req, res) => {
+	if (!AUTH_TOKEN) {
+		res.json({ ok: true, authRequired: false });
+		return;
+	}
+	const address = req.socket?.remoteAddress;
+	if (authBlocked(address)) {
+		res.status(429).json({ ok: false, error: "too_many_attempts" });
+		return;
+	}
+	const body = (req.body ?? {}) as Record<string, unknown>;
+	const bodyToken = typeof body.token === "string" ? body.token.trim() : "";
+	const candidates = [...requestMasterTokens(req), ...(bodyToken ? [bodyToken] : [])];
+	if (candidates.some(sameSecret)) {
+		resetAuth(address);
+		const { sid, session } = authSessions.create({ ip: address, userAgent: req.headers["user-agent"] });
+		res.setHeader(
+			"Set-Cookie",
+			buildPiWebTokenCookie(encodeURIComponent(sid), TOKEN_COOKIE_MAX_AGE_SECONDS, isTlsRequest(req)),
+		);
+		res.json({
+			ok: true,
+			sid,
+			id: session.id,
+			expiresAt: session.expiresAt,
+			maxAge: TOKEN_COOKIE_MAX_AGE_SECONDS,
+		});
+		return;
+	}
+	noteAuthFailure(address);
+	res.status(401).json({ ok: false, error: "unauthorized" });
 });
 
 app.use((req, res, next) => {
@@ -554,15 +720,25 @@ app.use((req, res, next) => {
 		next();
 		return;
 	}
-	const ok = tokenOk(req);
+	const auth = verifyRequestAuth(req);
+	const ok = auth.ok;
 	const cookie = cookieToken(req);
 	const secure = isTlsRequest(req);
-	if (ok) {
-		if (!sameSecret(cookie)) {
-			res.setHeader("Set-Cookie", buildPiWebTokenCookie(encodeURIComponent(AUTH_TOKEN), 31536000, secure));
+	if (auth.ok) {
+		if (auth.kind === "session") {
+			res.setHeader(
+				"Set-Cookie",
+				buildPiWebTokenCookie(encodeURIComponent(auth.sid), TOKEN_COOKIE_MAX_AGE_SECONDS, secure),
+			);
+		} else if (queryToken(req) || Boolean(req.headers.accept?.includes("text/html"))) {
+			const { sid } = authSessions.create({
+				ip: req.socket?.remoteAddress,
+				userAgent: req.headers["user-agent"],
+			});
+			res.setHeader("Set-Cookie", buildPiWebTokenCookie(encodeURIComponent(sid), TOKEN_COOKIE_MAX_AGE_SECONDS, secure));
 		}
 	} else if (cookie) {
-		res.setHeader("Set-Cookie", [buildPiWebTokenCookie("", 0, false), buildPiWebTokenCookie("", 0, true)]);
+		res.setHeader("Set-Cookie", clearPiWebTokenCookies());
 	}
 	// 入站 webhook 自带 token（Hub 侧严格比对，见 hub-webhooks 的 incomingWebhookToken）：
 	// 外部平台不可能持有本机口令，只能靠 webhook token 证明身份。只放行这一条精确路径，
@@ -617,19 +793,93 @@ app.use((req, res, next) => {
 		.status(401)
 		.send(
 			cookie
-				? "unauthorized: PI_WEB_TOKEN required — 服务端口令已变更？已清除旧 token cookie，请用当前 ?token= 重新进入"
-				: "unauthorized: PI_WEB_TOKEN required (?token=…)",
+				? "unauthorized: KEEL_TOKEN required — 服务端口令已变更？已清除旧 token cookie，请用当前 ?token= 重新进入"
+				: "unauthorized: KEEL_TOKEN required (?token=…)",
 		);
+});
+
+app.get("/__pi/session", (req, res) => {
+	const sid = cookieToken(req);
+	const current = sid ? authSessions.peek(sid) : undefined;
+	res.json({
+		ok: true,
+		authEnabled: Boolean(AUTH_TOKEN),
+		currentId: current?.id ?? null,
+		sessions: AUTH_TOKEN ? authSessions.list(sid) : [],
+	});
+});
+
+app.post("/__pi/session/logout", (req, res) => {
+	const sid = cookieToken(req);
+	if (sid) {
+		authSessions.revoke(sid);
+		closeSocketsForSids([sid]);
+	}
+	res.setHeader("Set-Cookie", clearPiWebTokenCookies());
+	res.json({ ok: true });
+});
+
+app.post("/__pi/session/revoke", (req, res) => {
+	const body = (req.body ?? {}) as { all?: unknown; id?: unknown };
+	const currentSid = cookieToken(req);
+	if (body.all === true) {
+		const revoked = authSessions.revokeAll();
+		closeSocketsForSids(revoked);
+		res.setHeader("Set-Cookie", clearPiWebTokenCookies());
+		res.json({ ok: true, revoked: revoked.length });
+		return;
+	}
+	const targetId = typeof body.id === "string" ? body.id.trim() : "";
+	if (!targetId) {
+		if (currentSid) {
+			authSessions.revoke(currentSid);
+			closeSocketsForSids([currentSid]);
+		}
+		res.setHeader("Set-Cookie", clearPiWebTokenCookies());
+		res.json({ ok: true, revoked: Boolean(currentSid) });
+		return;
+	}
+	const result = authSessions.revokeById(targetId);
+	if (result.sid) {
+		closeSocketsForSids([result.sid]);
+		if (result.sid === currentSid) res.setHeader("Set-Cookie", clearPiWebTokenCookies());
+	}
+	res.json({ ok: true, revoked: result.revoked });
 });
 
 mobilePush.registerRoutes(app);
 registerTtsRoutes(app);
+registerCanvasMediaRoutes(app, DATA_DIR);
 
-const sharedStateStore = new ClientStateStore(join(DATA_DIR, "client-state.json"));
+// Shared state store already initialized above before CWD resolution.
+const unifiedSessionIndex = new UnifiedSessionIndex(DATA_DIR);
+void bootstrapUnifiedSessionIndex(unifiedSessionIndex, { dataDir: DATA_DIR, agentDir: getAgentDir() });
+const backgroundTasks = new BackgroundTaskService({
+	dataDir: DATA_DIR,
+	getSession: (clientId) => service.get(clientId),
+});
+/**
+ * 后台任务注册表（`server/bg-tasks/`）的**进程单例**：目录单源 `<dataDir>/bg-tasks/`。
+ *
+ * 它是 `bash({ background: true })`、`bg_task` 工具、`npm run` 脚本与顶栏面板**共用的唯一真值**
+ * （旧 `server/job-runner.ts` 已删除）。boot 时做重启对账（上次说还在跑、进程已经不在了 → 按 failed
+ * 收场，不复活不接管 pid），shutdown 时 `dispose()` 杀整棵进程树。
+ *
+ * 这里先建（带对账），`BackgroundTaskService` 装配时再用 `backgroundTaskHost(dataDir, hooks)` 把
+ * onChange / onTerminal 挂上去 —— 单例只有一份，后给的 hook 只覆盖传了值的那几项。
+ */
+backgroundTaskHost(DATA_DIR);
 registerPromptTemplateRoutes(app, DATA_DIR);
+registerGlobalPromptRoutes(app, { dataDir: DATA_DIR, agentDir: getAgentDir() });
 registerSystemScreenshotRoutes(app);
 registerEngineUpdateRoutes(app);
 const quickAskSandboxes = new SandboxManager(DATA_DIR);
+/**
+ * 沙盒注册表的**同一份实例**：内核的 `SandboxPort`（`createCoreSandbox`）与 AI 的 `sandbox` 工具
+ * 共用它。`SandboxManager` 的注册表本来就按 dataDir 共享，这里显式复用是为了避免「工具再造一个
+ * manager」——两份实例各自持有 `repo` 才是真正的并发写风险。
+ */
+const piSandboxManager = new SandboxManager(DATA_DIR);
 registerQuickAskRoutes(app, {
 	getSettings: () => sharedStateStore.getSettingsSnapshot(""),
 	getRuntime: (signal) => createQuickAskRuntime(getAgentDir(), signal),
@@ -651,16 +901,16 @@ registerQuickAskRoutes(app, {
 	},
 });
 
-const EXPLICIT_ENGINE_ARG = cliFlag("--engine") ?? process.env.PI_WEB_ENGINE;
+const EXPLICIT_ENGINE_ARG = cliFlag("--engine") ?? resolveConfigEnv("engine", "KEEL_ENGINE");
 let currentDefaultEngine: EngineId =
-	EXPLICIT_ENGINE_ARG === "codex"
-		? "codex"
-		: EXPLICIT_ENGINE_ARG === "durable"
-			? "durable"
-			: EXPLICIT_ENGINE_ARG === "claude"
-				? "claude"
-				: EXPLICIT_ENGINE_ARG === "dsh"
-					? "dsh"
+	EXPLICIT_ENGINE_ARG === "agy"
+		? "agy"
+		: EXPLICIT_ENGINE_ARG === "codex"
+			? "codex"
+			: EXPLICIT_ENGINE_ARG === "durable"
+				? "durable"
+				: EXPLICIT_ENGINE_ARG === "claude"
+					? "claude"
 					: EXPLICIT_ENGINE_ARG === "pi"
 						? "pi"
 						: (sharedStateStore.getDefaultEngine() ?? "pi");
@@ -698,19 +948,25 @@ const SERVICE_INFO = toServiceInfo(ORIGIN);
  */
 const KERNEL_STARTED_AT = Date.now();
 /** 接力子进程的标记（外部编排换启新进程时置 `1`）。单源在这里：锁要先等老内核腾出来。 */
-const RESTART_CHILD_ENV = "PI_WEB_RESTART_CHILD";
+const RESTART_CHILD_ENV = "KEEL_RESTART_CHILD";
 /** 接力子进程等老内核腾出「数据目录锁 + 端口」的窗口（与下面等端口那段同一个值）。 */
 const HANDOFF_WAIT_MS = 20_000;
 
 /**
  * 抢数据目录锁。
- * `PI_WEB_RESTART_CHILD=1` 的接力子进程是**故意**在老内核还活着时被拉起来的（外部编排先起
+ * `KEEL_RESTART_CHILD=1` 的接力子进程是**故意**在老内核还活着时被拉起来的（外部编排先起
  * 新进程再让旧的退），所以这里要等它释放锁，而不是一开机就判死——否则 `restart-handoff-test`
  * 描的交接契约（新进程活下来、旧进程退出后接管端口）直接失效。
  */
 async function acquireStartupLock(): Promise<ReturnType<typeof acquireKernelLock>> {
 	const acquire = () =>
-		acquireKernelLock({ dataDir: DATA_DIR, version: appVersion(), cwd: CWD, port: PORT, now: KERNEL_STARTED_AT });
+		acquireKernelLock({
+			dataDir: DATA_DIR,
+			version: appVersion(),
+			cwd: CWD || DATA_DIR,
+			port: PORT,
+			now: KERNEL_STARTED_AT,
+		});
 	let lock = acquire();
 	if (lock.state !== "denied" || process.env[RESTART_CHILD_ENV] !== "1") return lock;
 	const deadline = Date.now() + HANDOFF_WAIT_MS;
@@ -768,8 +1024,8 @@ app.get("/api/health", (_req, res) => {
 		piVersion: VERSION,
 		piSdkCopies: sdkCopies(),
 		engine: currentDefaultEngine,
-		instanceName: process.env.PI_WEB_INSTANCE_NAME?.trim() || undefined,
-		faviconColor: process.env.PI_WEB_FAVICON_COLOR?.trim() || undefined,
+		instanceName: resolveConfigEnv("instanceName", "KEEL_INSTANCE_NAME")?.trim() || undefined,
+		faviconColor: resolveConfigEnv("faviconColor", "KEEL_FAVICON_COLOR")?.trim() || undefined,
 		// 内核身份（客户端据此判断"关掉桌面壳后这个内核还在不在、归谁托管"）。
 		// 免鉴权端点上只给"形态"，不给 pid/路径：见 server/kernel-identity.ts 的注释。
 		kernel: kernelInfo(),
@@ -854,6 +1110,47 @@ app.get("/api/file", async (req, res) => {
 	} catch {
 		res.status(404).end("not found");
 	}
+});
+
+app.get("/api/bg-tasks/:id/log", (req, res) => {
+	const rawId = String(req.params.id ?? "").trim();
+	const id = rawId.startsWith(JOB_TASK_PREFIX) ? rawId.slice(JOB_TASK_PREFIX.length) : rawId;
+	const task = backgroundTaskHost(DATA_DIR).get(id);
+	if (!task) {
+		res.status(404).json({ error: "Background task not found" });
+		return;
+	}
+	const offsetParam = req.query.offset;
+	if (typeof offsetParam === "string" && offsetParam.trim() !== "") {
+		const offset = Number(offsetParam);
+		if (!Number.isFinite(offset) || offset < 0) {
+			res.status(400).json({ error: "Invalid offset" });
+			return;
+		}
+		const { text, next } = readFromOffset(task.outputPath, Math.floor(offset));
+		res.json({ text, next, status: task.status, exitCode: task.exitCode ?? null });
+		return;
+	}
+	const tailLines = Math.max(1, Math.min(500, Number(req.query.tail) || 120));
+	const text = readTailText(task.outputPath, tailLines);
+	const next = outputSize(task.outputPath);
+	res.json({ text, next, status: task.status, exitCode: task.exitCode ?? null });
+});
+
+app.post("/api/bg-tasks/:id/input", (req, res) => {
+	const rawId = String(req.params.id ?? "").trim();
+	const id = rawId.startsWith(JOB_TASK_PREFIX) ? rawId.slice(JOB_TASK_PREFIX.length) : rawId;
+	const input = typeof req.body?.input === "string" ? req.body.input : "";
+	if (!input) {
+		res.status(400).json({ error: "Missing input" });
+		return;
+	}
+	const result = backgroundTaskHost(DATA_DIR).writeInput(id, input);
+	if (!result.ok) {
+		res.status(400).json({ error: result.error ?? "Failed to write stdin" });
+		return;
+	}
+	res.json({ ok: true });
 });
 
 app.get("/api/office-media", async (req, res) => {
@@ -981,9 +1278,53 @@ function resolvePkgRoot(): string {
 const pkgRoot = resolvePkgRoot();
 const BUILTIN_THEMES_DIR = join(pkgRoot, "themes");
 const USER_THEMES_DIR = join(DATA_DIR, "themes");
+const THEME_CATALOG_PATH = join(DATA_DIR, "theme-catalog.json");
+const BOOT_THEME_CATALOG_URL =
+	process.env.KEEL_THEME_CATALOG_URL === undefined
+		? OFFICIAL_THEME_CATALOG_URL
+		: process.env.KEEL_THEME_CATALOG_URL.trim();
+const bootThemeCatalogDisabled = !BOOT_THEME_CATALOG_URL || /^(0|off|false|no)$/i.test(BOOT_THEME_CATALOG_URL);
 
 app.get("/api/themes", (_req, res) => {
 	res.json({ themes: listThemes(BUILTIN_THEMES_DIR, USER_THEMES_DIR) });
+});
+app.get("/api/themes/catalog", (_req, res) => {
+	res.json({
+		...readThemeCatalog(THEME_CATALOG_PATH),
+		defaultUrl: OFFICIAL_THEME_CATALOG_URL,
+	});
+});
+app.post("/api/themes/catalog/sync", async (req, res) => {
+	const rawUrl = typeof req.body?.url === "string" ? req.body.url.trim() : "";
+	const targetUrl = rawUrl || BOOT_THEME_CATALOG_URL || OFFICIAL_THEME_CATALOG_URL;
+	const result = await syncThemeCatalog(targetUrl, THEME_CATALOG_PATH);
+	if (!result.ok) {
+		res.status(502).json({ ok: false, error: result.error || "Theme catalog sync failed" });
+		return;
+	}
+	res.json({
+		ok: true,
+		...readThemeCatalog(THEME_CATALOG_PATH),
+		defaultUrl: OFFICIAL_THEME_CATALOG_URL,
+	});
+});
+app.post("/api/themes/install", async (req, res) => {
+	const id = typeof req.body?.id === "string" ? req.body.id.trim() : "";
+	const cssUrl = typeof req.body?.cssUrl === "string" ? req.body.cssUrl.trim() : undefined;
+	const result = await installCommunityTheme(id, USER_THEMES_DIR, THEME_CATALOG_PATH, { cssUrl });
+	if (!result.ok) {
+		res.status(400).json({ ok: false, error: result.error || "Failed to install theme" });
+		return;
+	}
+	res.json({ ok: true, themes: listThemes(BUILTIN_THEMES_DIR, USER_THEMES_DIR) });
+});
+app.delete("/api/themes/:id", (req, res) => {
+	const id = String(req.params.id ?? "").trim();
+	if (!uninstallCommunityTheme(id, USER_THEMES_DIR)) {
+		res.status(404).json({ ok: false, error: "Theme not installed or cannot be removed" });
+		return;
+	}
+	res.json({ ok: true, themes: listThemes(BUILTIN_THEMES_DIR, USER_THEMES_DIR) });
 });
 const DEFAULT_LOCALE = resolveSystemDefaultLocale();
 
@@ -1030,6 +1371,20 @@ app.delete("/api/locales/:code", (req, res) => {
 	}
 	unloadServerStrings(code);
 	res.json({ ok: true });
+});
+app.post("/api/fs/mkdir", async (req, res) => {
+	const body = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
+	const targetPath = typeof body.path === "string" ? body.path : "";
+	const cwd = typeof body.cwd === "string" ? body.cwd : process.cwd();
+	const lang = typeof body.lang === "string" && /^en/i.test(body.lang) ? "en" : "zh";
+	try {
+		const result = await createDirectoryStrict(targetPath, cwd, lang);
+		res.json({ ok: true, ...result });
+	} catch (err) {
+		const status = err instanceof DirectoryCreateError ? err.status : 400;
+		const message = err instanceof Error ? err.message : String(err);
+		res.status(status).json({ error: message });
+	}
 });
 app.get("/themes/bases/:name.css", (req, res) => {
 	if (!/^[A-Za-z0-9_-]+$/.test(req.params.name)) {
@@ -1138,7 +1493,7 @@ const deviceCenter = await installLocalDeviceCenter({
 	// 模型/思考强度**每次现取**：设置 →「智能体」里可以单独指定，不指定则跟随本机默认模型。
 	draftBotFromRequest: createBotDraftRunner({
 		agentDir: getAgentDir(),
-		cwd: process.env.PI_WEB_CWD ? process.env.PI_WEB_CWD : process.cwd(),
+		cwd: CWD || DATA_DIR,
 		model: () => {
 			const settings = sharedStateStore.getSettingsSnapshot("");
 			return settings.botDraftModel ?? sharedStateStore.getDefaultModel("pi");
@@ -1153,6 +1508,7 @@ const deviceCenter = await installLocalDeviceCenter({
 	// dev 的 Vite 代理（页面 origin ≠ 后端 Host）由这里显式放行；生产反向代理通常同源。
 	allowOrigins: ALLOW_ORIGINS,
 	lanAccess: deviceLanAccess,
+	getGlobalPromptOverrides: () => sharedStateStore.getSettings("").promptOverrides,
 	botCatalog: {
 		defaultCwd: CWD,
 		dataDir: DATA_DIR,
@@ -1323,7 +1679,7 @@ app.get(/^\/(?!api\/|ws).*/, (_req, res) => {
 		sendWebBuildDiagnostic(res, build);
 		return;
 	}
-	const devCache = process.env.PI_WEB_DEV_CACHE;
+	const devCache = process.env.KEEL_DEV_CACHE;
 	const fromSource = existsSync(join(pkgRoot, ".git"));
 	const envDefault = devCache !== undefined ? devCache !== "0" : fromSource;
 	const stored = readDevNoCacheSetting();
@@ -1443,12 +1799,18 @@ httpServer.on("upgrade", (req, socket, head) => {
 		socket.destroy();
 		return;
 	}
-	if (AUTH_TOKEN && !tokenOk(req)) {
-		socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
-		socket.destroy();
-		return;
+	let authSid: string | undefined;
+	if (AUTH_TOKEN) {
+		const auth = verifyRequestAuth(req);
+		if (!auth.ok) {
+			socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+			socket.destroy();
+			return;
+		}
+		if (auth.kind === "session") authSid = auth.sid;
 	}
 	wss.handleUpgrade(req, socket, head, (ws) => {
+		if (authSid) (ws as TrackedWebSocket).authSid = authSid;
 		wss.emit("connection", ws, req);
 	});
 });
@@ -1461,6 +1823,7 @@ interface TrackedWebSocket extends WebSocket {
 	missedPings?: number;
 	pingSentAt?: number;
 	latencyMs?: number;
+	authSid?: string;
 }
 
 const sampleHostMetrics = createHostMetricsSampler();
@@ -1514,8 +1877,15 @@ const heartbeatTimer = setInterval(() => {
 }, HEARTBEAT_INTERVAL_MS);
 heartbeatTimer.unref?.();
 
-import { DshAgentService } from "./dsh/dsh-agent-service.js";
-import { UniversalAgentService, ClaudeCodeDriver, probeClaudeCode, CodexDriver } from "./universal/index.js";
+import {
+	UniversalAgentService,
+	ClaudeAcpDriver,
+	probeClaudeCode,
+	CodexAcpDriver,
+	AgyAcpDriver,
+	internalMcpRegistry,
+} from "./universal/index.js";
+import { MultiEngineBroker } from "./multi-engine.js";
 import { DurableAgentService } from "./durable/index.js";
 import {
 	probeAllEngines,
@@ -1539,9 +1909,15 @@ import {
 
 const groupRouterModels = createGroupRouterModelDirectory(() => process.env.PI_CODING_AGENT_DIR ?? getAgentDir());
 let piServiceInstance: EngineService | null = null;
-let dshServiceInstance: DshAgentService | null = null;
 let claudeServiceInstance: UniversalAgentService | null = null;
 let codexServiceInstance: UniversalAgentService | null = null;
+let agyServiceInstance: UniversalAgentService | null = null;
+
+function getInternalMcpUrl(): string | null {
+	const addr = httpServer.address();
+	const port = typeof addr === "object" && addr ? addr.port : PORT;
+	return port > 0 ? `http://127.0.0.1:${port}/__pi/internal-mcp` : null;
+}
 let durableServiceInstance: DurableAgentService | null = null;
 let wireEngineHooks: ((svc: EngineService) => void) | null = null;
 let sharedSocketCount = 0;
@@ -1557,10 +1933,17 @@ const coreUiBridges = new CoreUiBridges({ agentDir: getAgentDir() });
  * 扩展开出来的 dialog 因此与内核 handler 打在同一份表上。断开时连同 UI 桥一起丢引用（重连是新的帧出口）。
  */
 const coreWebUis = new Map<string, WebUIContext>();
-function coreWebUiOf(clientId: string, send?: (msg: ServerMessage) => void): WebUIContext {
+function coreWebUiOf(
+	clientId: string,
+	send?: (msg: ServerMessage) => void,
+	context?: { activeConversationId: () => string | null; isConversationAlive: (convId: string) => boolean },
+): WebUIContext {
 	const existing = coreWebUis.get(clientId);
 	if (existing) return existing;
-	const created = new WebUIContext((msg) => send?.(msg));
+	const created = new WebUIContext((msg) => send?.(msg), {
+		activeConversationId: context?.activeConversationId ?? (() => null),
+		isConversationAlive: context?.isConversationAlive ?? (() => true),
+	});
 	coreWebUis.set(clientId, created);
 	return created;
 }
@@ -1568,14 +1951,49 @@ function coreWebUiOf(clientId: string, send?: (msg: ServerMessage) => void): Web
 function activeEngines(): EngineService[] {
 	const list: EngineService[] = [];
 	if (piServiceInstance) list.push(piServiceInstance);
-	if (dshServiceInstance) list.push(dshServiceInstance);
 	if (claudeServiceInstance) list.push(claudeServiceInstance);
 	if (codexServiceInstance) list.push(codexServiceInstance);
+	if (agyServiceInstance) list.push(agyServiceInstance);
 	if (durableServiceInstance) list.push(durableServiceInstance);
 	return list;
 }
 
+/**
+ * 技能目录（单源：磁盘发现 `server/skill-discovery.ts`）减去该客户端设置里禁用的那些。
+ * 只有 `skill` 工具用它；SDK 自己注入的 `<available_skills>` 走 resourceLoader，两处互不覆盖。
+ */
+function skillCatalogFor(clientId: string, cwd: string): SkillCatalogEntry[] {
+	const disabled = new Set(sharedStateStore.getSettingsSnapshot(clientId)?.disabledSkills ?? []);
+	return discoverDiskSkills({ cwd, agentDir: getAgentDir() })
+		.filter((s) => !s.disableModelInvocation && !disabled.has(s.name))
+		.map((s) => ({
+			name: s.name,
+			description: s.description,
+			filePath: s.filePath,
+			...(s.source ? { source: s.source } : {}),
+			...(s.scope ? { scope: s.scope } : {}),
+		}));
+}
+
 function ensureEngine(engine: EngineId): EngineService {
+	if (engine === "agy") {
+		if (!agyServiceInstance) {
+			agyServiceInstance = new UniversalAgentService({
+				cwd: CWD,
+				dataDir: DATA_DIR,
+				agentDir: getAgentDir(),
+				stateStore: sharedStateStore,
+				engine: "agy",
+				backgroundTasks,
+				internalMcpUrl: getInternalMcpUrl,
+				driverFactory: (cwd) => new AgyAcpDriver(cwd, { agentDir: getAgentDir(), dataDir: DATA_DIR }),
+			});
+			for (let i = 0; i < sharedSocketCount; i++) agyServiceInstance.noteSocketOpen();
+			if (sharedQuiesced) agyServiceInstance.quiesce();
+			wireEngineHooks?.(agyServiceInstance);
+		}
+		return agyServiceInstance;
+	}
 	if (engine === "codex") {
 		if (!codexServiceInstance) {
 			codexServiceInstance = new UniversalAgentService({
@@ -1584,7 +2002,9 @@ function ensureEngine(engine: EngineId): EngineService {
 				agentDir: getAgentDir(),
 				stateStore: sharedStateStore,
 				engine: "codex",
-				driverFactory: (cwd) => new CodexDriver(cwd, { agentDir: getAgentDir(), dataDir: DATA_DIR }),
+				backgroundTasks,
+				internalMcpUrl: getInternalMcpUrl,
+				driverFactory: (cwd) => new CodexAcpDriver(cwd, { agentDir: getAgentDir(), dataDir: DATA_DIR }),
 			});
 			for (let i = 0; i < sharedSocketCount; i++) codexServiceInstance.noteSocketOpen();
 			if (sharedQuiesced) codexServiceInstance.quiesce();
@@ -1599,6 +2019,8 @@ function ensureEngine(engine: EngineId): EngineService {
 				dataDir: DATA_DIR,
 				agentDir: getAgentDir(),
 				stateStore: sharedStateStore,
+				backgroundTasks,
+				internalMcpUrl: getInternalMcpUrl,
 			});
 			for (let i = 0; i < sharedSocketCount; i++) durableServiceInstance.noteSocketOpen();
 			if (sharedQuiesced) durableServiceInstance.quiesce();
@@ -1613,22 +2035,15 @@ function ensureEngine(engine: EngineId): EngineService {
 				dataDir: DATA_DIR,
 				agentDir: getAgentDir(),
 				stateStore: sharedStateStore,
-				driverFactory: (cwd) => new ClaudeCodeDriver(cwd, { agentDir: getAgentDir(), dataDir: DATA_DIR }),
+				backgroundTasks,
+				internalMcpUrl: getInternalMcpUrl,
+				driverFactory: (cwd) => new ClaudeAcpDriver(cwd, { agentDir: getAgentDir(), dataDir: DATA_DIR }),
 			});
 			for (let i = 0; i < sharedSocketCount; i++) claudeServiceInstance.noteSocketOpen();
 			if (sharedQuiesced) claudeServiceInstance.quiesce();
 			wireEngineHooks?.(claudeServiceInstance);
 		}
 		return claudeServiceInstance;
-	}
-	if (engine === "dsh") {
-		if (!dshServiceInstance) {
-			dshServiceInstance = new DshAgentService(CWD, sharedStateStore, DATA_DIR, getAgentDir());
-			for (let i = 0; i < sharedSocketCount; i++) dshServiceInstance.noteSocketOpen();
-			if (sharedQuiesced) dshServiceInstance.quiesce();
-			wireEngineHooks?.(dshServiceInstance);
-		}
-		return dshServiceInstance;
 	}
 	if (!piServiceInstance) {
 		// 启动时就落一行：哪个编排层在跑、能不能接客户端（排查「我用的到底是哪版」的第一现场）。
@@ -1638,11 +2053,32 @@ function ensureEngine(engine: EngineId): EngineService {
 			agentDir: getAgentDir(),
 			// 设置/项目/模型记忆的唯一写者：进程里共用这一份（两套实例写同一个文件会互相覆盖）。
 			stateStore: sharedStateStore,
-			modelAdmin: (sinks) => createCoreModelAdmin({ agentDir: getAgentDir(), ...sinks }),
+			modelAdmin: (sinks) =>
+				createCoreModelAdmin({
+					agentDir: getAgentDir(),
+					...sinks,
+					extraProviderIds: () =>
+						(piServiceInstance as { registeredProviderIds?: () => string[] } | null)?.registeredProviderIds?.() ?? [],
+				}),
 			// 远程工作区里的内置写/编辑工具要用 SFTP：只有宿主知道怎么建这些操作。
 			terminalManager: ({ emit, cwd, lang }) => new TerminalManager(emit, cwd, lang),
 			remoteOpsOf: (cwd) => (isRemoteWorkspaceUri(cwd) ? createRemoteSdkOperations(cwd) : undefined),
-			settingsFrame: (sinks) => createCoreSettingsAdapter({ ...sinks, stateStore: sharedStateStore }),
+			settingsFrame: (sinks) =>
+				createCoreSettingsAdapter({
+					...sinks,
+					stateStore: sharedStateStore,
+					markers: new MarkerService({
+						clientId: sinks.clientId,
+						stateStore: sharedStateStore,
+						emit: sinks.emit,
+						isDisposed: sinks.isDisposed,
+						getActiveConversationId: () => "",
+						getSessionManager: () => undefined,
+						renameConversation: () => {},
+						refreshMarkers: () => {},
+						lang: () => sinks.lang.get(),
+					}),
+				}),
 			slashCommands: (sinks) => createCoreSlashCommands(sinks),
 			// 附件：解析 / 落盘 / `<file>` 旁注全在宿主 `server/attachments.ts`，内核只交端口。
 			attachments: () => createCoreAttachments(),
@@ -1651,8 +2087,13 @@ function ensureEngine(engine: EngineId): EngineService {
 			// 模型运行时 / 凭证 / 提示词口径全归宿主；内核只转发并回一帧。
 			scmCommitMessage: (sinks) =>
 				createCoreScmCommitMessage({ agentDir: getAgentDir(), stateStore: sharedStateStore, ...sinks }),
-			// 后台任务面：`BgServerTracker` + `JobRegistry` 都是进程级叶子，这里只把本客户端的帧出口接上。
-			background: (sinks) => createCoreBackground({ dataDir: DATA_DIR, ...sinks }),
+			// 后台任务面：端口/插件行归本引擎 tracker，job 注册表归宿主共享服务，切引擎不丢任务。
+			background: (sinks) =>
+				createCoreBackground({
+					dataDir: DATA_DIR,
+					...sinks,
+					jobs: backgroundTasks.registryFor(sinks.clientId),
+				}),
 			plugins: (sinks) =>
 				createCorePlugins({
 					...sinks,
@@ -1665,8 +2106,19 @@ function ensureEngine(engine: EngineId): EngineService {
 			// 插件工具「装进已开会话」：SDK 的会话工具表只能创建期组，就地刷新要用宿主那份
 			// `syncPluginToolsIntoSession`（`server/plugins.ts` 的单源，不在这里重写一遍）。
 			pluginToolSync: () => createCorePluginToolSync(),
+			// 压缩 sidecar（#1042）：内核只认 mark / finish / consume 三件事，落盘与原子写都在
+			// `server/compaction-state.ts`，别在别处再写一份。
+			compactionMarker: {
+				mark: async (file, state) => {
+					await compactionSidecar.mark(file, state);
+				},
+				finish: (file) => {
+					compactionSidecar.finish(file);
+				},
+				consume: (file) => compactionSidecar.consumeInterrupted(file),
+			},
 			workspaceHost: () => createCoreWorkspace({ dataDir: DATA_DIR }),
-			sandbox: (sinks) => createCoreSandbox({ dataDir: DATA_DIR, ...sinks }),
+			sandbox: (sinks) => createCoreSandbox({ dataDir: DATA_DIR, manager: piSandboxManager, ...sinks }),
 			worktree: () => createCoreWorktree(),
 			// 原生 CLI：内核只持有账（身份 / 标题 / 归属），PTY / hook / 转录 / 状态 / 标题写回都在
 			// `server/native-cli-host.ts`（老树抽出来的单源叶子两边共用），这里只把宿主那几件事递进去。
@@ -1696,15 +2148,9 @@ function ensureEngine(engine: EngineId): EngineService {
 			// 随手问：转录摘取与磁盘历史读都在宿主叶子里，内核只解析会话。
 			quickAsk: () => createCoreQuickAskAdapter(),
 			// UI 桥：装 pi CLI 的进程归宿主，探针真值读宿主环境（`env.piConfigured` / `piAgentInstalled`）。
-			uiBridge: (clientId, send) => coreUiBridges.portOf(clientId, coreWebUiOf(clientId, send)),
-			// 引擎专属面（DSH 补丁 6 + claude 权限模式）：都不是 pi 引擎的语义，内核只转发；
-			// 这里包的是老派发路径本来就用的**同一个会话对象**（`EngineService.get(clientId)`，即 legacy 里的 `cs`），
-			// 不替它起引擎；引擎不对 / 没这会话时就地回可读错（不静默假成功）。
-			dshPatches: (sinks) =>
-				createCoreDshPatches({
-					clientId: sinks.clientId,
-					engine: () => resolveClientEngine(sinks.clientId),
-					session: () => dshServiceInstance?.get(sinks.clientId),
+			uiBridge: (clientId, send, context) =>
+				coreUiBridges.portOf(clientId, coreWebUiOf(clientId, send, context), () => {
+					coreWebUis.delete(clientId);
 				}),
 			// 换活动对话时「保留还是退役」里只有宿主知道的几项（老 shouldRetainActive 同一条口径）：
 			// 三份扫描都读 PI_SUBAGENTS_TEMP_ROOT 下的运行态账，内核不认这个目录布局。
@@ -1721,6 +2167,112 @@ function ensureEngine(engine: EngineId): EngineService {
 			lsp: {
 				liveDiagnostics: (absPath, cwd) => getLiveLspDiagnostics(absPath, cwd),
 				tool: ({ cwd, lang }) => makeLspTool({ cwd, lang }),
+			},
+			// 定义归宿主的工具（内核只决定「挂给哪个对话」）：实现在宿主叶子里。
+			hostTools: {
+				// 定时任务：调度存储 / cron 解析 / 投递策略全在宿主叶子。
+				// `scheduler` 在模块末尾才构造（统一由 backgroundExecutors boot），所以这里只能延迟读：
+				// 工具执行期它一定已经在了（建会话 / 跑工具都晚于模块初始化）。
+				schedule: ({ cwd, conversationId, sessionFile, lang }) =>
+					makeScheduleTool(
+						{
+							store: () => scheduler,
+							cwd: () => cwd,
+							activeConversationId: () => conversationId,
+							// 转录里登记过的 schedule 调用要被历史截断/丢弃时能取消（老 #966 口径）。
+							executionSource: () => ({ cwd, conversationId, sessionFile: sessionFile?.() ?? "" }),
+						},
+						conversationId,
+						lang as () => ServerLang,
+					),
+				// 把文件/图片呈现给用户（与桥接共用同一个工具定义）。
+				presentFiles: ({ cwd, lang }) => makePresentFilesTool(cwd, { getLang: lang as () => ServerLang }),
+				// 技能：目录来自磁盘发现，减去该客户端设置里禁用的那些。
+				skill: ({ cwd, clientId, lang }) =>
+					makeSkillTool({ listSkills: () => skillCatalogFor(clientId, cwd) }, lang as () => ServerLang),
+				// 浏览器两件（定义在宿主）：与内核的 `browser_page` 共用同一支 pageCall。
+				browserScript: ({ conversationId }, pageCall) => makeBrowserScriptTool({ pageCall }, conversationId),
+				browserDesign: ({ conversationId }, pageCall) => makeBrowserDesignTool({ pageCall }, conversationId),
+				// 并行认领表：认领表是全局单源（跨对话/跨引擎互斥），一个实例给所有引擎共用。
+				claimFiles: ({ cwd, conversationId, title, lang }) =>
+					makeClaimFilesTool(
+						{ cwd: () => cwd, self: () => ({ convId: conversationId, title }), store: () => claimStore },
+						lang as () => ServerLang,
+					),
+				// 模型主动压缩：指令文本归宿主（压缩保留规范也在这里），排队与执行归内核。
+				compactContext: ({ conversationId, lang }, sink) =>
+					makeCompactContextTool(
+						{
+							conversationId: () => conversationId,
+							getContextStats: () => sink.stats(),
+							scheduleCompaction: (pending) =>
+								sink.enqueue({
+									instructions: buildCompactionInstructions(pending.focus, pending.summary),
+									focus: pending.focus,
+									...(pending.keepRecentTokens === undefined ? {} : { keepRecentTokens: pending.keepRecentTokens }),
+									...(pending.summary ? { summary: pending.summary } : {}),
+								}),
+						},
+						lang as () => ServerLang,
+					),
+				// 画布流水线编辑：runtime / broadcaster 已在模块里设好，工具只认 dataDir 与 cwd。
+				canvas: ({ cwd, lang }) => makeCanvasTool({ dataDir: DATA_DIR, getCwd: () => cwd }, lang as () => ServerLang),
+				// Git 工作树：切工作树 = 换工作区；排队复用 wire 层同一条队列（`runWorkspaceCommand`）。
+				worktree: ({ clientId, lang }) => {
+					const cs = piServiceInstance?.get(clientId);
+					if (!cs) return undefined;
+					return makeWorktreeTool(
+						{
+							getCwd: () => cs.cwd,
+							setCwd: (path) => runWorkspaceCommand(cs, () => cs.setCwd(path)),
+							onWorktreeChanged: async () => {
+								await cs.refreshWorktreeInfo?.();
+							},
+						},
+						lang as () => ServerLang,
+					);
+				},
+				// 受管沙盒：注册表 / 隔离目录与内核的 `SandboxPort` 共用 `piSandboxManager` 同一实例。
+				sandbox: ({ clientId, conversationId, lang, askApproval }) => {
+					const cs = piServiceInstance?.get(clientId);
+					if (!cs) return undefined;
+					return makeSandboxTool(
+						{
+							sandboxes: piSandboxManager,
+							getCwd: () => cs.cwd,
+							setCwd: (path) => runWorkspaceCommand(cs, () => cs.setCwd(path)),
+							onSandboxesChanged: async () => {
+								await cs.pushProjects();
+								cs.flushSnapshot();
+							},
+							...(askApproval ? { askApproval } : {}),
+							getConversationId: () => conversationId,
+							resetSandbox: (target) => piSandboxManager.reset(target),
+							destroySandbox: (target) => piSandboxManager.destroy(target),
+							applySandboxToSource: (target, revision) => piSandboxManager.applyToSource(target, revision),
+						},
+						lang as () => ServerLang,
+					);
+				},
+				// MCP 配置：pi 自己的连接域与 mcp.json；写完后让会话重载并广播。
+				mcpManage: ({ clientId, cwd, lang }) => {
+					const cs = piServiceInstance?.get(clientId);
+					if (!cs) return undefined;
+					return makeMcpManageTool(
+						createMcpManageToolHost({
+							agentDir: getAgentDir(),
+							dataDir: DATA_DIR,
+							cwd,
+							bridge: () => mcpProjects.peekBridge(cwd),
+							prepare: () => mcpProjects.prepare(cwd),
+							reload: (scope) => mcpProjects.reload(cwd, scope),
+							afterChange: () => cs.reloadMcp?.(),
+						}),
+						lang as () => ServerLang,
+					);
+				},
+				// 手机操控：发起端由内核的 UI 桥挂起表递进来（与 `browser_page` 共用跨客户端路由）。
+				phone: ({ conversationId }, phoneCall) => makePhoneTool({ phoneCall }, conversationId),
 			},
 			enginePermissionMode: (sinks) =>
 				createCoreEnginePermissionMode({
@@ -1749,9 +2301,8 @@ const service: EngineService = {
 		} else {
 			for (const s of activeEngines()) s.detach(clientId, send);
 		}
-		// core 模式的 UI 上下文 / UI 桥按客户端缓存：连接断了就丢引用（挂起表由 `ClientRuntime.dispose()` 收口）。
-		coreWebUis.delete(clientId);
-		coreUiBridges.forget(clientId);
+		// coreWebUis 与 coreUiBridges 由 ClientRuntime.dispose() -> uiBridge.dispose() 在宽限期结束后收口，
+		// 避免页面刷新重连时把宽限期内保留的扩展 status/widget 丢掉。
 	},
 	get(clientId) {
 		if (!clientId) return undefined;
@@ -1765,6 +2316,7 @@ const service: EngineService = {
 	},
 	async disposeAll() {
 		await Promise.all(activeEngines().map((s) => s.disposeAll()));
+		backgroundTasks.disposeAll();
 	},
 	recordInterruptedRuns() {
 		for (const s of activeEngines()) s.recordInterruptedRuns();
@@ -2071,6 +2623,8 @@ const remoteSshService = new RemoteSshService(DATA_DIR);
 setGlobalRemoteSshService(remoteSshService);
 pluginMgr.provideService("host", "remoteSsh", remoteSshService);
 
+/** 并行认领表的唯一实例：pi 与工具桥接（Claude/Codex/DSH…）共用同一份，跨引擎互斥才成立。 */
+const claimStore = new ClaimStore(join(DATA_DIR, "file-claims.json"));
 const canvasOrchestrator = new CanvasOrchestrator(CWD, DATA_DIR, (eng) => ensureEngine(eng));
 setCanvasRuntime(canvasOrchestrator);
 const broadcastCanvas: Parameters<CanvasOrchestrator["setBroadcaster"]>[0] = (msg) => {
@@ -2094,6 +2648,10 @@ canvasOrchestrator.setBroadcaster((msg) => {
 		} catch {}
 	}
 });
+const canvasTriggerStore = new CanvasTriggerStore(DATA_DIR);
+const canvasTriggerRunnerInstance = new CanvasTriggerRunner(DATA_DIR, canvasOrchestrator, canvasTriggerStore);
+canvasTriggerRunner = canvasTriggerRunnerInstance;
+const canvasTriggerPoller = new CanvasTriggerPoller(canvasTriggerStore, canvasTriggerRunnerInstance);
 
 /**
  * 定时任务需要的引擎能力（只有这两个，而且是可选的）：有持有者就投，没持有者就后台跑。
@@ -2118,6 +2676,7 @@ interface SchedulerWakeEngine {
 	}) => Promise<{ ok: boolean; conversationId?: string; sessionFile?: string; error?: string }>;
 }
 
+const clientTerminals = new ClientTerminalRegistry(CWD);
 const scheduler = new SchedulerStore(DATA_DIR, {
 	validateTask: (task) => validateScheduledCanvas(DATA_DIR, task),
 	executor: async (task) => {
@@ -2255,10 +2814,39 @@ wireEngineHooks = (svc: EngineService) => {
 	if ("schedulerStore" in svc) {
 		(svc as unknown as { schedulerStore: typeof scheduler }).schedulerStore = scheduler;
 	}
+	// 并行认领表：与调度器同一支「构造后注入」的口子（全局单源，跨引擎互斥才成立）。
+	if ("claimStore" in svc) {
+		(svc as unknown as { claimStore: typeof claimStore }).claimStore = claimStore;
+	}
 };
 for (const s of activeEngines()) wireEngineHooks(s);
 
-pluginMgr.conversationProvider = (opts) => service.readConversationForPlugins?.(opts) ?? null;
+pluginMgr.conversationProvider = (opts) => {
+	const targetId = opts?.clientId?.trim();
+	if (targetId) {
+		try {
+			return ensureEngine(resolveClientEngine(targetId)).readConversationForPlugins?.(opts) ?? null;
+		} catch {
+			return null;
+		}
+	}
+	const entries: Array<[EngineId, EngineService]> = [
+		...(piServiceInstance ? ([["pi", piServiceInstance]] as Array<[EngineId, EngineService]>) : []),
+		...(claudeServiceInstance ? ([["claude", claudeServiceInstance]] as Array<[EngineId, EngineService]>) : []),
+		...(codexServiceInstance ? ([["codex", codexServiceInstance]] as Array<[EngineId, EngineService]>) : []),
+		...(agyServiceInstance ? ([["agy", agyServiceInstance]] as Array<[EngineId, EngineService]>) : []),
+		...(durableServiceInstance ? ([["durable", durableServiceInstance]] as Array<[EngineId, EngineService]>) : []),
+	];
+	const snapshots = entries.map(([id, svc]) => {
+		try {
+			const snap = svc.readConversationForPlugins?.() ?? null;
+			return snap && resolveClientEngine(snap.clientId) === id ? snap : null;
+		} catch {
+			return null;
+		}
+	});
+	return pickLatestClientSnapshot(snapshots);
+};
 pluginMgr.workItemsProvider = (pluginId, method, args) =>
 	deviceCenter.workItems(method, { ...args, connectorId: pluginId });
 pluginMgr.chatProvider = (pluginId, req) =>
@@ -2272,8 +2860,8 @@ pluginMgr.onMarkersChanged = () => service.applyPluginMarkers?.();
 pluginMgr.onBgTasksChanged = () => service.refreshBackgroundServers();
 
 // ── 后台执行者登记：所有「无客户端连接也该活着」的组件都在这里启动 ──
-// 只影响 boot 期插件诊断文案的语言（无客户端时取不到 cs.getLang()），复用已有的 PI_WEB_LOCALE。
-const bootLang = (): string => process.env.PI_WEB_LOCALE?.trim() || "zh";
+// 只影响 boot 期插件诊断文案的语言（无客户端时取不到 cs.getLang()），复用已有的 KEEL_LOCALE。
+const bootLang = (): string => resolveConfigEnv("locale", "KEEL_LOCALE")?.trim() || "zh";
 backgroundExecutors.register({
 	id: "scheduler",
 	kind: "boot",
@@ -2323,6 +2911,17 @@ backgroundExecutors.register({
 			},
 		};
 	},
+});
+backgroundExecutors.register({
+	id: "canvas-triggers",
+	kind: "boot",
+	start: () => {
+		canvasTriggerPoller.start();
+	},
+	stop: () => {
+		canvasTriggerPoller.stop();
+	},
+	health: () => canvasTriggerPoller.health(),
 });
 {
 	const pm = pluginMgr as unknown as Record<string, unknown>;
@@ -2442,14 +3041,14 @@ function scheduleQuit(): boolean {
 	const inDocker = existsSync("/.dockerenv");
 	if (isLaunchd || isSystemd || isWinWatchdog || inDocker) {
 		setTimeout(() => {
-			console.log("pi-web-ui:quit — shutting down (supervisor will restart)…");
+			console.log("keel:quit — shutting down (supervisor will restart)…");
 			if (isSystemd) process.exit(3);
 			void shutdown();
 		}, 300);
 		return true;
 	}
 	setTimeout(() => {
-		console.log("pi-web-ui:quit — shutting down (restart to reload)…");
+		console.log("keel:quit — shutting down (restart to reload)…");
 		void shutdown();
 	}, 300);
 	return true;
@@ -2512,8 +3111,10 @@ wss.on("connection", (ws) => {
 	let lastSnapshotBytes = 0;
 	const pending = new PendingCommandQueue();
 	let attachDone = false;
+	let broker: MultiEngineBroker | null = null;
 	let attachGen = 0;
 	let snapshotRetryTimer: ReturnType<typeof setTimeout> | null = null;
+	let clientCwd = CWD;
 	/**
 	 * attach 收尾已经对新 sink 整包推过一次（新 sink 没有基线 → 必然全量），
 	 * 所以握手期间排队进来的裸 `get_state` 其答案已经在同一条有序 socket 上，
@@ -2581,6 +3182,12 @@ wss.on("connection", (ws) => {
 				msg.type === "terminal_exit")
 		)
 			return false;
+		if (msg.type === "terminal_list" && !msg.scope) {
+			msg = { ...msg, scope: "conversation" };
+		}
+		if (msg.type === "snapshot" && msg.state?.cwd) {
+			clientCwd = msg.state.cwd;
+		}
 		if (msg.type === "snapshot" || msg.type === "snapshot_delta") windowTap.setScope(`local:${clientId}`);
 		return windowTap.accept(msg);
 	};
@@ -2621,14 +3228,14 @@ wss.on("connection", (ws) => {
 
 	const handleSwitchEngine = async (msg: Extract<ClientMessage, { type: "switch_engine" }>): Promise<void> => {
 		const targetEngine: EngineId | null =
-			msg.engine === "codex"
-				? "codex"
-				: msg.engine === "durable"
-					? "durable"
-					: msg.engine === "claude"
-						? "claude"
-						: msg.engine === "dsh"
-							? "dsh"
+			msg.engine === "agy"
+				? "agy"
+				: msg.engine === "codex"
+					? "codex"
+					: msg.engine === "durable"
+						? "durable"
+						: msg.engine === "claude"
+							? "claude"
 							: msg.engine === "pi"
 								? "pi"
 								: null;
@@ -2636,15 +3243,40 @@ wss.on("connection", (ws) => {
 			send({
 				type: "notice",
 				level: "error",
-				text: `无效的引擎类型：${String(msg.engine)}（仅支持 pi / dsh / codex / claude / durable）`,
-				textEn: `Invalid engine "${String(msg.engine)}" (supported: pi, dsh, codex, claude, durable)`,
+				text: `无效的引擎类型：${String(msg.engine)}（仅支持 pi / codex / claude / agy / durable）`,
+				textEn: `Invalid engine "${String(msg.engine)}" (supported: pi, codex, claude, agy, durable)`,
 			});
 			return;
 		}
 		if (!clientId) return;
 
+		if (broker) {
+			const prevEngine = broker.getActiveEngine();
+			if (prevEngine === targetEngine) {
+				setClientEngine(clientId, targetEngine);
+				return;
+			}
+			const nextCs = await broker.switchActiveEngine(targetEngine, { handoff: msg.handoff });
+			if (!nextCs || closed) return;
+			if (targetEngine === "claude") {
+				void probeClaudeCode().then((probe) => {
+					if (!probe.installed) {
+						nextCs.emitNotice(
+							"warning",
+							"已热切换至 Claude Code 引擎。检测到未安装 Claude Code CLI，请在终端执行 npm i -g @anthropic-ai/claude-code 安装并运行 claude 完成登录。",
+							"Switched to Claude Code engine. Claude Code CLI not found; run: npm i -g @anthropic-ai/claude-code and log in with claude.",
+						);
+					}
+				});
+			}
+			return;
+		}
+
 		if (targetEngine !== "pi") {
-			const probe = await probeEngine(targetEngine);
+			let probe = await probeEngine(targetEngine, false, { skipUpdateCheck: true });
+			if (!probe.installed) {
+				probe = await probeEngine(targetEngine, true, { skipUpdateCheck: true });
+			}
 			if (!probe.installed) {
 				send({
 					type: "notice",
@@ -2684,6 +3316,9 @@ wss.on("connection", (ws) => {
 					nextSvc.detach(cid, send);
 					return;
 				}
+				// 这条路径（device-task 连接的引擎热切）不走 broker，没人会调 setEngineActive；
+				// 不激活的话 universal 引擎的活动空白对话永远不入列。
+				newCs.setEngineActive?.(true);
 				nextSvc.applyPluginCommandCatalog();
 				newCs.flushSnapshot();
 				newCs.pushSettings();
@@ -2716,17 +3351,17 @@ wss.on("connection", (ws) => {
 							);
 						}
 					});
-				} else if (targetEngine === "dsh") {
-					newCs.emitNotice(
-						"info",
-						"已热切换至 DSH 引擎（其他引擎后台会话保持运行，可随时切回）",
-						"Switched to DSH engine in-place (other background conversations keep running)",
-					);
 				} else if (targetEngine === "codex") {
 					newCs.emitNotice(
 						"info",
 						"已热切换至 Codex 引擎（其他引擎后台会话保持运行，可随时切回）",
 						"Switched to Codex engine in-place (other background conversations keep running)",
+					);
+				} else if (targetEngine === "agy") {
+					newCs.emitNotice(
+						"info",
+						"已热切换至 Antigravity 引擎（其他引擎后台会话保持运行，可随时切回）",
+						"Switched to Antigravity engine in-place (other background conversations keep running)",
 					);
 				} else if (targetEngine === "durable") {
 					newCs.emitNotice(
@@ -2752,6 +3387,7 @@ wss.on("connection", (ws) => {
 							ensureEngine(prevEngine).detach(cid, send);
 							return;
 						}
+						rollbackCs.setEngineActive?.(true);
 						rollbackCs.flushSnapshot();
 						attachDone = true;
 						drainPending();
@@ -2799,7 +3435,6 @@ wss.on("connection", (ws) => {
 
 		const engineDisplayNames: Record<string, { zh: string; en: string }> = {
 			pi: { zh: "Pi", en: "Pi" },
-			dsh: { zh: "DSH", en: "DSH" },
 			claude: { zh: "Claude Code", en: "Claude Code" },
 			codex: { zh: "Codex", en: "Codex" },
 			durable: { zh: "Pi Durable", en: "Pi Durable" },
@@ -2903,7 +3538,6 @@ wss.on("connection", (ws) => {
 
 		const engineDisplayNames: Record<string, { zh: string; en: string }> = {
 			pi: { zh: "Pi", en: "Pi" },
-			dsh: { zh: "DSH", en: "DSH" },
 			claude: { zh: "Claude Code", en: "Claude Code" },
 			codex: { zh: "Codex", en: "Codex" },
 			durable: { zh: "Pi Durable", en: "Pi Durable" },
@@ -2980,22 +3614,24 @@ wss.on("connection", (ws) => {
 		if (msg.type === "check_engines") {
 			void probeAllEngines(msg.force).then((engines) => {
 				if (!closed) send({ type: "engines_status", engines });
+				if (!closed) void broker?.refreshInstalledEngines();
 			});
 			return;
 		}
 
-		const cs = service.get(clientId);
+		const cid = clientId;
+		const cs = broker?.getActiveSession() ?? service.get(cid);
 		if (!cs || !attachDone) {
 			if (!pending.push(msg, wireBytes)) ws.close(1009, "Pending command budget exceeded");
 			return;
 		}
 		if (msg.type === "load_earlier_messages") {
-			const sharedTarget = service.sharedConversationTarget?.(clientId);
+			const sharedTarget = service.sharedConversationTarget?.(cid);
 			if (sharedTarget && msg.conversationId && msg.conversationId !== sharedTarget.conversationId) return;
 			windowTap.setScope(
 				sharedTarget
 					? `shared:${JSON.stringify([sharedTarget.ownerClientId, sharedTarget.conversationId])}`
-					: `local:${clientId}`,
+					: `local:${cid}`,
 			);
 			let handled = windowTap.loadEarlier({
 				count: msg.count,
@@ -3006,7 +3642,7 @@ wss.on("connection", (ws) => {
 				historyGeneration: msg.historyGeneration,
 			});
 			if (!handled && cs) {
-				const shared = service.sharedConversationTarget?.(clientId);
+				const shared = service.sharedConversationTarget?.(cid);
 				const historyOwner = shared?.owner ?? cs;
 				const activeId =
 					shared?.conversationId ??
@@ -3026,7 +3662,7 @@ wss.on("connection", (ws) => {
 					});
 				}
 				if (!handled && (!msg.conversationId || msg.conversationId === activeId)) {
-					if (!service.dispatchSharedConversationMessage?.(clientId, { type: "get_state" })) respondState(cs, send);
+					if (!service.dispatchSharedConversationMessage?.(cid, { type: "get_state" })) respondState(cs, send);
 				}
 			}
 			return;
@@ -3037,11 +3673,123 @@ wss.on("connection", (ws) => {
 			refuse(msg, { text: refusal, textEn: refusal, error: refusal }, send);
 			return;
 		}
+		const buildPasteCtx = (
+			pasteCid: string,
+			pasteCs: DispatchSession | undefined,
+			pasteSend: (m: ServerMessage) => void,
+		) => {
+			const cliPasteSettings = sharedStateStore.getSettingsSnapshot(pasteCid);
+			return {
+				clientId: pasteCid,
+				dataDir: DATA_DIR,
+				settings: cliPasteSettings,
+				send: pasteSend,
+				materializeAttachments: (
+					attachments: Parameters<typeof materializeNativeCliReferences>[0],
+					conversationId?: string,
+					pasteText?: string,
+				) =>
+					materializeNativeCliReferences(attachments, {
+						clientId: pasteCid,
+						settings: cliPasteSettings,
+						dataDir: DATA_DIR,
+						pasteText,
+						readPage: async (req, signal) => {
+							if (!pasteCs?.pageCall) throw new Error("This engine cannot read browser references");
+							return pasteCs.pageCall(req, signal, conversationId);
+						},
+						readConversation: async (source, signal) => {
+							if (!pasteCs?.readQuickAskConversation)
+								throw new Error("This engine cannot read conversation references");
+							return pasteCs.readQuickAskConversation(source, signal);
+						},
+					}),
+			};
+		};
+		if (
+			!cid.startsWith("device-task-") &&
+			clientTerminals.handleMessage(
+				cid,
+				msg,
+				msg.type === "terminal_cli_paste"
+					? buildPasteCtx(cid, broker?.getActiveSession() ?? service.get(cid), send)
+					: undefined,
+			)
+		)
+			return;
+		if (msg.type === "set_cwd" && msg.path) {
+			clientCwd = msg.path;
+		}
+		if (
+			broker &&
+			(msg.type === "prompt" ||
+				msg.type === "new_chat" ||
+				msg.type === "new_cli_chat" ||
+				msg.type === "switch_conversation" ||
+				msg.type === "switch_session" ||
+				msg.type === "dismiss_conversation" ||
+				msg.type === "rename_conversation" ||
+				msg.type === "pin_conversation" ||
+				msg.type === "delete_session" ||
+				msg.type === "delete_project_sessions" ||
+				msg.type === "rename_session" ||
+				msg.type === "pin_session" ||
+				msg.type === "list_sessions" ||
+				msg.type === "search_sessions" ||
+				msg.type === "set_cwd" ||
+				msg.type === "remove_project" ||
+				msg.type === "rename_project")
+		) {
+			void broker
+				.routeMessage(msg)
+				.then(({ handled, targetCs, targetService, rewrittenMsg }) => {
+					if (!handled && targetCs && !closed) dispatchToSession(rewrittenMsg ?? msg, targetCs, targetService);
+				})
+				.catch((err) => {
+					if (closed) return;
+					const message = err instanceof Error ? err.message : String(err);
+					send({
+						type: "notice",
+						level: "error",
+						text: `操作失败：${message}`,
+						textEn: `Operation failed: ${message}`,
+					});
+					if (msg.type === "switch_session" && (msg.path || msg.sessionId)) {
+						send({
+							type: "transition_progress",
+							kind: "session",
+							target: msg.path || msg.sessionId || "",
+							phase: "error",
+							progress: 100,
+							text: `会话加载失败：${message}`,
+							textEn: `Failed to load session: ${message}`,
+						});
+					} else if (msg.type === "set_cwd" && msg.path) {
+						send({
+							type: "transition_progress",
+							kind: "cwd",
+							target: msg.path,
+							phase: "error",
+							progress: 100,
+							text: `切换工作区失败：${message}`,
+							textEn: `Failed to switch workspace: ${message}`,
+						});
+					}
+				});
+			return;
+		}
+		dispatchToSession(msg, cs);
+	};
+
+	const dispatchToSession = (msg: ClientMessage, cs: DispatchSession, targetService?: EngineService): void => {
+		if (!clientId) return;
+		const effectiveService = targetService ?? service;
 		try {
-			if (service.dispatchSharedConversationMessage?.(clientId, msg)) return;
-			if (handleInteractiveResponseMessage(msg, cs, service, clientId, send)) return;
+			if (effectiveService.dispatchSharedConversationMessage?.(clientId, msg)) return;
+			if (handleInteractiveResponseMessage(msg, cs, effectiveService, clientId, send)) return;
 			if (handleFileMessage(msg, cs)) return;
 			if (handleScmMessage(msg, cs, send)) return;
+			if (handleHostBackgroundTaskMessage(msg, clientId, send, backgroundTasks)) return;
 			if (handleBgServerMessage(msg, cs)) return;
 			if (handlePresetAndDshMessage(msg, cs)) return;
 			if (handleModelAndProviderMessage(msg, cs)) return;
@@ -3071,9 +3819,17 @@ wss.on("connection", (ws) => {
 				})
 			)
 				return;
-			if (handleSessionLifecycleMessage(msg, cs, send, service, clientId)) return;
+			if (handleSessionLifecycleMessage(msg, cs, send, effectiveService, clientId)) return;
 			if (handlePlanAndGoalMessage(msg, cs)) return;
 			if (handleScheduleMessage(msg, scheduler, send)) return;
+			if (
+				handleCanvasTriggerMessage(msg, send, {
+					store: canvasTriggerStore,
+					runner: canvasTriggerRunnerInstance,
+					broadcast: broadcastCanvas,
+				})
+			)
+				return;
 			if (handleRemoteSshMessage(msg, remoteSshService, send)) return;
 			if (handleSettingsMessage(msg, cs, send)) return;
 			if (handleCanvasMessage(msg, DATA_DIR, canvasOrchestrator, send, { runBase: cs.cwd })) return;
@@ -3271,9 +4027,9 @@ wss.on("connection", (ws) => {
 						send({
 							type: "notice",
 							level: "error",
-							text: "当前实例不是由 pi-web-ui 服务启动的（前台运行），无法自动重启；请在终端里重启，或先用 pi-web-ui server install 安装服务。",
+							text: "当前实例不是由 keel 服务启动的（前台运行），无法自动重启；请在终端里重启，或先用 keel server install 安装服务。",
 							textEn:
-								"This instance runs in the foreground, not as a pi-web-ui service — nothing would bring it back. Restart it in its terminal, or install the service with `pi-web-ui server install`.",
+								"This instance runs in the foreground, not as a keel service — nothing would bring it back. Restart it in its terminal, or install the service with `keel server install`.",
 						});
 						break;
 					}
@@ -3400,20 +4156,53 @@ wss.on("connection", (ws) => {
 					textEn: "Session init is taking a while (possibly scanning the workspace) — hang on…",
 				});
 			}, ATTACH_SLOW_NOTICE_MS);
+			if (!cid.startsWith("device-task-")) {
+				clientTerminals.attach(cid, send, {
+					getCwd: () => clientCwd,
+					getLang: () => (broker?.getActiveSession() ?? service.get(cid))?.getLang() ?? "en",
+				});
+				broker = new MultiEngineBroker({
+					clientId: cid,
+					initialEngine: resolveClientEngine(cid),
+					allEngines: ["pi", "claude", "codex", "agy", "durable"],
+					ensureEngine,
+					probeEngine: (engine, force) => probeEngine(engine, force, { skipUpdateCheck: true }),
+					send,
+					sendShared,
+					sessionIndex: unifiedSessionIndex,
+					buildReady: (engine) => {
+						setClientEngine(cid, engine);
+						return readyMsg(cid);
+					},
+					onEngineChanged: (engine) => {
+						setClientEngine(cid, engine);
+					},
+					onAfterActiveAttach: (_engine, nextCs) => {
+						nextCs.flushSnapshot(true);
+						nextCs.pushSettings();
+						nextCs.pushDefaultModel?.();
+						void nextCs.listModels();
+						void nextCs.pushProjects();
+					},
+				});
+			}
 			const helloSvc = ensureEngine(resolveClientEngine(cid));
 			const helloGen = ++attachGen;
-			helloSvc
-				.attach(cid, send, sendShared)
+			(broker ? broker.attachInitial() : helloSvc.attach(cid, send, sendShared))
 				.then((cs) => {
 					clearTimeout(slowTimer);
 					if (closed) {
-						helloSvc.detach(cid, send);
+						if (broker) broker.dispose();
+						else helloSvc.detach(cid, send);
 						return;
 					}
 					if (helloGen !== attachGen) {
-						helloSvc.detach(cid, send);
+						if (broker) broker.dispose();
+						else helloSvc.detach(cid, send);
 						return;
 					}
+					// device-task 连接没有 broker，引擎归属由本连接独占：显式激活，让活动空白对话能入列。
+					if (!broker) cs.setEngineActive?.(true);
 					pluginMgr
 						.ensureLoaded(() => service.get(cid)?.getLang() ?? "en")
 						.then((plugins) => {
@@ -3498,7 +4287,15 @@ wss.on("connection", (ws) => {
 			clearTimeout(snapshotRetryTimer);
 			snapshotRetryTimer = null;
 		}
-		if (clientId) service.detach(clientId, send);
+		if (clientId) {
+			clientTerminals.detach(clientId, send);
+		}
+		if (broker) {
+			broker.dispose();
+			broker = null;
+		} else if (clientId) {
+			service.detach(clientId, send);
+		}
 	});
 });
 
@@ -3526,8 +4323,8 @@ if (process.env[RESTART_CHILD_ENV] === "1") {
 httpServer.listen(PORT, HOST, () => {
 	const sdkNote = sdkOriginNote(sdkCopies(), VERSION);
 	// 只报口令来源，不报口令本体（issue #969）：stdout 会进日志、CI 与工单。
-	const tokenSource = process.env.PI_WEB_TOKEN?.trim()
-		? "env PI_WEB_TOKEN"
+	const tokenSource = process.env.KEEL_TOKEN?.trim()
+		? "env KEEL_TOKEN"
 		: FILE_CFG.token?.trim()
 			? `file ${configFilePath(DATA_DIR)}`
 			: autoGeneratedToken
@@ -3557,23 +4354,23 @@ httpServer.listen(PORT, HOST, () => {
 		console.log(`  检测到监听非回环地址且未配置口令，已生成访问口令并写入：`);
 		console.log(`    ${configFilePath(DATA_DIR)}  (0600，仅属主可读)`);
 		console.log(`  口令不再打印到日志（issue #969）。本机打开 /setup 可查看/重设；`);
-		console.log(`  远程请用该文件里的口令登录，或直接设置 PI_WEB_TOKEN。`);
-		console.log(`  若确实需要在局域网完全免密公开，可设置 PI_WEB_INSECURE_NO_AUTH=1 启动。`);
+		console.log(`  远程请用该文件里的口令登录，或直接设置 KEEL_TOKEN。`);
+		console.log(`  若确实需要在局域网完全免密公开，可设置 KEEL_INSECURE_NO_AUTH=1 启动。`);
 	} else if (!isLoopbackHost(HOST) && !AUTH_TOKEN && ALLOW_INSECURE_NO_AUTH) {
-		const requireAuth = /^(1|true|yes)$/i.test(process.env.PI_WEB_REQUIRE_AUTH ?? "");
+		const requireAuth = /^(1|true|yes)$/i.test(process.env.KEEL_REQUIRE_AUTH ?? "");
 		if (requireAuth) {
 			console.error("");
 			console.error(
-				`  [FATAL] PI_WEB_REQUIRE_AUTH is enabled, but server is bound to non-loopback host (${HOST}) without PI_WEB_TOKEN.`,
+				`  [FATAL] KEEL_REQUIRE_AUTH is enabled, but server is bound to non-loopback host (${HOST}) without KEEL_TOKEN.`,
 			);
-			console.error("  Please set PI_WEB_TOKEN or bind to 127.0.0.1.");
+			console.error("  Please set KEEL_TOKEN or bind to 127.0.0.1.");
 			console.error("");
 			process.exit(1);
 		}
 		console.warn("");
 		console.warn("  ─────────────────────────────────────────────────────────────────────────────");
 		console.warn(
-			`  ⚠️  【安全告警】服务监听在非回环地址 (${HOST}:${PORT}) 且显式开启了全开放免密模式 (PI_WEB_INSECURE_NO_AUTH=1)！`,
+			`  ⚠️  【安全告警】服务监听在非回环地址 (${HOST}:${PORT}) 且显式开启了全开放免密模式 (KEEL_INSECURE_NO_AUTH=1)！`,
 		);
 		console.warn("     局域网（或公网路由）任意设备均可在未授权状态下访问 Web 界面并执行系统命令！");
 		console.warn("  ─────────────────────────────────────────────────────────────────────────────");
@@ -3591,11 +4388,11 @@ scheduleUploadCleanup();
 
 const OFFICIAL_PLUGIN_CATALOG_URL = "https://xing-shuyin.github.io/pi-web-ui-plugins/catalog.json";
 const BOOT_CATALOG_URL =
-	process.env.PI_WEB_PLUGIN_CATALOG_URL === undefined
+	process.env.KEEL_PLUGIN_CATALOG_URL === undefined
 		? OFFICIAL_PLUGIN_CATALOG_URL
-		: process.env.PI_WEB_PLUGIN_CATALOG_URL.trim();
+		: process.env.KEEL_PLUGIN_CATALOG_URL.trim();
 const bootCatalogDisabled = !BOOT_CATALOG_URL || /^(0|off|false|no)$/i.test(BOOT_CATALOG_URL);
-const autoInstall = /^(1|true|yes)$/i.test(process.env.PI_WEB_PLUGIN_CATALOG_INSTALL ?? "");
+const autoInstall = /^(1|true|yes)$/i.test(process.env.KEEL_PLUGIN_CATALOG_INSTALL ?? "");
 
 if (!bootCatalogDisabled) {
 	void syncPluginCatalog(
@@ -3622,6 +4419,16 @@ if (!bootCatalogDisabled) {
 		} else {
 			console.log(`[catalog] 插件市场列表预同步完成（共 ${(r.entries ?? []).length} 个条目，按需安装）`);
 		}
+	});
+}
+
+if (!bootThemeCatalogDisabled) {
+	void syncThemeCatalog(BOOT_THEME_CATALOG_URL, THEME_CATALOG_PATH).then((r) => {
+		if (!r.ok) {
+			console.warn(`[theme-catalog] 社区主题目录预同步失败（不阻断启动）: ${r.error}`);
+			return;
+		}
+		console.log(`[theme-catalog] 社区主题目录预同步完成（共 ${(r.entries ?? []).length} 个条目，按需安装）`);
 	});
 }
 
@@ -3674,11 +4481,15 @@ async function shutdown(signal: "SIGINT" | "SIGTERM" = "SIGINT"): Promise<void> 
 		await deviceDesktop.close();
 		stopControl();
 		scheduler.stop();
+		canvasTriggerPoller.stop();
+		await canvasTriggerStore.flush();
 		await pluginMgr.dispose();
 		pluginInstaller.dispose();
 		await mcpProjects.dispose();
 		await globalLspPool.shutdownAll();
+		clientTerminals.disposeAll();
 		await service.disposeAll();
+		await disposeBackgroundTaskHost();
 		await mobilePush.dispose();
 		for (const ws of wss.clients) {
 			try {
@@ -3700,8 +4511,8 @@ async function shutdown(signal: "SIGINT" | "SIGTERM" = "SIGINT"): Promise<void> 
 process.on("SIGINT", () => void shutdown("SIGINT"));
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
 process.on("unhandledRejection", (reason: unknown) => {
-	console.error("[pi-web-ui] Unhandled Promise Rejection:", reason);
+	console.error("[keel] Unhandled Promise Rejection:", reason);
 });
 process.on("uncaughtException", (err: Error) => {
-	console.error("[pi-web-ui] Uncaught Exception:", err);
+	console.error("[keel] Uncaught Exception:", err);
 });

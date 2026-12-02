@@ -7,7 +7,7 @@ import { allowsLocalWriteOrigin } from "../../server/device-center/local.js";
  * 真实回归：dev 下 Vite 代理把 Host 改写成后端地址，Origin 仍是 :5173，
  * 于是「一句话建 Bot / 确认草案 / 删除 Bot」全部 403 LOCAL_ONLY，但 GET 正常——
  * 界面看起来能用，一写就静默失败。
- * 例外必须只给运维显式声明的 origin（PI_WEB_ALLOW_ORIGINS），不能放宽同源判定本身。
+ * 例外必须只给运维显式声明的 origin（KEEL_ALLOW_ORIGINS），不能放宽同源判定本身。
  */
 describe("allowsLocalWriteOrigin", () => {
 	const declared = new Set(["http://localhost:5173"]);

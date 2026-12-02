@@ -90,7 +90,7 @@ describe("引擎侧的扇出叶子只是转手", () => {
 	const leaf = code.get(FANOUT_LEAF);
 
 	it(`${FANOUT_LEAF} 存在，并且把判定真的委托给 snapshot-channel`, () => {
-		expect(leaf, `${FANOUT_LEAF} 不存在：dsh / universal 就没地方复用同一份闸了`).toBeTruthy();
+		expect(leaf, `${FANOUT_LEAF} 不存在：universal 就没地方复用同一份闸了`).toBeTruthy();
 		expect(leaf).toContain("./snapshot-channel.js");
 	});
 
@@ -107,12 +107,9 @@ describe("引擎侧的扇出叶子只是转手", () => {
 });
 
 describe("其它引擎的出帧确实走了同一份闸", () => {
-	it.each(["server/dsh/dsh-agent-service.ts", "server/universal/universal-session.ts"])(
-		"%s 用扇出叶子出帧（而不是自己发）",
-		(file) => {
-			const source = code.get(file) ?? "";
-			expect(source, `${file} 没 import 扇出叶子`).toContain("snapshot-sinks.js");
-			expect(source, `${file} 没用上扇出叶子`).toMatch(/new SnapshotSinkSet\(/);
-		},
-	);
+	it.each(["server/universal/universal-session.ts"])("%s 用扇出叶子出帧（而不是自己发）", (file) => {
+		const source = code.get(file) ?? "";
+		expect(source, `${file} 没 import 扇出叶子`).toContain("snapshot-sinks.js");
+		expect(source, `${file} 没用上扇出叶子`).toMatch(/new SnapshotSinkSet\(/);
+	});
 });

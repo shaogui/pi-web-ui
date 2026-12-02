@@ -53,6 +53,201 @@
 		transition: none;
 	}
 
+	.terminal-workspace {
+		flex: 1;
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+		min-height: 0;
+	}
+
+	.terminal-workspace > .layout {
+		flex: 1;
+		min-width: 0;
+		min-height: 0;
+	}
+
+	.terminal-workspace-left,
+	.terminal-workspace-right {
+		flex-direction: row;
+	}
+
+	.terminal-workspace-left > .bottom-dock {
+		order: -1;
+	}
+
+	.terminal-workspace-right > .bottom-dock {
+		order: 1;
+	}
+
+	.bottom-dock.dock-left,
+	.bottom-dock.dock-right {
+		width: var(--td-h, 360px);
+		height: 100%;
+		max-height: none;
+		max-width: calc(100% - 220px);
+		border-top: 0;
+		box-shadow: none;
+		transition: width 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+	}
+
+	.bottom-dock.dock-left {
+		border-right: 1px solid var(--border);
+	}
+
+	.bottom-dock.dock-right {
+		border-left: 1px solid var(--border);
+	}
+
+	.bottom-dock.dock-left.collapsed,
+	.bottom-dock.dock-right.collapsed {
+		width: 32px;
+	}
+
+	.terminal-side-expand {
+		position: absolute;
+		left: 50%;
+		top: 50%;
+		transform: translate(-50%, -50%);
+		z-index: 8;
+	}
+
+	.bottom-dock.dock-left .td-grip,
+	.bottom-dock.dock-right .td-grip {
+		left: auto;
+		top: 50%;
+		width: 8px;
+		height: 104px;
+		transform: translateY(-50%);
+		cursor: ew-resize;
+	}
+
+	.bottom-dock.dock-left .td-grip {
+		right: 0;
+	}
+
+	.bottom-dock.dock-right .td-grip {
+		left: 0;
+	}
+
+	.bottom-dock.dock-left .td-grip::after,
+	.bottom-dock.dock-right .td-grip::after {
+		top: 50%;
+		left: 2px;
+		transform: translateY(-50%);
+		width: 3px;
+		height: 36px;
+	}
+
+	.bottom-dock.dock-left .td-grip:hover::after,
+	.bottom-dock.dock-right .td-grip:hover::after,
+	body.td-resizing-x .term-drawer .td-grip::after {
+		width: 3px;
+		height: 52px;
+	}
+
+	body.td-resizing-x {
+		cursor: ew-resize;
+		user-select: none;
+	}
+
+	.terminal-dock-positions {
+		display: inline-flex;
+		align-items: center;
+		gap: 2px;
+	}
+
+	.terminal-dock-position,
+	.terminal-dock-drag {
+		width: 24px !important;
+		height: 24px !important;
+		padding: 0 !important;
+	}
+
+	.terminal-dock-position.on {
+		color: var(--accent);
+		background: var(--accent-soft);
+	}
+
+	.terminal-dock-drag {
+		cursor: grab;
+		touch-action: none;
+	}
+
+	body.terminal-dock-dragging,
+	body.terminal-tab-dragging {
+		user-select: none;
+	}
+
+	body.terminal-dock-dragging,
+	body.terminal-dock-dragging * {
+		cursor: grabbing !important;
+	}
+
+	.terminal-dock-preview {
+		position: fixed;
+		pointer-events: none;
+		border: 2px solid var(--accent);
+		background: color-mix(in srgb, var(--accent) 18%, transparent);
+		box-shadow: 0 0 0 9999px rgb(0 0 0 / 22%);
+	}
+
+	.term-tab-grip {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		flex: none;
+		width: 18px;
+		height: 20px;
+		padding: 0;
+		border: 0;
+		background: transparent;
+		color: var(--text-faint);
+		cursor: grab;
+		touch-action: none;
+		opacity: 0;
+	}
+
+	.term-tab:hover .term-tab-grip,
+	.term-tab.active .term-tab-grip,
+	.term-tab:focus-within .term-tab-grip {
+		opacity: 1;
+	}
+
+	.term-tab-grip svg {
+		width: 12px;
+		height: 12px;
+	}
+
+	.term-tab.drop-before::before,
+	.term-tab.drop-after::after {
+		content: "";
+		position: absolute;
+		top: 4px;
+		bottom: 4px;
+		width: 2px;
+		background: var(--accent);
+	}
+
+	.term-tab.drop-before::before {
+		left: -2px;
+	}
+
+	.term-tab.drop-after::after {
+		right: -2px;
+	}
+
+	.term-tab {
+		position: relative;
+	}
+
+	@media (max-width: 768px) {
+		.terminal-dock-positions,
+		.terminal-dock-drag {
+			display: none;
+		}
+	}
+
 	/* 拖动把手：只用顶部中间一小条命中区。铺满整宽会挡住 tab 条和右上那排按钮，
 	 * 逼着头部再加内边距让位——底部抽屉本来就不高，那点留白就是纯浪费。 */
 	.term-drawer .td-grip {

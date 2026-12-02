@@ -22,7 +22,7 @@ describe("双引擎并存与零重启热切换状态持久化 (ClientStateStore)
 		}
 	});
 
-	it("支持多标签页（不同 clientId）各自独立记忆 pi、dsh 与 claude 引擎，且新标签页默认跟随最近一次切换的全局引擎", () => {
+	it("支持多标签页（不同 clientId）各自独立记忆 pi、codex 与 claude 引擎，且新标签页默认跟随最近一次切换的全局引擎", () => {
 		const { store, filePath } = makeStore();
 
 		expect(store.getDefaultEngine()).toBeUndefined();
@@ -30,8 +30,8 @@ describe("双引擎并存与零重启热切换状态持久化 (ClientStateStore)
 		expect(store.getClientEngine("tab-2")).toBeUndefined();
 		expect(store.getClientEngine("tab-3")).toBeUndefined();
 
-		store.saveClientEngine("tab-1", "dsh");
-		store.saveDefaultEngine("dsh");
+		store.saveClientEngine("tab-1", "codex");
+		store.saveDefaultEngine("codex");
 
 		store.saveClientEngine("tab-2", "claude");
 		store.saveDefaultEngine("claude");
@@ -39,13 +39,13 @@ describe("双引擎并存与零重启热切换状态持久化 (ClientStateStore)
 		store.saveClientEngine("tab-3", "pi");
 		store.saveDefaultEngine("pi");
 
-		expect(store.getClientEngine("tab-1")).toBe("dsh");
+		expect(store.getClientEngine("tab-1")).toBe("codex");
 		expect(store.getClientEngine("tab-2")).toBe("claude");
 		expect(store.getClientEngine("tab-3")).toBe("pi");
 		expect(store.getDefaultEngine()).toBe("pi");
 
 		const reloaded = new ClientStateStore(filePath);
-		expect(reloaded.getClientEngine("tab-1")).toBe("dsh");
+		expect(reloaded.getClientEngine("tab-1")).toBe("codex");
 		expect(reloaded.getClientEngine("tab-2")).toBe("claude");
 		expect(reloaded.getClientEngine("tab-3")).toBe("pi");
 		expect(reloaded.getDefaultEngine()).toBe("pi");

@@ -488,4 +488,100 @@ describe("app · 斜杠命令（D）：命中就不进模型", () => {
 		await runtime.handlers().prompt("/help");
 		expect(feedTurn).toHaveBeenCalledWith("/help", undefined);
 	});
+
+	it("feedTurn 刚受理消息时立即自动改名并推 conversations 帧（不等 ensure 完成）", async () => {
+		let releaseEnsure!: () => void;
+		const ensureGate = new Promise<void>((resolve) => {
+			releaseEnsure = resolve;
+		});
+		const clock = fakeClock();
+		const transport = fakeTransport();
+		const runtime = new ClientRuntime({
+			clientId: "client-1",
+			cwd: "/work",
+			env: () => ({ settingsVersion: 1, piConfigured: true, piAgentInstalled: true }),
+			clock,
+			transport: transport.port,
+			sessions: {
+				ensure: async () => {
+					await ensureGate;
+					return {
+						sessionId: "s1",
+						session: {
+							messages: [],
+							isStreaming: false,
+							prompt: async () => {},
+							steer: async () => {},
+							followUp: async () => {},
+							abort: async () => {},
+						},
+					};
+				},
+				get: () => undefined,
+				close: () => {},
+				closeAll: () => {},
+				// eslint-disable-next-line @typescript-eslint/no-explicit-any
+			} as any,
+		});
+		runtime.createConversation({ id: "c1", kind: "user", title: "新对话", createdAt: 1 });
+		const pending = runtime.feedTurn("你好，测试自动改名");
+		const convFrames = transport.sent.filter((m) => m.type === "conversations") as Array<{
+			conversations: Array<{ id: string; title: string }>;
+		}>;
+		expect(convFrames.length).toBeGreaterThanOrEqual(1);
+		expect(convFrames.at(-1)?.conversations[0]).toMatchObject({ id: "c1", title: "你好，测试自动改名" });
+		releaseEnsure();
+		await pending;
+	});
+});
+
+describe("app · 结构化旁述（noteConversation 带 structured）", () => {
+	/** 只要有一个能接 custom 消息的会话就够：这里不跑真 SDK。 */
+	function runtimeWithSession(session: Record<string, unknown>) {
+		const { runtime } = makeRuntime({
+			sessions: {
+				ensure: async () => ({ sessionId: "s1", session }),
+				get: () => undefined,
+				close: () => {},
+				closeAll: () => {},
+			} as never,
+		});
+		runtime.createConversation({ id: "c1", kind: "user", title: "对话", createdAt: 1 });
+		return runtime;
+	}
+
+	it("把 custom 消息 + details 落进会话，且不触发新一轮", async () => {
+		const sendCustomMessage = vi.fn(async () => {});
+		const prompt = vi.fn(async () => {});
+		const runtime = runtimeWithSession({ sendCustomMessage, prompt, steer: vi.fn(async () => {}) });
+
+		await runtime.noteConversation("c1", "job a1 completed", {
+			customType: "background-task-notification",
+			details: { job: { id: "a1", status: "completed" } },
+		});
+
+		expect(sendCustomMessage).toHaveBeenCalledTimes(1);
+		const [message, options] = sendCustomMessage.mock.calls[0] as unknown as [Record<string, unknown>, unknown];
+		expect(message).toMatchObject({
+			customType: "background-task-notification",
+			display: true,
+			content: [{ type: "text", text: "job a1 completed" }],
+			details: { job: { id: "a1", status: "completed" } },
+		});
+		// 旁述不是一轮：不触发新回合（否则任务结束就白烧一轮 token）。
+		expect(options).toEqual({ triggerTurn: false });
+		expect(prompt).not.toHaveBeenCalled();
+	});
+
+	it("对话不存在 / 不收回合 → 如实报错（调用方自己决定回退）", async () => {
+		const runtime = runtimeWithSession({ sendCustomMessage: vi.fn(async () => {}) });
+		await expect(runtime.noteConversation("missing", "t", { customType: "x" })).rejects.toThrow(/no longer available/);
+	});
+
+	it("引擎不支持结构化旁述 → 抛错，不假装成功", async () => {
+		const runtime = runtimeWithSession({ prompt: vi.fn(async () => {}) });
+		await expect(runtime.noteConversation("c1", "t", { customType: "x" })).rejects.toThrow(
+			/cannot append custom messages/,
+		);
+	});
 });

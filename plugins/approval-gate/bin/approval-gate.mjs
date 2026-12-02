@@ -35,11 +35,11 @@ function parseArgs(argv) {
 
 function resolveToken() {
 	if (process.env.APPROVAL_GATE_TOKEN) return process.env.APPROVAL_GATE_TOKEN;
-	if (process.env.PI_WEB_TOKEN) return process.env.PI_WEB_TOKEN;
+	if (process.env.KEEL_TOKEN) return process.env.KEEL_TOKEN;
 	if (existsSync(SECRET_ENV)) {
 		const line = readFileSync(SECRET_ENV, "utf8")
 			.split("\n")
-			.find((l) => /PI_WEB_TOKEN\s*=/.test(l));
+			.find((l) => /KEEL_TOKEN\s*=/.test(l));
 		if (line)
 			return line
 				.split("=")
@@ -53,7 +53,7 @@ function resolveToken() {
 
 function baseUrl() {
 	if (process.env.APPROVAL_GATE_URL) return process.env.APPROVAL_GATE_URL.replace(/\/+$/, "");
-	const port = process.env.PI_WEB_PORT || "8082";
+	const port = process.env.KEEL_PORT || "8082";
 	return `http://127.0.0.1:${port}`;
 }
 
@@ -74,7 +74,7 @@ async function api(method, path, body) {
 	} catch (err) {
 		die(65, `面板不可达（${baseUrl()}）：${err.message}`);
 	}
-	if (res.status === 401) die(65, "鉴权失败：token 无效（查 PI_WEB_TOKEN / secrets env）");
+	if (res.status === 401) die(65, "鉴权失败：token 无效（查 KEEL_TOKEN / secrets env）");
 	const data = await res.json().catch(() => ({}));
 	if (!res.ok) die(65, `HTTP ${res.status}: ${data.error ?? res.statusText}`);
 	return data;

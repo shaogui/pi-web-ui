@@ -27,10 +27,35 @@ export interface TurnCapableSession {
 	getLastAssistantText?(): string | undefined;
 	getAvailableThinkingLevels?(): string[];
 	subscribe?(listener: (event: unknown) => void): () => void;
+	/**
+	 * 压缩上下文（模型主动压缩 `compact_context` 的唯一执行口）：指令文本由宿主拼好。
+	 * 缺省 = 该会话不支持主动压缩（调用方自己判，别假装成功）。
+	 */
+	compact?(instructions?: string): Promise<unknown> | unknown;
 	/** 换模型：参数据是 SDK 的模型对象（由 `ModelAdminPort` / catalog 解析后传进来）。 */
 	setModel?(model: unknown): Promise<void> | void;
 	setThinkingLevel?(level: string, options?: { persist?: boolean }): void;
+	/**
+	 * 追加一条 **custom 消息**（参与模型上下文、带 `details`、可选触发新一轮）。
+	 *
+	 * 与「喂一轮」不同的地方：它不是用户消息，`triggerTurn: false` 时**不改相位**、不烧一轮 token，
+	 * 只把事实落进转录 —— 后台任务状态通知就走这里（面板从转录派生，纯文本它读不出来）。
+	 * 缺省 = 该引擎不支持结构化旁述，调用方自己回退。
+	 */
+	sendCustomMessage?(
+		message: { customType: string; content: unknown; display: boolean; details?: unknown },
+		options?: { triggerTurn?: boolean },
+	): Promise<void>;
 	settingsManager?: SessionSettingsPort;
+}
+
+/**
+ * **结构化旁述**的载荷：`customType` 决定前端把它读成哪一类，`details` 是给派生/展示的结构化事实
+ * （不进模型上下文）。
+ */
+export interface NoteStructured {
+	customType: string;
+	details?: unknown;
 }
 
 export interface TurnStartOptions {

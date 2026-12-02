@@ -1,6 +1,7 @@
 import type { AgentSession, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { AgentMessage } from "./serialize.js";
 import type { PluginAgentTool } from "./contracts/plugin.js";
+import { attachToolReadOnlyMeta } from "./plan-mode.js";
 
 export const RUN_TASK_CAP = 500;
 export const RUN_ARGS_CAP = 4000;
@@ -11,13 +12,13 @@ export const RUN_RESULT_CAP = 4000;
  * issue #944：这里曾经是 `Infinity`，使 `makeRoomForConversation` 的 LRU 摊销分支成为死代码，
  * 进程内存随“打开过多少个会话”线性增长（实测单份 74MB 转录常驻 ≈ 268MB 堆）。
  * 上限只管“自动管理的驻留名额”，钉住的对话不计入（见 `countProjectSlots`）；
- * `PI_WEB_MAX_OPEN_CONVERSATIONS` 仍可覆盖。
+ * `KEEL_MAX_OPEN_CONVERSATIONS` 仍可覆盖。
  */
 export const MAX_OPEN_CONVERSATIONS = 12;
 export const MAX_SUBAGENTS = 16;
 
 export function getMaxSubagents(): number {
-	const raw = Number(process.env.PI_WEB_MAX_SUBAGENTS);
+	const raw = Number(process.env.KEEL_MAX_SUBAGENTS);
 	if (Number.isFinite(raw) && raw > 0) {
 		return Math.max(1, Math.floor(raw));
 	}
@@ -25,7 +26,7 @@ export function getMaxSubagents(): number {
 }
 
 export function getMaxOpenConversations(): number {
-	const raw = Number(process.env.PI_WEB_MAX_OPEN_CONVERSATIONS);
+	const raw = Number(process.env.KEEL_MAX_OPEN_CONVERSATIONS);
 	if (Number.isFinite(raw) && raw > 0) {
 		return Math.max(1, Math.floor(raw));
 	}
@@ -109,7 +110,7 @@ export function pluginToolToDefinition(tool: PluginAgentTool): ToolDefinition {
 		const text = typeof result === "string" ? result : JSON.stringify(result ?? null, null, 2);
 		return { content: [{ type: "text", text }] };
 	};
-	return {
+	const def = {
 		name: tool.name,
 		label: tool.label ?? tool.name,
 		description: tool.description,
@@ -137,6 +138,12 @@ export function pluginToolToDefinition(tool: PluginAgentTool): ToolDefinition {
 			return normalize(raw) as never;
 		},
 	} as unknown as ToolDefinition;
+	attachToolReadOnlyMeta(def, {
+		...(tool.readOnly !== undefined ? { readOnly: tool.readOnly } : {}),
+		...(tool.readOnlyHint !== undefined ? { readOnlyHint: tool.readOnlyHint } : {}),
+		...(tool.pluginId ? { pluginId: tool.pluginId } : {}),
+	});
+	return def;
 }
 
 export function contentFingerprint(m: AgentMessage): string {

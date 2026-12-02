@@ -59,6 +59,21 @@ export function isTrustedAgentUrl(value: string, agentUrl: string): boolean {
 }
 
 /**
+ * Agent 页标题 → 桌面壳窗口标题。
+ *
+ * 「隐藏当前窗口截图」靠页面标题里的 nonce 认窗口（前端临时把 document.title 改成
+ * `标题 [nonce]`，辅助进程只在**前台窗口标题**含这个 nonce 时才最小化）。浏览器天然满足：
+ * document.title 就是标签页 / 窗口标题。桌面壳的 Agent 页在 WebContentsView 里，标题不会
+ * 自己跑到宿主窗口上——不镜像过去，那条路径永远判成 `window-not-focused`。
+ *
+ * 空标题（页面清空或还没加载）返回 null：不拿空串覆盖窗口标题。
+ */
+export function agentPageWindowTitle(title: string | null | undefined): string | null {
+	const next = typeof title === "string" ? title.trim() : "";
+	return next === "" ? null : next;
+}
+
+/**
  * 内部页信任边界：构建产物里的固定几页，外加用户自己的自定义新标签页（`dataDir/custom/newtab.html`）。
  * 自定义页能拿 `piBrowserShell` 桥（同样只会是本地文件），但与内置页不再同权：
  * 凭据类高危动作仅限内置 vault 与 panel 页，自定义页一律拒绝。

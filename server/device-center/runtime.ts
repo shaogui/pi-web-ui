@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
+import { realPathOrNearest } from "../../packages/keel/src/path-boundary.js";
 import { createSerializedJsonWriter, type SerializedJsonWriter } from "../serialized-json-writer.js";
 import type { DeviceArtifact, DeviceDeliveryArtifactRef, DeviceIntegrationVerificationPlan } from "../protocol.js";
 import { VerificationStopUnconfirmedError } from "./local-verification.js";
@@ -81,7 +82,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function samePath(a?: string, b?: string): boolean {
 	if (!a || !b) return false;
-	const fold = (p: string) => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
+	const fold = (p: string) =>
+		process.platform === "win32" ? realPathOrNearest(p).toLowerCase() : realPathOrNearest(p);
 	return fold(a) === fold(b);
 }
 
@@ -324,7 +326,7 @@ export function createDeviceRuntime(options: {
 				const owner = context.sessionId ? sessions.get(context.sessionId) : undefined;
 				if (
 					!owner ||
-					resolve(context.cwd) !== resolve(lease.root) ||
+					realPathOrNearest(context.cwd) !== realPathOrNearest(lease.root) ||
 					(roomId && owner.roomId !== roomId) ||
 					owner.root !== lease.root ||
 					owner.botId !== sourceBotId

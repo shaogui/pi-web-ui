@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import express from "express";
 import { createServer, type Server } from "node:http";
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile, link, unlink } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile, link, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDesktopFiles, desktopRelativePath } from "../../server/device-center/desktop-files.js";
@@ -57,13 +57,17 @@ describe("desktop file transfer", () => {
 		await writeFile(join(source, "archive.zip"), bytes);
 		await writeFile(join(destination, "archive.zip"), "keep original");
 		const listed = await (await request("list?path=" + encodeURIComponent(source))).json();
-		expect(listed.path).toBe(source);
+		expect(listed.path).toBe(await realpath(source));
 		expect(listed.entries.find((e: any) => e.name === "archive.zip")).toMatchObject({
 			size: bytes.length,
 			directory: false,
 		});
 		const located = await (await request("list?path=" + encodeURIComponent(join(source, "archive.zip")))).json();
-		expect(located).toMatchObject({ path: source, selected: join(source, "archive.zip"), entries: listed.entries });
+		expect(located).toMatchObject({
+			path: await realpath(source),
+			selected: await realpath(join(source, "archive.zip")),
+			entries: listed.entries,
+		});
 		expect((await request("list?path=" + encodeURIComponent(join(source, "missing.zip")))).ok).toBe(false);
 		const exported = await (
 			await request("exports", json({ paths: [join(source, "archive.zip"), join(source, "empty")] }))
@@ -83,7 +87,7 @@ describe("desktop file transfer", () => {
 		).toBe(200);
 		const result = await (await request(`jobs/${job.id}/finish`, json({ checksums: [fileChunkCrc(bytes), 0] }))).json();
 		expect(result.complete).toBe(true);
-		expect(result.destination).toBe(destination);
+		expect(result.destination).toBe(await realpath(destination));
 		expect(await readFile(join(destination, "archive.zip"), "utf8")).toBe("keep original");
 		expect(await readFile(join(destination, "archive (2).zip"))).toEqual(bytes);
 		expect(await readdir(join(destination, "empty"))).toEqual([]);

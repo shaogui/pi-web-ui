@@ -23,6 +23,15 @@ export interface ConversationInit {
 }
 
 /**
+ * 「正在压缩上下文」的门态（#1042）。只由会话事件写（`compaction_start` / `compaction_end`），
+ * 读它的人只有两个：投递门与快照里的横幅投影。
+ */
+export interface ConversationCompaction {
+	reason: string;
+	startedAt: number;
+}
+
+/**
  * 对话聚合：身份 + 内存相位 + 两条排队。SDK 会话、UI 缓存、终端的持有者不在这里，
  * 它们各自是域；聚合只保证「相位与排队的语义」不被外部随手改写。
  */
@@ -30,6 +39,8 @@ export class Conversation {
 	readonly meta: ConversationMeta;
 	readonly queues = new ConversationQueues();
 	private phaseState: ConversationPhase = "idle";
+	/** 压缩门态（#1042）：`compaction_start..compaction_end` 之间非空。 */
+	private compactionState: ConversationCompaction | null = null;
 	/** 本对话的审批策略；空策略归一为 `undefined`，判空只认 `isApprovalPolicyEmpty`。 */
 	private approvalPolicyState: ApprovalPolicy | undefined;
 
@@ -121,7 +132,6 @@ export class Conversation {
 	get approvalPolicy(): ApprovalPolicy | undefined {
 		return this.approvalPolicyState;
 	}
-
 	set approvalPolicy(next: ApprovalPolicy | undefined) {
 		this.approvalPolicyState = isApprovalPolicyEmpty(next) ? undefined : next;
 	}
@@ -150,6 +160,26 @@ export class Conversation {
 		const policy = this.approvalPolicyState;
 		if (!policy) return undefined;
 		return { conversationId: this.id, allowAll: policy.allowAll, categories: [...policy.categories.values()] };
+	}
+
+	/** 压缩门态（#1042）：`null` = 没在压缩。 */
+	get compaction(): ConversationCompaction | null {
+		return this.compactionState;
+	}
+
+	/**
+	 * 置/清压缩门态，返回「是不是真的变了」。会话事件会重复发（同一轮重试、压缩失败后重压），
+	 * 没变的就不该再出一帧。
+	 */
+	setCompaction(next: ConversationCompaction | null): boolean {
+		const before = this.compactionState;
+		const same =
+			before === null || next === null
+				? before === next
+				: before.reason === next.reason && before.startedAt === next.startedAt;
+		if (same) return false;
+		this.compactionState = next;
+		return true;
 	}
 }
 

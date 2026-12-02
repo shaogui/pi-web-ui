@@ -355,7 +355,7 @@ describe("authenticated LAN device transport", () => {
 		expect(upgrades).toHaveLength(0);
 	});
 
-	it("probes candidates in parallel and destroys the hanging losing connection", async () => {
+	it("probes candidates in parallel and destroys the hanging losing connection", async (ctx) => {
 		const grant: DeviceLanGrant = {
 			addresses: ["127.0.0.2", "127.0.0.1"],
 			port: 0,
@@ -376,7 +376,15 @@ describe("authenticated LAN device transport", () => {
 		grant.port = await listen(good);
 		const stalled = net.createServer((socket) => socket.resume());
 		const losers = track(stalled);
-		await listen(stalled, "127.0.0.2", grant.port);
+		try {
+			await listen(stalled, "127.0.0.2", grant.port);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "EADDRNOTAVAIL") {
+				ctx.skip();
+				return;
+			}
+			throw error;
+		}
 		const start = performance.now();
 		const connection = await connect(grant);
 		expect(connection.origin).toBe(`https://127.0.0.1:${grant.port}`);

@@ -217,8 +217,8 @@ export class PluginInstaller {
 				ok: false,
 				error: pick(
 					l,
-					"本实例由部署方托管（PI_WEB_MANAGED=1）：插件安装/更新由部署流程负责，界面不提供入口。",
-					"This instance is managed (PI_WEB_MANAGED=1): plugin installs are handled by whoever deploys it.",
+					"本实例由部署方托管（KEEL_MANAGED=1）：插件安装/更新由部署流程负责，界面不提供入口。",
+					"This instance is managed (KEEL_MANAGED=1): plugin installs are handled by whoever deploys it.",
 					"plugininstaller.managed",
 				),
 			};
@@ -234,7 +234,7 @@ export class PluginInstaller {
 					"plugininstaller.busy",
 				),
 			};
-		const binPath = join(this.deps.pkgRoot, "bin", "pi-web-ui.mjs");
+		const binPath = join(this.deps.pkgRoot, "bin", "keel.mjs");
 		if (!existsSync(binPath))
 			return {
 				ok: false,
@@ -260,7 +260,7 @@ export class PluginInstaller {
 			stdio: ["ignore", "pipe", "pipe"],
 			env: {
 				...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
-				PI_WEB_DATA_DIR: this.deps.dataDir,
+				KEEL_DATA_DIR: this.deps.dataDir,
 				NO_COLOR: "1",
 			},
 		});

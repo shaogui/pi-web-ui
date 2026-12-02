@@ -7,7 +7,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-const buildId = process.env.PI_WEB_BUILD_ID ?? new Date().toISOString().replace(/[-:.]/g, "").slice(0, 14);
+const buildId = process.env.KEEL_BUILD_ID ?? new Date().toISOString().replace(/[-:.]/g, "").slice(0, 14);
 
 function swBuildIdPlugin(id: string) {
 	return {

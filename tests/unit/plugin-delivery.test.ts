@@ -15,7 +15,7 @@ describe("DeliveryQueue（出站投递：快路径 + 退避 + 死信）", () => 
 		now = 1_000_000;
 	});
 	afterEach(() => {
-		rmSync(dir, { recursive: true, force: true });
+		rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 	});
 
 	function make() {

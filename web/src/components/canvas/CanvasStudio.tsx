@@ -15,6 +15,8 @@ import type {
 	CanvasGraphSummary,
 	CanvasNode,
 	CanvasNodeLogEntry,
+	CanvasTriggerKind,
+	CanvasTriggerView,
 	ClientMessage,
 	ServerMessage,
 	ModelInfo,
@@ -32,9 +34,11 @@ import { CanvasNodeCard } from "./CanvasNodeCard";
 import { CanvasNodeDrawer } from "./CanvasNodeDrawer";
 import { CanvasToolbar } from "./CanvasToolbar";
 import { getSquadTemplates } from "./CanvasTemplates";
-import { getRoleMetas, getRoleFields, isRoleImplemented } from "./CanvasTypes";
-import { CanvasClient } from "./canvas-client";
+import { getRoleMetas, getRoleFields, isRoleImplemented, speechProviderForMode } from "./CanvasTypes";
+import { CanvasClient, mergeCanvasTrigger, type CanvasTriggerRequest } from "./canvas-client";
 import { appSend } from "../../app-globals";
+import { TriggersPanel } from "../TriggersPanel";
+import { canvasScheduleDraft, CanvasScheduleEditor, type Draft as ScheduleDraft } from "../SchedulerPanel";
 import { FiPlus, FiUsers } from "react-icons/fi";
 
 interface CanvasStudioProps {
@@ -94,6 +98,20 @@ export function CanvasStudio({
 	const [, setSmartDag] = useState<null>(null);
 	const [nodeLogEntries, setNodeLogEntries] = useState<Record<string, CanvasNodeLogEntry[]>>({});
 	const [nodeMessages, setNodeMessages] = useState<Record<string, UiMessage[]>>({});
+	const [triggersOpen, setTriggersOpen] = useState(false);
+	const [triggers, setTriggers] = useState<CanvasTriggerView[]>([]);
+	const [triggerPending, setTriggerPending] = useState<Set<string>>(new Set());
+	const [triggerError, setTriggerError] = useState("");
+	const [triggerResult, setTriggerResult] = useState<Extract<ServerMessage, { type: "canvas_trigger_result" }> | null>(
+		null,
+	);
+	const [triggerFocusId, setTriggerFocusId] = useState<string>();
+	const [triggerCreateKind, setTriggerCreateKind] = useState<CanvasTriggerKind>();
+	const [triggerBindNodeId, setTriggerBindNodeId] = useState<string>();
+	const [scheduleDraft, setScheduleDraft] = useState<ScheduleDraft | null>(null);
+	const triggerTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+	const triggerRequestGraphs = useRef(new Map<string, string>());
+	const triggerGraphRef = useRef(graph.id);
 
 	const [viewport, setViewport] = useState({ x: 60, y: 60, zoom: 1 });
 	const [isPanning, setIsPanning] = useState(false);
@@ -205,6 +223,40 @@ export function CanvasStudio({
 		[propSend, t],
 	);
 
+	const sendTriggerRequest = useCallback(
+		(message: CanvasTriggerRequest): void => {
+			const requestId = message.requestId;
+			triggerRequestGraphs.current.set(requestId, graphIdRef.current);
+			setTriggerError("");
+			setTriggerPending((prev) => new Set(prev).add(requestId));
+			triggerTimers.current.set(
+				requestId,
+				setTimeout(() => {
+					triggerTimers.current.delete(requestId);
+					triggerRequestGraphs.current.delete(requestId);
+					setTriggerPending((prev) => {
+						const next = new Set(prev);
+						next.delete(requestId);
+						return next;
+					});
+					setTriggerError(t("canvas.triggers.timeout"));
+				}, 15000),
+			);
+			if (!sendMessage(message)) {
+				clearTimeout(triggerTimers.current.get(requestId));
+				triggerTimers.current.delete(requestId);
+				triggerRequestGraphs.current.delete(requestId);
+				setTriggerPending((prev) => {
+					const next = new Set(prev);
+					next.delete(requestId);
+					return next;
+				});
+				setTriggerError(t("canvas.studio.connectionUnavailable"));
+			}
+		},
+		[sendMessage, t],
+	);
+
 	useEffect(() => {
 		const client = new CanvasClient();
 		clientRef.current = client;
@@ -217,6 +269,10 @@ export function CanvasStudio({
 			afterSaveRef.current = null;
 			for (const timer of requestTimers.current.values()) clearTimeout(timer);
 			requestTimers.current.clear();
+			for (const timer of triggerTimers.current.values()) clearTimeout(timer);
+			triggerTimers.current.clear();
+			triggerRequestGraphs.current.clear();
+			setTriggerPending(new Set());
 			setSaveNotice(t("canvas.studio.disconnectedHint"));
 		});
 		client.onLoadRequest = (request) => {
@@ -229,6 +285,9 @@ export function CanvasStudio({
 			unsubscribeConnection();
 			for (const timer of requestTimers.current.values()) clearTimeout(timer);
 			requestTimers.current.clear();
+			for (const timer of triggerTimers.current.values()) clearTimeout(timer);
+			triggerTimers.current.clear();
+			triggerRequestGraphs.current.clear();
 			client.dispose();
 			clientRef.current = null;
 		};
@@ -250,6 +309,45 @@ export function CanvasStudio({
 		}
 	}, [active, sendMessage]);
 
+	useEffect(() => {
+		const graphChanged = triggerGraphRef.current !== graph.id;
+		triggerGraphRef.current = graph.id;
+		if (!triggersOpen || !active) return;
+		if (graphChanged) {
+			setTriggerFocusId(undefined);
+			setTriggerCreateKind(undefined);
+			setTriggerBindNodeId(undefined);
+		}
+		setTriggers([]);
+		setTriggerError("");
+		setTriggerResult(null);
+		sendTriggerRequest({ type: "canvas_trigger_list", requestId: randomUuid(), graphId: graph.id });
+	}, [triggersOpen, active, graph.id, sendTriggerRequest]);
+
+	const handleOpenTriggers = useCallback(() => {
+		setTriggerFocusId(undefined);
+		setTriggerCreateKind(undefined);
+		setTriggerBindNodeId(undefined);
+		setTriggersOpen(true);
+	}, []);
+
+	const handleManageTriggers = useCallback((node: CanvasNode) => {
+		const triggerId = String(node.config?.triggerId ?? "").trim();
+		setTriggerFocusId(triggerId || undefined);
+		setTriggerCreateKind(!triggerId && node.role === "webhook" ? "webhook" : undefined);
+		setTriggerBindNodeId(node.id);
+		setDrawerNodeId(null);
+		setTriggersOpen(true);
+	}, []);
+
+	const handleManageSchedule = useCallback(
+		(node: CanvasNode) => {
+			setScheduleDraft(canvasScheduleDraft(graph.id, node, currentCwd || "."));
+			setDrawerNodeId(null);
+		},
+		[currentCwd, graph.id],
+	);
+
 	const handleIncomingServerMessage = (msg: ServerMessage) => {
 		if ((msg.type === "canvas_graph_state" || msg.type === "canvas_error") && msg.requestId) {
 			const timer = requestTimers.current.get(msg.requestId);
@@ -260,6 +358,26 @@ export function CanvasStudio({
 			setGraphList(msg.graphs);
 		} else if (msg.type === "canvas_cards_state") {
 			setCustomCards(msg.cards ?? []);
+		} else if (msg.type === "canvas_trigger_result") {
+			const timer = triggerTimers.current.get(msg.requestId);
+			if (timer) clearTimeout(timer);
+			triggerTimers.current.delete(msg.requestId);
+			const requestGraphId = triggerRequestGraphs.current.get(msg.requestId);
+			triggerRequestGraphs.current.delete(msg.requestId);
+			setTriggerPending((prev) => {
+				const next = new Set(prev);
+				next.delete(msg.requestId);
+				return next;
+			});
+			if (requestGraphId !== graphIdRef.current) return;
+			setTriggerResult(msg);
+			if (msg.triggers) setTriggers(msg.triggers.filter((trigger) => trigger.graphId === graphIdRef.current));
+			if (msg.trigger?.graphId === graphIdRef.current) {
+				setTriggers((prev) => mergeCanvasTrigger(prev, msg.trigger!));
+			}
+			setTriggerError(msg.ok ? "" : formatCanvasMessage(msg.messageI18n, msg.error ?? t("canvas.triggers.failed"), t));
+		} else if (msg.type === "canvas_trigger_state") {
+			setTriggers(msg.triggers.filter((trigger) => trigger.graphId === graphIdRef.current));
 		} else if (msg.type === "canvas_error") {
 			if (!msg.requestId && msg.code === "execution_error" && msg.graphId === graphIdRef.current) {
 				setSaveNotice(t("canvas.studio.runFailed", { name: formatCanvasMessage(msg.messageI18n, msg.message, t) }));
@@ -620,6 +738,11 @@ export function CanvasStudio({
 			for (const f of ROLE_FIELDS[role] ?? []) {
 				if (f.default !== undefined) roleDefaults[f.key] = f.default;
 			}
+			if (role === "speech") {
+				roleDefaults.mode = "stt";
+				roleDefaults.provider = speechProviderForMode(roleDefaults.mode);
+				roleDefaults.model = "";
+			}
 			if (Object.keys(roleDefaults).length > 0) newNode.config = { ...roleDefaults, ...newNode.config };
 			pushHistory(graph);
 			setGraph((prev) => ({ ...prev, nodes: [...prev.nodes, newNode], updatedAt: Date.now() }));
@@ -865,6 +988,31 @@ export function CanvasStudio({
 			setSaveNotice(t("canvas.studio.saveDisconnected"));
 		}
 	}, [graph, viewport, sendMessage, draftConflict, t]);
+
+	const handleBindTrigger = useCallback(
+		(triggerId: string, nodeId: string) => {
+			const next: CanvasGraph = {
+				...graphRef.current,
+				nodes: graphRef.current.nodes.map((node) =>
+					node.id === nodeId ? { ...node, config: { ...node.config, triggerId } } : node,
+				),
+				updatedAt: Date.now(),
+			};
+			setGraph(next);
+			graphRef.current = next;
+			if (draftState.current.pendingSave) {
+				afterSaveRef.current = { graphId: next.id, action: handleSave };
+				return;
+			}
+			if (draftState.current.dirty({ ...next, viewport: viewportRef.current })) {
+				afterSaveRef.current = null;
+				handleSave();
+			} else if (!sendMessage(draftState.current.beginSave(next, randomUuid()))) {
+				setSaveNotice(t("canvas.studio.saveDisconnected"));
+			}
+		},
+		[handleSave, sendMessage, t],
+	);
 
 	const handleCreateGraph = useCallback(
 		(name: string) => {
@@ -1127,6 +1275,7 @@ export function CanvasStudio({
 
 	const handleSelectGraph = useCallback(
 		(id: string) => {
+			if (id !== graphIdRef.current) setScheduleDraft(null);
 			if (id === graphIdRef.current && !draftState.current.pendingLoad) return;
 			afterSaveRef.current = null;
 			const current = { ...graphRef.current, viewport: viewportRef.current };
@@ -1179,6 +1328,7 @@ export function CanvasStudio({
 				onRunAll={handleRunAll}
 				onStopAll={handleStopAll}
 				onResetStatus={handleResetStatus}
+				onOpenTriggers={handleOpenTriggers}
 				onCreateGraph={handleCreateGraph}
 				onDeleteGraph={handleDeleteGraph}
 				onRenameGraph={handleRenameGraph}
@@ -1449,6 +1599,7 @@ export function CanvasStudio({
 			)}
 			{drawerNode && (
 				<CanvasNodeDrawer
+					graphId={graph.id}
 					node={drawerNode}
 					edges={graph.edges}
 					allNodes={graph.nodes}
@@ -1470,6 +1621,42 @@ export function CanvasStudio({
 					onStop={handleStopNode}
 					onSteer={handleSteer}
 					onReview={handleReviewNode}
+					onManageTriggers={handleManageTriggers}
+					onManageSchedule={handleManageSchedule}
+				/>
+			)}
+			{triggersOpen && (
+				<TriggersPanel
+					graphId={graph.id}
+					cwd={currentCwd || "."}
+					nodes={graph.nodes}
+					triggers={triggers}
+					pendingCount={triggerPending.size}
+					error={triggerError}
+					result={triggerResult}
+					focusTriggerId={triggerFocusId}
+					createKind={triggerCreateKind}
+					bindNodeId={triggerBindNodeId}
+					onRequest={sendTriggerRequest}
+					onBind={handleBindTrigger}
+					onClose={() => {
+						setTriggersOpen(false);
+						setTriggerFocusId(undefined);
+						setTriggerCreateKind(undefined);
+						setTriggerBindNodeId(undefined);
+					}}
+				/>
+			)}
+			{scheduleDraft && (
+				<CanvasScheduleEditor
+					draft={scheduleDraft}
+					graphId={graph.id}
+					onChange={setScheduleDraft}
+					onCancel={() => setScheduleDraft(null)}
+					onSave={(task) => {
+						sendMessage({ type: "schedule_save", task });
+						setScheduleDraft(null);
+					}}
 				/>
 			)}
 		</div>

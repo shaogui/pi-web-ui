@@ -40,12 +40,28 @@ export function planWindow(
 	return { show, hide, shrinkAbove };
 }
 
-export function applyPlan(prev: ReadonlySet<string>, plan: WindowPlan): Set<string> {
-	if (plan.show.length === 0 && plan.hide.length === 0) return prev as Set<string>;
+export function applyVisibilityDelta(
+	prev: ReadonlySet<string>,
+	show: readonly string[],
+	hide: readonly string[],
+): Set<string> {
+	if (show.length === 0 && hide.length === 0) return prev as Set<string>;
+	let changed = false;
 	const next = new Set(prev);
-	for (const id of plan.show) next.delete(id);
-	for (const id of plan.hide) next.add(id);
-	return next;
+	for (const id of show) {
+		if (next.delete(id)) changed = true;
+	}
+	for (const id of hide) {
+		if (!next.has(id)) {
+			next.add(id);
+			changed = true;
+		}
+	}
+	return changed ? next : (prev as Set<string>);
+}
+
+export function applyPlan(prev: ReadonlySet<string>, plan: WindowPlan): Set<string> {
+	return applyVisibilityDelta(prev, plan.show, plan.hide);
 }
 
 export function pickAlways(

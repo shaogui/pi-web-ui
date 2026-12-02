@@ -3,10 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { act } from "react-dom/test-utils";
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Modal } from "../../web/src/components/Modal.js";
 import { LanguageProvider } from "../../web/src/i18n.js";
+import { readStylesCss } from "./helpers/styles-css.js";
 
 const ROOT = process.cwd();
 
@@ -140,7 +140,7 @@ describe("Modal 全屏能力与交互", () => {
 });
 
 describe("PluginFilePreview CSS 规则守护", () => {
-	const css = readFileSync(join(ROOT, "web/src/styles.css"), "utf8");
+	const css = readStylesCss(join(ROOT, "web/src/styles.css"));
 
 	it("plugin-file-preview 必须显式声明 max-width 且突破 460px 限制", () => {
 		const match = css.match(/\.modal\.plugin-file-preview\s*\{([^}]+)\}/);

@@ -127,13 +127,7 @@ function InteractionCard({
 			setBusy(false);
 		}
 	}
-	const visible = (item.questions ?? []).filter(
-		(q) =>
-			!q.dependsOn ||
-			(answers[q.dependsOn.questionId] &&
-				(!q.dependsOn.value ||
-					[q.dependsOn.value].flat().some((v) => answers[q.dependsOn!.questionId].selected.includes(v)))),
-	);
+	const visible = item.questions ?? [];
 	const complete = visible.every((q) => answers[q.id]?.selected.length || answers[q.id]?.custom?.trim());
 	return (
 		<section className="gd-card">
@@ -163,14 +157,10 @@ function InteractionCard({
 				>
 					{visible.map((q) => {
 						const current = answers[q.id] ?? { id: q.id, selected: [] };
-						const options =
-							q.optionsMap && q.dependsOn
-								? (q.optionsMap[answers[q.dependsOn.questionId]?.selected[0]] ?? q.options)
-								: q.options;
+						const options = q.options;
 						return (
 							<fieldset key={q.id} disabled={busy}>
 								<legend>{q.question}</legend>
-								{q.detail && <p>{q.detail}</p>}
 								{options?.map((o) => (
 									<label key={o.label}>
 										<input
@@ -192,7 +182,6 @@ function InteractionCard({
 											}
 										/>
 										{o.label}
-										{o.description && ` · ${o.description}`}
 									</label>
 								))}
 								<textarea

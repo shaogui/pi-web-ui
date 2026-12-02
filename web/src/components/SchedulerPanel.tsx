@@ -16,6 +16,7 @@ import {
 } from "react-icons/fi";
 import type {
 	CanvasGraphSummary,
+	CanvasNode,
 	SchedulerRunInfo,
 	SchedulerTaskInput,
 	SchedulerTaskView,
@@ -26,6 +27,7 @@ import { useT } from "../i18n";
 import { appSend } from "../app-globals";
 import { THINKING_VALUES } from "../thinking-levels";
 import { useEscapeKey } from "../shortcut-stack";
+import { useOverlayZIndex } from "../overlay-stack";
 import { HintTip } from "./HintTip";
 
 interface SchedulerPanelProps {
@@ -103,7 +105,7 @@ function explainSchedule(draft: Draft, tr: ReturnType<typeof useT>): { summary: 
 	};
 }
 
-interface Draft {
+export interface Draft {
 	target: "conversation" | "canvas";
 	graphId: string;
 	id: string;
@@ -795,5 +797,173 @@ export function SchedulerPanel({ tasks, cwd, models }: SchedulerPanelProps) {
 					document.body,
 				)}
 		</div>
+	);
+}
+
+export function canvasScheduleDraft(graphId: string, node: CanvasNode, fallbackCwd: string): Draft {
+	const draft = blankDraft(node.cwd || fallbackCwd);
+	return {
+		...draft,
+		target: "canvas",
+		graphId,
+		name: node.title,
+		cron: String(node.config?.cron ?? draft.cron),
+		preset: "custom",
+		prompt: node.instruction ?? "",
+	};
+}
+
+export function CanvasScheduleEditor({
+	draft,
+	graphId,
+	onChange,
+	onCancel,
+	onSave,
+}: {
+	draft: Draft;
+	graphId: string;
+	onChange: (draft: Draft) => void;
+	onCancel: () => void;
+	onSave: (task: SchedulerTaskInput) => void;
+}) {
+	const t = useT();
+	const zIndex = useOverlayZIndex();
+	const fixed = { ...draft, target: "canvas" as const, graphId };
+	const preview = explainSchedule(fixed, t);
+	const valid = Boolean(
+		fixed.name.trim() &&
+		fixed.cwd.trim() &&
+		(fixed.kind === "cron" ? fixed.cron.trim() : Number(fixed.intervalMinutes) >= 1),
+	);
+	useEscapeKey(onCancel, true);
+	return createPortal(
+		<div className="modal-backdrop scheduler-modal-backdrop" style={{ zIndex }} onClick={onCancel}>
+			<form
+				className="modal scheduler-modal canvas-schedule-editor"
+				onClick={(event) => event.stopPropagation()}
+				onSubmit={(event) => {
+					event.preventDefault();
+					if (valid) onSave(taskInputFromDraft(fixed));
+				}}
+			>
+				<div className="modal-head">
+					<div className="scheduler-head-icon">
+						<FiClock />
+					</div>
+					<div className="scheduler-head-titles">
+						<h2>
+							{t("schedulerNew")} · {graphId}
+						</h2>
+					</div>
+					<button
+						type="button"
+						className="modal-close scheduler-modal-close"
+						aria-label={t("close")}
+						onClick={onCancel}
+					>
+						<FiX />
+					</button>
+				</div>
+				<div className="modal-body">
+					<div className="scheduler-card">
+						<div className="scheduler-grid-2">
+							<label className="scheduler-field">
+								<span className="scheduler-field-label">{t("schedulerFieldName")}</span>
+								<input
+									className="set-input"
+									required
+									maxLength={120}
+									value={fixed.name}
+									onChange={(event) => onChange({ ...fixed, name: event.target.value })}
+								/>
+							</label>
+							<label className="scheduler-field">
+								<span className="scheduler-field-label">{t("schedulerCwdLabel")}</span>
+								<input
+									className="set-input"
+									required
+									value={fixed.cwd}
+									onChange={(event) => onChange({ ...fixed, cwd: event.target.value })}
+								/>
+							</label>
+						</div>
+						<p className="set-hint">
+							{t("schedulerRunBaseLabel")}: {graphId}
+						</p>
+					</div>
+					<div className="scheduler-card">
+						<div className="scheduler-pills">
+							{CRON_PRESETS.map((preset) => (
+								<button
+									key={preset.value}
+									type="button"
+									className={`scheduler-pill-btn ${fixed.kind === "cron" && fixed.preset === preset.value ? "active" : ""}`}
+									onClick={() => onChange({ ...fixed, kind: "cron", preset: preset.value, cron: preset.value })}
+								>
+									{t(preset.key as Parameters<typeof t>[0])}
+								</button>
+							))}
+							<button
+								type="button"
+								className={`scheduler-pill-btn ${fixed.preset === "custom" ? "active" : ""}`}
+								onClick={() => onChange({ ...fixed, kind: "cron", preset: "custom" })}
+							>
+								{t("schedulerPresetCustom")}
+							</button>
+							<button
+								type="button"
+								className={`scheduler-pill-btn ${fixed.kind === "interval" ? "active" : ""}`}
+								onClick={() => onChange({ ...fixed, kind: "interval" })}
+							>
+								{t("schedulerKindInterval")}
+							</button>
+						</div>
+						{fixed.kind === "cron" && fixed.preset === "custom" ? (
+							<input
+								className="set-input"
+								value={fixed.cron}
+								onChange={(event) => onChange({ ...fixed, cron: event.target.value })}
+								placeholder={t("schedulerCronPlaceholder")}
+							/>
+						) : fixed.kind === "interval" ? (
+							<input
+								className="set-input"
+								type="number"
+								min={1}
+								value={fixed.intervalMinutes}
+								onChange={(event) => onChange({ ...fixed, intervalMinutes: event.target.value })}
+							/>
+						) : null}
+						<div className="scheduler-preview-banner">
+							<span>{preview.summary}</span>
+							<span>{preview.nextPreview}</span>
+						</div>
+					</div>
+					<div className="scheduler-card">
+						<label className="scheduler-field">
+							<span className="scheduler-field-label">{t("schedulerCardCanvasPrompt")}</span>
+							<textarea
+								className="set-input scheduler-prompt-area"
+								rows={4}
+								value={fixed.prompt}
+								onChange={(event) => onChange({ ...fixed, prompt: event.target.value })}
+								placeholder={t("schedulerCanvasPromptPlaceholder")}
+							/>
+						</label>
+					</div>
+				</div>
+				<div className="scheduler-foot">
+					<div className="scheduler-foot-btns">
+						<button type="button" className="btn" onClick={onCancel}>
+							{t("schedulerCancelEdit")}
+						</button>
+						<button type="submit" className="btn primary" disabled={!valid}>
+							<FiCheck /> {t("schedulerSave")}
+						</button>
+					</div>
+				</div>
+			</form>
+		</div>,
+		document.body,
 	);
 }

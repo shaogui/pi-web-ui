@@ -185,4 +185,54 @@ describe("universal 引擎左栏会话不重复", () => {
 		expect(titles.length).toBe(seeded.length);
 		expect(new Set(titles).size).toBe(seeded.length);
 	});
+
+	it("新建空白对话在左栏自占一行，切走引擎时收起，发送消息后交接给历史行且不重复", async () => {
+		const cwd = join(tempDir, "ws");
+		const sent: ServerMessage[] = [];
+		const session = new UniversalSession({
+			clientId: "test-client-new-chat",
+			cwd,
+			send: (msg) => sent.push(msg),
+			store: new UniversalSessionStore(tempDir),
+			driver: new MockAgentDriver(cwd),
+		});
+		try {
+			// 引擎归属现在由挂载方显式确定（MultiEngineBroker.ensureAttached / device-task attach），
+			// 这里模拟的是前台引擎，先激活再建对话。
+			session.setEngineActive(true);
+			await session.newChat();
+			const convMsg1 = sent.filter((m) => m.type === "conversations").at(-1);
+			const sessionMsg1 = sent.filter((m) => m.type === "sessions").at(-1);
+			expect(convMsg1?.type).toBe("conversations");
+			if (convMsg1?.type !== "conversations") return;
+			expect(convMsg1.conversations).toHaveLength(1);
+			const blank = convMsg1.conversations[0];
+			expect(blank.id).toBe(convMsg1.activeId);
+			expect(blank.rowKind).toBe("open");
+
+			const container = mountLeftPanel(
+				cwd,
+				convMsg1.conversations,
+				sessionMsg1?.type === "sessions" ? sessionMsg1.sessions : [],
+			);
+			const titles1 = [...container.querySelectorAll(".conv-title-text")].map((el) => el.textContent?.trim());
+			expect(titles1).toEqual(["新对话"]);
+
+			session.setEngineActive(false);
+			const convMsgHidden = sent.filter((m) => m.type === "conversations").at(-1);
+			expect(convMsgHidden?.type === "conversations" && convMsgHidden.conversations).toEqual([]);
+
+			session.setEngineActive(true);
+			await session.prompt("你好");
+			await session.refreshSessions();
+			const convMsg2 = sent.filter((m) => m.type === "conversations").at(-1);
+			const sessionMsg2 = sent.filter((m) => m.type === "sessions").at(-1);
+			expect(convMsg2?.type === "conversations" && sessionMsg2?.type === "sessions").toBe(true);
+			if (convMsg2?.type !== "conversations" || sessionMsg2?.type !== "sessions") return;
+			expect(convMsg2.conversations[0]?.rowKind).toBe("history");
+			expect(sessionMsg2.sessions).toHaveLength(1);
+		} finally {
+			session.dispose();
+		}
+	});
 });

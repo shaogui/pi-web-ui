@@ -90,5 +90,8 @@
 	"canvas.runtime.error.duplicateNode": "ID de nodo del lienzo duplicado",
 	"canvas.runtime.error.missingEdgeNode": "Una conexión del lienzo hace referencia a un nodo inexistente",
 	"canvas.runtime.error.reworkCycle": "Un ciclo de avance del lienzo requiere una conexión explícita de corrección",
-	"canvas.runtime.error.stale": "El lienzo se ha actualizado; carga la última versión y vuelve a intentarlo"
+	"canvas.runtime.error.stale": "El lienzo se ha actualizado; carga la última versión y vuelve a intentarlo",
+	"canvas.runtime.action.speechStarted": "Ejecutando nodo de voz ({provider})…",
+	"canvas.runtime.action.speechCompleted": "Nodo de voz completado",
+	"canvas.runtime.error.invalidRunInput": "Entrada de ejecución del lienzo no válida"
 }

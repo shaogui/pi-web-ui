@@ -7,7 +7,7 @@ import {
 
 afterEach(() => {
 	const env = process.env as Record<string, string | undefined>;
-	delete env.PI_WEB_SUBAGENT_MAX_SPAWNS_PER_RUN;
+	delete env.KEEL_SUBAGENT_MAX_SPAWNS_PER_RUN;
 });
 
 describe("SubagentSpawnBudget", () => {
@@ -48,9 +48,9 @@ describe("SubagentSpawnBudget", () => {
 	it("环境变量覆盖默认值，非法值回落到默认", () => {
 		expect(DEFAULT_MAX_SPAWNS_PER_RUN).toBe(64);
 		expect(spawnBudgetLimitFromEnv({} as NodeJS.ProcessEnv)).toBe(64);
-		expect(spawnBudgetLimitFromEnv({ PI_WEB_SUBAGENT_MAX_SPAWNS_PER_RUN: "5" } as never)).toBe(5);
-		expect(spawnBudgetLimitFromEnv({ PI_WEB_SUBAGENT_MAX_SPAWNS_PER_RUN: "0" } as never)).toBe(0);
-		expect(spawnBudgetLimitFromEnv({ PI_WEB_SUBAGENT_MAX_SPAWNS_PER_RUN: "abc" } as never)).toBe(64);
-		expect(spawnBudgetLimitFromEnv({ PI_WEB_SUBAGENT_MAX_SPAWNS_PER_RUN: "-3" } as never)).toBe(64);
+		expect(spawnBudgetLimitFromEnv({ KEEL_SUBAGENT_MAX_SPAWNS_PER_RUN: "5" } as never)).toBe(5);
+		expect(spawnBudgetLimitFromEnv({ KEEL_SUBAGENT_MAX_SPAWNS_PER_RUN: "0" } as never)).toBe(0);
+		expect(spawnBudgetLimitFromEnv({ KEEL_SUBAGENT_MAX_SPAWNS_PER_RUN: "abc" } as never)).toBe(64);
+		expect(spawnBudgetLimitFromEnv({ KEEL_SUBAGENT_MAX_SPAWNS_PER_RUN: "-3" } as never)).toBe(64);
 	});
 });

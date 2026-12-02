@@ -12,7 +12,8 @@ pi-web-ui/
 ├── server/                     # 后端（Node ESM，编译到 dist/server/）
 ├── shared/                     # 服务端与桌面壳共用的纯工具（锁协议 / 隐藏控制台开关；两边各编译一份到 dist/shared/）
 ├── web/                        # 前端（React + Vite，编译到 web/dist/）
-├── bin/pi-web-ui.mjs           # CLI：前台启动 / server install|uninstall|start|stop|restart|status
+├── bin/keel.mjs           # CLI：前台启动 / start / stop / restart / status / upgrade / server install|uninstall
+│   └── lib/cli-upgrade.mjs # CLI 自升级：官方 registry 定版与 integrity 校验、镜像下载回退、dry-run
 ├── desktop/                    # Electron 桌面壳（sidecar：随机空闲口起 dist/server + BrowserWindow）
 │   ├── main.ts                 # 主进程：ready → 选空闲口 → spawn server(ELECTRON_RUN_AS_NODE) → loadURL
 │   ├── runtime-store.ts        # 双层模型 P0：只读决定跑 userData 运行时还是包内自带（协议闸门/隔离/回落）
@@ -24,17 +25,15 @@ pi-web-ui/
 │   └── README.md               # 桌面版说明：跑起来 / 约定 / 发布 / 签名（SignPath）
 ├── deploy/                     # 部署示例：launchd plist / systemd unit / Windows 任务 XML
 ├── themes/                     # 内置主题（完整样式表：:root 变量 + 任意选择器/布局覆盖皆可，styles.css 只是共享基线）
-├── tests/                      # 全部测试脚本（自包含：独立端口 ≥8900 + 临时 data-dir）
-│   ├── run-smoke.mjs           # 零 token 协议冒烟聚合跑器（ALL 列表；插件后台作业/目录同步 plugin-jobs-test、多根工作区
-│   │                           #   workspace-roots-test 都在里面）
-│   ├── unit/                   # vitest 纯函数单测（插件 UI 扩展点：plugin-ui-manifest / ui-slots / context-menu /
-│   │                           #   plugin-grants / plugin-project / plugin-installer / plugin-catalog-sync；多根工作区：workspace-roots）
-│   │                           #   插件设置（声明式 schema / select 候选值）：plugin-settings / plugin-setting-options
-│   ├── *-test.mjs              # 手写 Playwright E2E / WS 协议测试
-│   │                           #   ⚠ 需 Chrome 的浏览器 E2E **不入 run-smoke**，手动 `node tests/<name>.mjs` 跑（缺 Chrome 自动 SKIP）：
-│   │                           #     context-menu-ui-test（右键菜单槽位）/ ui-layout-ui-test（布局页 ↔ 界面一致性）/ plugin-settings-page-test（插件设置页）/ plugin-settings-select-ui-test（插件设置下拉）/ plugin-topbar-ui-test（顶栏条目 + 面板内后台卸载）/ elsewhere-click-takeover-ui-test（「另一处」行左键两段确认过户）
+├── tests/                      # 现役测试（自包含：独立端口 ≥8900 + 临时 data-dir）
+│   ├── e2e-ui/                 # UI E2E 旅程（真起服务 + 无头 Chromium）：8 条 spec + harness.mjs 夹具 + run.mjs 跑器
+│   ├── unit/                   # vitest 单测（默认池；重型集成用例由 vitest.integration.config.ts 另起一池）
+│   ├── fixtures/ helpers/      # 单测夹具与临时目录助手
+│   ├── lib/                    # 现役共享件：chrome 探测 / 端口 / 进程卫生 / 分片 / 计时 reporter / hub 发布验收
+│   ├── hub-upgrade-release-test.mjs  # Hub 发布包升级验收（CI hub-upgrade.yml 在跑）
 │   └── scratch/                # 一次性调试脚本（gitignore，不入库）
-├── scripts/check-protocol-sync.mjs  # 守护 types.ts shim 单源机制 + protocol.ts 纯类型约束
+│                                # 旧的 tests/*-test.mjs + run-smoke.mjs 已整体移出仓库，留档在 D:\pi-web-ui-local\tests-legacy\
+├── scripts/check-protocol-sync.mjs  # 守护 packages/keel 协议真源、server/web 两层 type-only shim 与协议版本纪律
 ├── scripts/bench-remote-scan.mjs # SFTP 远程扫描基准（mock SSH 宽树：层级 × 每层目录数）
 ├── scripts/make-light-theme.mjs # 主题生成器（从 styles.css 的 :root 变量清单生成纯调色板）
 ├── scripts/build-desktop-runtime.mjs  # 双层模型 P1：打 core tar.zst + 写 runtime-<p>-<a>.json + ed25519 签名（--keygen 出密钥）
@@ -71,8 +70,9 @@ shared/
 ```
 server/
 ├── index.ts                # 入口：express 静态 + /ws 端点、消息分发、心跳、优雅停机
-├── protocol.ts             # ★ 唯一事实源：wire 协议类型（client↔server 消息）
+├── protocol.ts             # ★ 唯一事实源：wire 协议类型（client↔server 消息；画布那一大块在 packages/keel/src/protocol-canvas.ts，这里只 type-only 再导出）
 ├── protocol-version.ts     # wire 协议版本（新旧端互斥时顶掉旧 tab）
+├── stt-service.ts          # ★ STT 引擎注册表：插件注册/注销、按引擎串行、音频与结果限额、取消
 ├── agent-service.ts        # 核心：ClientSession（每客户端一个会话组，可并行多个对话）+ AgentService
 ├── serialize.ts            # SDK 消息 → UiMessage 序列化
 ├── message-window.ts       # 历史消息服务端按需加载：尾部窗口（条数 + 字符预算）+ load_earlier_messages 往前翻页；挂在每连接 send 漏斗上，四引擎通吃
@@ -87,6 +87,15 @@ server/
 ├── client-state.ts         # ClientStateStore：<dataDir>/client-state.json 持久化
 ├── uploads.ts              # 文件对话上传 + 保留期清理
 ├── bg-servers.ts           # 后台任务跟踪（bash 前后端口快照 diff + 存活刷新 + 闲置超阈值自动清理/📌钉住）
+├── bg-tasks/               # ★ 后台任务注册表（改造自 pi-background-tasks 的 shell 机件；目录单源 <dataDir>/bg-tasks）
+│   ├── types.ts            # 状态词表 / 启动规格 / 快照（与 web 侧 bg-task-* 同一套词）
+│   ├── shell.ts            # 启动目标解析：Windows 优先真 Git Bash，POSIX 用 bash/sh
+│   ├── durable.ts          # 落盘：metadata 走 versioned-doc，输出按字节窗口读（不切坏 UTF-8）
+│   ├── registry.ts         # BgTaskRegistry：起停 / 硬超时 / 空闲看门狗 / 终态保留 / 重启对账
+│   ├── host.ts             # 宿主单例 + bgTasksDir(dataDir) 目录单源
+│   ├── port.ts             # 调用面（旧 JobRegistry 形状）+ JOB_TASK_PREFIX 转出
+│   ├── client.ts           # ClientJobs：共享注册表上的按客户端视图（隔离靠 clientId，不靠实例边界）
+│   └── index.ts            # 对外入口 + CompatJobRegistry（旧 JobRegistry 形状的兼容壳）
 ├── settings-service.ts     # 设置面板状态机
 ├── preset-share.ts         # ★ 设置预设的导入/导出/分享/社区目录（交换格式 pi-web-ui-preset v1：白名单净化、SSRF 收口、gh issue 回落预填网页、index.json 目录 5 分钟缓存；编排走 PresetSharePort，见 docs/preset-sharing.md）
 ├── preset-fields.ts        # 预设可携带的字段清单 + 分组（零依赖，前后端共用；编译期守卫对齐 ClientSettings 全集）
@@ -94,6 +103,9 @@ server/
 ├── i18n.ts                 # 服务端语言协商 + 翻译表注册（resolveServerLang/pick/bilingual/getServerBlock）
 ├── locales.ts              # 可下载语言包（核心只含 zh/en，其余语言走语言包 serverStrings 节）
 ├── tool-manager.ts         # ★ Agent 工具统一开关：AGENT_TOOL_CATALOG ＋ tool_manage 出入口（setAgentToolEnabled/applyAgentToolsGating），持久化只有 disabledAgentTools
+├── tool-bridge-settings.ts # 非 pi 引擎工具桥配置：按引擎持久化、旧全局字段迁移回退、外部 MCP 名单剥离
+├── tool-bridge-inventory.ts # 共享桥接候选库存：宿主/插件/外部 MCP/引擎原生分类、去重与按配置筛选
+├── tool-bridge-host.ts     # Universal 与 DSH 共用的 keel 宿主工具构造器（terminal、浏览器、present_files、skill、lsp、patch、schedule 等）
 ├── tool-approval.ts        # 人机协同拦截与改写执行（HITL：Edit & Run），门禁在 ClientSession.askApproval
 ├── approval-rules.ts       # ★ 审批规则库与匹配引擎（ApprovalRulesStore：<dataDir>/approval-rules.json，多工具/多字段/多模式规则；ask/deny/allow 三种动作；纯函数评估）
 ├── compact-context-tool.ts # ★ 主动压缩上下文工具（compact_context）：模型自己写压缩正文（必填 summary，长度/分节门禁），回合后生效，不再另发摘要请求
@@ -110,7 +122,7 @@ server/
 ├── skill-tool.ts           # 让 AI 按名取技能全文（名录 + skill 工具）
 ├── claim-files-tool.ts     # 文件认领（claim_files）：并行冲突的事前打招呼
 ├── claim-store.ts          # 文件认领表（claim store）+ 触碰 sidecar
-├── conversation-read-tool.ts # 让 AI（含子代理）读取别的对话（list 看运行+历史，read 分页读）
+├── conversation-read-tool.ts # 「读另一条对话」的宿主契约（随手问用；独立的 conversation_read 工具已删，读转录归 conversation）
 ├── conversation-touches.ts # 会话「触碰文件集」提取（纯函数，零 node 依赖）
 ├── question-params.ts      # ★ 结构化提问 schema 单源（富档给 ask_user_question；communicate / conversation 只收纯文本 message，问题/回答在状态机折成内部结构）
 ├── delegate-task.ts        # 结构化派单工具 delegate_task（委派协议的代码级硬化）
@@ -195,15 +207,34 @@ server/
 └── markers/                # 标记子系统（配 marker-service.ts）：index / marker / registry / store / builtins
 ```
 
+## server/canvas/
+
+```text
+server/canvas/
+├── canvas-trigger-store.ts       # ★ 版本化事件源真值、token 哈希、去重/历史/重试/启停
+├── canvas-triggers.ts            # ★ 事件唯一运行入口：重读图、幂等认领、每图 FIFO 与排空
+├── canvas-trigger-poller.ts      # boot 执行者：watch 目录轮询与 poll 条件上升沿
+├── canvas-hooks.ts               # 精确 Webhook 路由、自验 token、64 KiB 载荷与幂等输入
+├── canvas-trigger-dispatch.ts    # 触发器管理 WS 请求与脱敏广播
+├── canvas-speech.ts              # speech(stt/tts) 确定性执行、音频输入解析与产物引用
+├── canvas-media.ts               # ★ 音频落盘、SHA-256、MIME 与媒体根路径边界
+├── canvas-media-routes.ts        # 认证后的画布音频下载路由
+└── canvas-run-input.ts           # 事件输入的结构化文本投影
+```
+
 ## web/src/
 
 带注释的是常用/有机制的模块；其余按文件名自解释，读源码（`use-*.ts` 均为 React Hook，`*.css` 只有 model-management.css 一个例外）：
 
 ```
 web/src/
-├── App.tsx             # 顶层布局
+├── App.tsx             # 顶层布局与装配
+├── app/                # 应用外壳与跨功能编排（WorkspaceShell / 通知 TTS / 附件 / 导航 / UI 槽位 / 插件桥）
+├── state/              # 聊天状态单源（chat-types / chat-state / session-cache / chat-reducer-* / use-chat-controller）
+├── features/           # 业务垂直切片（settings / sidebar / messages / composer）
+├── styles/             # 分层子样式（canvas.css 等，由 styles.css 经 @import ... layer(base) 引入）
 ├── main.tsx            # 入口：首帧前应用主题防闪烁 + initAuthToken
-├── use-chat.ts         # ★ useChat()：WebSocket 连接管理、reducer 状态机、终端 bridge
+├── use-chat.ts         # ★ useChat() 兼容门面（实际状态机与控制器在 state/）
 ├── app-globals.ts      # ★ 全局运行态 store（engine/managed/tabs/版本号 + 全局发送器 appSend）
 ├── types.ts            # ★ wire 协议 re-export shim（export type * from "../../server/protocol"）
 ├── protocol-version.ts # 协议版本 re-export（单源在 server/protocol-version.ts）
@@ -217,7 +248,7 @@ web/src/
 ├── notify.ts           # 桌面/OS 通知（PWA）：是否吞掉通知的判定（Windows 最小化检测）+ 诊断
 ├── download.ts         # 下载（fetch→blob，绕开 Chrome Safe Browsing）
 ├── base-url.ts         # appUrl()：服务端 URL 包应用根前缀（子路径部署必需）
-├── auth-token.ts       # PI_WEB_TOKEN 口令注入
+├── auth-token.ts       # KEEL_TOKEN 口令注入
 ├── ui-slots.ts         # ★ 宿主 UI 扩展点引擎：BUILTIN_UI_ITEMS + buildUiSlots（宿主默认→插件贡献→插件 arrange→用户偏好 四层合并）+ splitOverflow/restoreUiItem
 ├── slot-toolbar.tsx    # 各组件 *HostNodes + renderMergedToolbar
 ├── topbar-fit.ts       # ★ 顶栏「放不下的自动进 ⋯」纯函数（fitTopbar）：按实测宽度从尾部丢，宽度 0 的条目不占位也不进菜单，测不到宽度全保留，有单测
@@ -327,6 +358,7 @@ web/src/
 | `PlanBoard.tsx`                                                                           | 结构化任务计划看板（配 plan-manager.ts）                                                                                                                                                                                                             |
 | `BgTasksModal.tsx`                                                                        | 后台任务弹窗：AI 启动的监听端口进程列表                                                                                                                                                                                                              |
 | `SchedulerPanel.tsx`                                                                      | 定时任务面板（配 scheduler-tasks.ts）                                                                                                                                                                                                                |
+| `TriggersPanel.tsx`                                                                       | 画布事件源面板：Webhook/watch/poll 配置、启停、令牌、运行记录与手动测试                                                                                                                                                                              |
 | `ModelThinking.tsx`                                                                       | 模型 + 思考强度下拉（按服务商筛选 + 顶部搜索）                                                                                                                                                                                                       |
 | `GlobalSearchModal.tsx`                                                                   | 全局搜索弹窗（Ctrl+K）：搜历史对话/最近项目/工作区文件名；结果行右键菜单走 `contextmenu.search`                                                                                                                                                      |
 | `ProjectPicker.tsx`                                                                       | 项目选择器                                                                                                                                                                                                                                           |

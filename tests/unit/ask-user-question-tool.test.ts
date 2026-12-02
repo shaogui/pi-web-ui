@@ -28,7 +28,7 @@ describe("ask-user-question-tool", () => {
 		};
 
 		expect(res.details.answers.length).toBe(2);
-		expect(res.content[0].text).toContain("架构: 方案 A (wrote: 补充说明A)");
+		expect(res.content[0].text).toContain("q1: 方案 A (wrote: 补充说明A)");
 		expect(res.content[0].text).toContain("q2: 是");
 	});
 

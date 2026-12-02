@@ -99,7 +99,7 @@ SDK 没有自动压缩指令及权限前别名解析的公开接口，分别用 
   `browser_page` / `browser_script` / `browser_design` / `agent_bot` / `schedule` / `compact_context`）走按需，
   模型先调 `load_tools` 再拿 schema（同一份名单见 §2.6 与 `DEFAULT_CLIENT_SETTINGS.toolOnDemandTools`）。
   代价：模型忘加载会先吃一次 `Tool <name> not found`（SDK 只认已声明集）。想回到「全部常驻」的实例
-  自己关掉；部署级默认可用环境变量 `PI_WEB_TOOL_LAZY_LOADING=0` / `false` / `off` / `no` 覆盖
+  自己关掉；部署级默认可用环境变量 `KEEL_TOOL_LAZY_LOADING=0` / `false` / `off` / `no` 覆盖
   （只作默认值，用户已存盘的设置优先）。
   关着 = 按开关/预设直接全部活跃（与 pi 命令行一致，名单无效果）。**只影响新会话与之后的门控重放**——
   不会把正在跑的对话里的工具反向清空。
@@ -236,7 +236,7 @@ SDK 没有自动压缩指令及权限前别名解析的公开接口，分别用 
 - **不再硬关闭**。`effectiveDisabledAgentTools()` 不再并入名单，常驻/禁用只由 `disabledAgentTools`（内置）+ `disabledPluginTools`（插件，注册层过滤）+ 预设与模式闸门决定。**没有第二条门控路径**——
   `applyAgentToolsGating` / `allowedToolNames` / 提示词目录读的都是同一套允许集，延迟只是临时加禁用（`lazyLoadingDisabledTools(..., onDemand)`）。
 - 与 §2.3 的关系：开关是 `load_tools` 总闸（开才有该工具），名单决定延迟范围（含插件）。DSH 引擎不适用（无 pi 工具注册面，设置行不显示）。
-- 守卫：`tests/unit/tool-manager.test.ts`「按需名单 + 架构单源」用例钉住命名规则/别名/划分/孤儿保留；`tests/lazy-tools-test.mjs` 开关打开后先写名单再建会话。
+- 守卫：`tests/unit/tool-manager.test.ts`「按需名单 + 架构单源」用例钉住命名规则/别名/划分/孤儿保留；`tests/unit/core-domain-tools-lazy-state.test.ts` 开关打开后先写名单再建会话。
 
 ## 3. 硬约束：不能打坏前缀缓存
 
@@ -262,7 +262,7 @@ SDK 没有自动压缩指令及权限前别名解析的公开接口，分别用 
    原样下发，也是「旧前缀 + 新尾巴」。
 4. **顺序稳定**。目录与基线名单都按注册表顺序生成，同一设置下重复渲染结果一致。
 
-回归：`tests/lazy-tools-test.mjs`（零 token，mock LLM）直接断言
+回归：`tests/unit/core-domain-tools-lazy-state.test.ts` 直接断言
 「加载前后 system 文本**逐字节相同**」与「第二次的 tools 以第一次为**前缀**」，并覆盖
 「模型直呼未加载工具 → 该工具自动激活 → 原样重试成功」这条 JIT 路径（#652）。
 

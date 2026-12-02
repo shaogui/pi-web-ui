@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
+import * as agy from "./agy.mjs";
 import * as claude from "./claude.mjs";
 import * as codex from "./codex.mjs";
 import * as deepseek from "./deepseek.mjs";
@@ -134,6 +135,14 @@ const SOURCES = [
 		// 聚合登录态：只读本机 auth.json，不出网 —— 缓存沿用订阅档（见 index.mjs 的 TTL 分档）
 		kind: "subscription",
 		run: ({ host, settings, home }) => opencode.collect({ host, settings, home }),
+	},
+	{
+		id: agy.ID,
+		name: agy.NAME,
+		setting: "agyEnabled",
+		// 订阅型：读 agy 的 Google 登录态，走 Cloud Code 接口拿周期窗口
+		kind: "subscription",
+		run: ({ host, home }) => agy.collect({ host, home }),
 	},
 ];
 

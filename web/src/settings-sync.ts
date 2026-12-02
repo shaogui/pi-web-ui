@@ -33,8 +33,8 @@ export type PendingSettings = Record<string, PendingSetting>;
 /** `idle` = 无未确认修改；`saved` = 刚刚确认/本地动作已落盘；`failed` = 超时未确认，必须显式提示 */
 export type SettingsSaveStatus = "idle" | "saving" | "saved" | "failed";
 
-/** 服务端 `settings-service.set` 里按 map 合并（子键覆盖、空值删除）的字段。 */
-export const MERGE_PATCH_KEYS: ReadonlySet<string> = new Set(["promptOverrides", "toolPromptOverrides"]);
+/** 局部补丁需要保留服务端响应态其它子键的字段（如工具桥的 tools/supported）。 */
+export const MERGE_PATCH_KEYS: ReadonlySet<string> = new Set(["promptOverrides", "toolPromptOverrides", "toolBridge"]);
 
 /** 超过这个时长还没等到服务端回执，就认为保存失败（回执通常 <100ms）。 */
 export const SETTINGS_ACK_TIMEOUT_MS = 10_000;

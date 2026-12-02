@@ -105,6 +105,19 @@ describe("groupConversations", () => {
 	it("空列表 → 空分组", () => {
 		expect(groupConversations([], A, "")).toEqual([]);
 	});
+
+	it("同一项目不同大小写/斜杠的 cwd 归并到同一分组且正确识别 isCurrent", () => {
+		const groups = groupConversations(
+			[conv("c1", "d:\\proj\\a\\"), conv("c2", "D:/proj/a"), conv("c3", B)],
+			"D:\\proj\\a",
+			"c1",
+		);
+		expect(groups).toHaveLength(2);
+		expect(groups[0].isCurrent).toBe(true);
+		expect(groups[0].convs.map((c) => c.id)).toEqual(["c1", "c2"]);
+		expect(groups[1].isCurrent).toBe(false);
+		expect(groups[1].convs.map((c) => c.id)).toEqual(["c3"]);
+	});
 });
 
 describe("buildConversationRows (issue #564 子代理树展开与折叠)", () => {

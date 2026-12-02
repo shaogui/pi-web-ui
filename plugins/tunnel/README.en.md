@@ -89,7 +89,7 @@ tunnel_fetch {url: "http://myip.ipip.net"}          # real egress IP of the egre
 tunnel_fetch {url: "http://192.168.x.1/", timeout: 5}  # probe the gateway on the egress device's LAN
 ```
 
-**Device command (control channel, all REST calls carry ?token=PI_WEB_TOKEN)**:
+**Device command (control channel, all REST calls carry ?token=KEEL_TOKEN)**:
 
 ```
 POST /plugins-api/tunnel/device/task  {id, prompt, tools:"read,grep", timeoutS:600}   # bare pi execution on the device
@@ -105,7 +105,7 @@ the device-side pi answers in a persistent session, the reply automatically retu
 
 - **SOCKS5 egress**: listens on `127.0.0.1` only; external processes outside the host machine cannot reach it.
 - **WS tunnel access auth**: the WS tunnel (`:wsPort`) endpoints (`/agent`, `/cli`, `/status`) require the tunnel's own token (`?token=`, SHA-256-based constant-time comparison against timing side channels).
-- **Panel routes and token leak prevention**: panel routes (`/plugins-api/tunnel/*`) are protected by host auth (`PI_WEB_TOKEN`). When the host does not set `PI_WEB_TOKEN`, the tunnel token served by `/status` is automatically redacted (preventing total credential exposure across the chain when frp-style reverse proxies expose the service publicly without a host password).
+- **Panel routes and token leak prevention**: panel routes (`/plugins-api/tunnel/*`) are protected by host auth (`KEEL_TOKEN`). When the host does not set `KEEL_TOKEN`, the tunnel token served by `/status` is automatically redacted (preventing total credential exposure across the chain when frp-style reverse proxies expose the service publicly without a host password).
 - **Connection and command isolation**: SOCKS data transfer, control commands (`ctrl-resp` uses high-entropy random UUIDs) and Mesh async replies are all hard-bound to the target device `aid`, blocking cross-device forgery, answer racing or SOCKS hijacking in multi-device setups.
 - **Capability model and hard task gates**: the remote task channel (`/device/task`) and file reads/writes are constrained by device capabilities (`fsRead`, `fsWrite`) through hard gates at all three layers — panel, server and CLI. When a device has `fsWrite=false`, no write/execute tools (`bash,edit,write`) may ever be dispatched; `/fs/browse` directory browsing is limited to the user's home directory or mounted storage volumes, and enumerating sensitive system root directories is prohibited.
 - **Transport security and credential-at-rest risk (important)**:

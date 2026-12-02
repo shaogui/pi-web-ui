@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readStylesCss } from "./helpers/styles-css.js";
 import {
 	DEFAULT_CHAT_WIDTH_SETTINGS,
 	normalizeChatWidthSettings,
@@ -12,7 +12,7 @@ import {
 } from "../../web/src/chat-width-settings.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const CSS = readFileSync(join(ROOT, "web", "src", "styles.css"), "utf8");
+const CSS = readStylesCss(join(ROOT, "web", "src", "styles.css"));
 
 describe("normalizeChatWidthSettings", () => {
 	it("非对象回退默认（默认关闭）", () => {

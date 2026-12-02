@@ -1,4 +1,3 @@
-import { resolve as resolveFsPath } from "node:path";
 import type { ServerMessage, UiApprovalPolicyState, UiToolPromptOverride, BgServer } from "../protocol.js";
 import type { Conversation } from "../kernel/conversation/index.js";
 import type { TransportPort } from "../contracts/ports.js";
@@ -20,19 +19,20 @@ import type { PresetTranscriptPort } from "../contracts/presets.js";
 import type { ToolInfoPort } from "../contracts/session.js";
 import type { QuickAskConversationReadPort } from "../contracts/quick-ask.js";
 import type { UiBridgePort } from "../contracts/ui-bridge.js";
-import type { DshPatchPort, EnginePermissionModePort } from "../contracts/engine-extras.js";
+import type { EnginePermissionModePort } from "../contracts/engine-extras.js";
 import type { MobileNotificationEvent } from "../mobile-notification-events.js";
 import type { ServerLang } from "../i18n.js";
 import type { ProjectSource } from "../adapters/state/index.js";
-import { createModelRuntimeFactory } from "../adapters/models/index.js";
+import { jobExitNotice, jobProgressNotice, type BgJobNotice } from "../bg-job-notice.js";
 import { chatModeTranscriptOf, type ChatModeTranscript } from "../adapters/sdk/chat-mode.js";
-import { pushProjects } from "../domains/projects/index.js";
-import { refreshSessions, sessionListLimitOf } from "../domains/history/index.js";
-import { createModelPusher, type ModelPusher } from "../domains/models/index.js";
+import type { ModelPusher } from "../domains/models/index.js";
+import { createHostModelPusher } from "./host-model-pusher.js";
 import type { TerminalHost } from "../domains/terminals/index.js";
 import { CoreEngineNotReadyError } from "../contracts/core-engine-errors.js";
 import { lazyCatalogResolve } from "../domains/tools/lazy-state.js";
 import { createSubagentRuntime, type SubagentRuntime } from "./subagent-runtime.js";
+import { buildClientFrames, buildNativeCliPort, type CoreNativeCliSinks } from "./host-frames.js";
+export type { CoreNativeCliSinks };
 import type { SessionRegistry } from "./session-registry.js";
 import type { ClientFrames, ClientRuntime } from "./client-runtime.js";
 
@@ -94,22 +94,6 @@ export interface CoreWorkspaceSinks {
  * 宿主实现 `NativeCliPort` 时要拼的几块：内核能回答的是「这条对话的终端管理器」与「出帧」——
  * PTY / hook / 转录 / 状态机全在宿主叶子里（`server/terminals.ts`、`server/native-cli-*`）。
  */
-export interface CoreNativeCliSinks {
-	/** 每对话一支的终端管理器（宿主 `TerminalManager`）；`cwd` 只用于懒建时定工作区根。 */
-	terminalOf(conversationId: string, cwd?: string): unknown;
-	/** 出帧（宿主事件驱动的帧：`native_cli_event` / `native_cli_prompt_submitted`）。 */
-	emit(msg: ServerMessage): void;
-	/** 状态/归属变了：刷快照 + 推 `conversations` 帧。 */
-	publish(): void;
-	/** 历史列表重扫（标题写回 / 新转录落盘之后）。 */
-	refreshSessions(): void;
-	renameConversation?(conversationId: string, title: string): void;
-	/** 「继承当前对话模型」开关：客户端设置里的开关 + 当前对话的模型，两者都只有宿主知道。 */
-	inheritModel(preset: string): { provider: string; id: string } | undefined;
-	/** 手机通知（手机不在浏览器里，只能由引擎级回调送出去）；缺省 = 不推手机。 */
-	notifyMobile?(event: Omit<MobileNotificationEvent, "clientId">): void;
-}
-
 /** 宿主实现 `ToolInfoPort` 时要拼的几块：提示词覆盖表（客户端设置里的那一份，别名归一只在宿主）。 */
 export interface CoreToolInfoSinks {
 	toolPromptOverrides(): Record<string, UiToolPromptOverride> | undefined;
@@ -155,7 +139,24 @@ export interface CoreSandboxSinks {
  * 宿主实现 `BackgroundPort` 时要拼的几块：帧出口、本对话的 cwd / id、清理阀值。
  * 宿主的 `CoreBackgroundSinks` 可以比他宽（插件常驻任务行等），这边只保证不漏项。
  */
+export interface CoreBackgroundJobNotice {
+	id: string;
+	pid: number;
+	command: string;
+	label: string;
+	cwd: string;
+	origin?: string;
+	since: number;
+	logPath: string;
+	/** 兼容面二态（与 `JobSnapshotCompat.state` 同源）；投影按它 + `reason` 推终态。 */
+	state: "running" | "exited";
+	exitCode: number | null;
+	reason?: "exit" | "timeout" | "idle" | "killed" | "spawn-error";
+	tail?: string;
+}
+
 export interface CoreBackgroundSinks {
+	clientId: string;
 	emit(msg: ServerMessage): void;
 	flushSnapshot(): void;
 	isDisposed(): boolean;
@@ -169,6 +170,10 @@ export interface CoreBackgroundSinks {
 	pluginTasks?(): BgServer[];
 	/** 停一个插件常驻任务（引擎钩子 `svc.pluginStopBgTask`）；缺省 = 这类行停不掉。 */
 	stopBgTask?(taskId: string): boolean;
+	/** 后台任务结束时唤醒原对话。 */
+	onJobExit?(job: CoreBackgroundJobNotice): void;
+	/** 后台任务达到通知超时时发送进度提醒。 */
+	onJobNotify?(job: CoreBackgroundJobNotice): void;
 }
 
 /**
@@ -216,6 +221,11 @@ export interface CoreScmCommitMessageSinks {
 	sessionModel(): { provider: string; id: string } | undefined;
 }
 
+export interface UiBridgeHostContext {
+	activeConversationId: () => string | null;
+	isConversationAlive: (conversationId: string) => boolean;
+}
+
 /** 宿主面工厂全表：`CoreEngineOptions` 直接 `extends` 这一份，装配只认它。 */
 export interface HostFaceFactories {
 	/**
@@ -241,7 +251,7 @@ export interface HostFaceFactories {
 	sandbox?: (sinks: CoreSandboxSinks) => SandboxPort;
 	/**
 	 * 后台任务面工厂（宿主实现：`server/core-background-adapter.ts`）；缺省 = 能力未接。
-	 * 传进去的就是内核能回答的那几个值：帧出口、本对话的 cwd/id、清理阀值。
+	 * 传进去的就是内核能回答的那几个值：客户端 id、帧出口、本对话的 cwd/id、清理阀值。
 	 */
 	background?: (sinks: CoreBackgroundSinks) => BackgroundPort;
 	/** MCP / 技能 / 市场 / 插件更新面工厂（宿主实现：`server/core-plugin-adapter.ts`）；缺省 = 能力未接。 */
@@ -262,12 +272,11 @@ export interface HostFaceFactories {
 	 * UI 桥工厂（宿主实现 `server/core-ui-bridge-adapter.ts`，**每客户端一份**）：`send` 是该客户端当下的帧出口。
 	 * 缺省 = 未接：4 个 dialog/overlay handler 同步抛，`env.piConfigured` / `env.piAgentInstalled` 退回 `false`。
 	 */
-	uiBridge?: (clientId: string, send?: (msg: ServerMessage) => void) => UiBridgePort | undefined;
-	/**
-	 * DSH 补丁管理面工厂（宿主实现 `server/core-engine-extras-adapter.ts`，包 `DshClientSession` 六个现有方法）；
-	 * 缺省 = 未接（六个 handler 同步抛）。非 dsh 引擎上调到时由宿主回可读错，不静默假成功。
-	 */
-	dshPatches?: (sinks: CoreEngineExtrasSinks) => DshPatchPort;
+	uiBridge?: (
+		clientId: string,
+		send?: (msg: ServerMessage) => void,
+		context?: UiBridgeHostContext,
+	) => UiBridgePort | undefined;
 	/**
 	 * 引擎自带权限模式面工厂（同一个宿主适配器，包 `UniversalSession.setClaudePermissionMode`）；
 	 * 缺省 = 未接（`setClaudePermissionMode` 同步抛）。非 claude 引擎上调到时由宿主回可读错。
@@ -294,6 +303,8 @@ export interface HostFaceDeps extends HostFaceFactories {
 	isDisposed(): boolean;
 	/** 引擎共享子代理账本（跨客户端过户共用） */
 	subagentsRegistry?: import("../domains/subagents/registry.js").SubagentRegistry;
+	/** 跨对话协作宿主（与 `communicate` 工具同一支）：子代理 `handoff` 的 send 通道。 */
+	communication?: import("./communication-host.js").CommunicationHostBundle;
 	getRuntimes?: () => Iterable<ClientRuntime>;
 	findRuntime?: (clientId: string) => ClientRuntime | undefined;
 	/** 模式开关的唯一切换点（写工具门禁与快照投影都读它）。 */
@@ -329,7 +340,6 @@ export interface HostFaces {
 	toolInfo: ToolInfoPort | undefined;
 	quickAsk: QuickAskConversationReadPort | undefined;
 	uiBridge: UiBridgePort | undefined;
-	dshPatches: DshPatchPort | undefined;
 	enginePermissionMode: EnginePermissionModePort | undefined;
 	modelPusher: ModelPusher;
 	subagents: SubagentRuntime;
@@ -457,7 +467,18 @@ export function createHostFaces(deps: HostFaceDeps): HostFaces {
 		},
 	});
 	// 后台任务面：清理阀值读的也是设置，所以用一个不取快照的闭包（用户改了阈值立刻生效）。
+	/**
+	 * 任务状态（终态 / 进度）的**唯一投递口**：一条结构化 custom 消息 + 当时的 job 行。
+	 * 面板只从转录派生，纯文本说明它读不出来（任务会一直停在 running）；引擎不支持就回退成文本旁述。
+	 */
+	const noteJobEvent = (conversationId: string, notice: BgJobNotice): void => {
+		void runtime.noteConversation(conversationId, notice.text, notice).catch(() => {
+			if (deps.isDisposed()) return;
+			void runtime.noteConversation(conversationId, notice.text).catch(() => {});
+		});
+	};
 	const background = deps.background?.({
+		clientId,
 		emit: (msg) => transport.send(msg),
 		flushSnapshot: () => runtime.publisher.request(),
 		isDisposed: () => deps.isDisposed(),
@@ -467,6 +488,17 @@ export function createHostFaces(deps: HostFaceDeps): HostFaces {
 		// 插件常驻任务行与「停掉它」的句柄都是引擎钩子（`pluginBgTasksProvider` / `pluginStopBgTask`）。
 		...(deps.pluginTasks ? { pluginTasks: () => deps.pluginTasks?.() ?? [] } : {}),
 		...(deps.stopBgTask ? { stopBgTask: (taskId: string) => deps.stopBgTask?.(taskId) ?? false } : {}),
+		onJobExit: (job) => {
+			if (!job.origin || deps.isDisposed()) return;
+			const notice = jobExitNotice(job, job.tail);
+			noteJobEvent(job.origin, notice);
+		},
+		onJobNotify: (job) => {
+			if (!job.origin || deps.isDisposed()) return;
+			const elapsed = Math.max(1, Math.round((Date.now() - job.since) / 1000));
+			const notice = jobProgressNotice(job, elapsed, job.tail);
+			noteJobEvent(job.origin, notice);
+		},
 	});
 	// 沙盒 / 工作区宿主面都是「每客户端一份」（帧出口跟着连接走）。
 	const sandbox = deps.sandbox?.({
@@ -483,90 +515,47 @@ export function createHostFaces(deps: HostFaceDeps): HostFaces {
 	// 随手问上下文读取：转录摘取与磁盘历史读都在宿主叶子里，内核只解析会话。
 	const quickAsk = deps.quickAsk?.();
 	// UI 桥（每客户端一份）：dialog / overlay 表归宿主那份 `WebUIContext`，页面 / 手机挂起表归内核。
-	const uiBridge = deps.uiBridge?.(clientId, (msg) => transport.send(msg));
-	// 引擎专属面（DSH 补丁 / claude 权限模式）：这两个端口本来就不是本引擎的语义，
-	// 「这条连接跑的是哪个引擎」只有宿主答得上来，所以只把 clientId 递进去，判定在适配器里。
-	const dshPatches = deps.dshPatches?.({ clientId });
-	const enginePermissionMode = deps.enginePermissionMode?.({ clientId });
-	const modelPusher = createModelPusher({
-		transport,
-		agentDir,
-		runtimeFactory: createModelRuntimeFactory(),
-		// 启用范围是「账号设置」（SDK 设置层），只有真开了会话才拿得到；拿不到就不带 enabled。
-		enabledPatterns: () => {
-			const conv = runtime.registry.activeConv();
-			const opened = conv ? sessions.get(conv.id) : undefined;
-			return opened?.session.settingsManager?.getEnabledModels?.();
-		},
+	const uiBridge = deps.uiBridge?.(clientId, (msg) => transport.send(msg), {
+		activeConversationId: () => runtime.registry.activeId() || null,
+		isConversationAlive: (conversationId) => runtime.registry.has(conversationId),
 	});
+	// 引擎专属面（claude 权限模式）：这个端口本来就不是本引擎的语义，
+	// 「这条连接跑的是哪个引擎」只有宿主答得上来，所以只把 clientId 递进去，判定在适配器里。
+	const enginePermissionMode = deps.enginePermissionMode?.({ clientId });
+	const modelPusher = createHostModelPusher(transport, agentDir, runtime, sessions);
 	const subagents = createSubagentRuntime({
 		runtime,
 		sessions,
 		now: () => Date.now(),
+		...(deps.communication ? { communication: deps.communication } : {}),
 		...(deps.subagentsRegistry ? { registry: deps.subagentsRegistry } : {}),
 		...(deps.getRuntimes ? { getRuntimes: deps.getRuntimes } : {}),
 		...(deps.findRuntime ? { findRuntime: deps.findRuntime } : {}),
 	});
-	const frames: ClientFrames = {
-		// 设置面没注入 = 能力未接（不再由内核自建 SettingsService）。
-		pushSettings: () => settingsFrame?.push(),
-		pushDefaultModel: () => {
-			const modelId = stateStore.getDefaultModel("pi") ?? null;
-			if (!transport.isClosed()) transport.send({ type: "default_model", modelId });
-		},
-		pushProjects: async () => {
-			await pushProjects({ transport, clientId, cwd: runtime.cwd, source: deps.projectSource });
-		},
-		refreshSessions: async () => {
-			const root = runtime.historyRoot();
-			const cwd = runtime.cwd;
-			if (!root) {
-				transport.send({ type: "sessions", sessions: [], cwd });
-				return;
-			}
-			const pinned = { isPinned: (owner: string, file: string) => stateStore.isSessionPinned(owner, file) };
-			// 条数是前端 `list_sessions.limit` 按项目设的（`setSessionListLimit`）：帧出口只按它截断，`hasMore` 跟着算。
-			const limit = sessionListLimitOf(runtime.sessionLimits, cwd);
-			await refreshSessions({ root, cwd, transport, state: runtime.historyState(), limit, ...pinned });
-		},
-		// 钉子落在会话归属的项目上：只有目标就是当前项目时才重扫（别的项目的会话目录只有宿主认得）。
-		refreshSessionsFor: async (targetCwd: string) => {
-			if (resolveFsPath(targetCwd) !== resolveFsPath(runtime.cwd)) return;
-			await frames.refreshSessions();
-		},
-		listModels: () => {
-			void modelPusher.push();
-		},
-	};
+	const frames = buildClientFrames({
+		transport,
+		stateStore,
+		clientId,
+		runtime,
+		projectSource: deps.projectSource,
+		modelPusher,
+	});
+	(frames as ClientFrames & { bindSettingsPush?: (push: (() => void) | undefined) => void }).bindSettingsPush?.(
+		settingsFrame ? () => settingsFrame.push() : undefined,
+	);
 	runtime.attachFrames(frames);
 	// 宿主面：CLI 的 PTY 归每对话一支的终端管理器，Bot 私聊的注册表与转录锚点在宿主（`agentDir`）。
-	const nativeCli = deps.nativeCli?.({
-		// 管理器按对话懒建：`cwd` 传进来时用它定工作区根（CLI 对话可能不在当前工作区）。
-		terminalOf: (conversationId, cliCwd) => terminalHost.managerFor(conversationId, cliCwd ?? cwd),
-		emit: (msg) => {
-			if (!transport.isClosed()) transport.send(msg);
-		},
-		// 老实现 `scheduleSnapshot()` + `emitConversations()`：状态变了就把快照与运行列表一起推。
-		publish: () => {
-			if (runtime.isDisposed()) return;
-			runtime.publisher.request();
-			runtime.pushConversations();
-		},
-		refreshSessions: () => void frames.refreshSessions(),
-		renameConversation: (conversationId, title) => runtime.registry.get(conversationId)?.rename(title),
-		// 「继承当前对话模型」开关：开关在设置里，模型在当前对话的会话上。
-		inheritModel: (preset) => {
-			const inherit = stateStore.getSettingsSnapshot(clientId).nativeCliInheritModel as
-				Record<string, boolean | undefined> | undefined;
-			if (!inherit?.[preset]) return undefined;
-			return activeSessionModel();
-		},
-		...(deps.notifyMobile
-			? {
-					notifyMobile: (event: Omit<MobileNotificationEvent, "clientId">) =>
-						deps.notifyMobile?.({ ...event, clientId }),
-				}
-			: {}),
+	const nativeCli = buildNativeCliPort({
+		factory: deps.nativeCli,
+		terminalHost,
+		cwd,
+		transport,
+		runtime,
+		frames,
+		stateStore,
+		clientId,
+		activeSessionModel,
+		notifyMobile: deps.notifyMobile,
 	});
 	const bots = deps.bots?.();
 	const attachments = deps.attachments?.();
@@ -587,7 +576,6 @@ export function createHostFaces(deps: HostFaceDeps): HostFaces {
 		toolInfo,
 		quickAsk,
 		uiBridge,
-		dshPatches,
 		enginePermissionMode,
 		modelPusher,
 		subagents,

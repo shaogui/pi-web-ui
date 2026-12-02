@@ -55,7 +55,7 @@ describe("交互式登录 shell 的 PATH 捕获", () => {
 		expect(captured).toBe("/fixture/bin:/usr/bin");
 	});
 	it("开关关掉 / 已有 node+npm 时不起 shell，直接 skipped", async () => {
-		expect(await augmentNodePathFromShell({ env: { PATH: "/usr/bin", PI_WEB_PATH_CAPTURE: "off" } })).toEqual({
+		expect(await augmentNodePathFromShell({ env: { PATH: "/usr/bin", KEEL_PATH_CAPTURE: "off" } })).toEqual({
 			reason: "skipped",
 			added: 0,
 			ms: 0,
@@ -68,14 +68,14 @@ describe("交互式登录 shell 的 PATH 捕获", () => {
 		const result = await augmentNodePathFromShell({ env: { PATH: binDir } });
 		expect(result.reason).toBe("skipped");
 	});
-	it("超时可由 PI_WEB_PATH_CAPTURE_TIMEOUT_MS 调，并且夹在 200ms～10s", () => {
+	it("超时可由 KEEL_PATH_CAPTURE_TIMEOUT_MS 调，并且夹在 200ms～10s", () => {
 		expect(resolveCaptureTimeoutMs({})).toBe(1500);
-		expect(resolveCaptureTimeoutMs({ PI_WEB_PATH_CAPTURE_TIMEOUT_MS: "4000" })).toBe(4000);
-		expect(resolveCaptureTimeoutMs({ PI_WEB_PATH_CAPTURE_TIMEOUT_MS: "30" })).toBe(200);
-		expect(resolveCaptureTimeoutMs({ PI_WEB_PATH_CAPTURE_TIMEOUT_MS: "60000" })).toBe(10_000);
-		expect(resolveCaptureTimeoutMs({ PI_WEB_PATH_CAPTURE_TIMEOUT_MS: "abc" })).toBe(1500);
-		expect(resolveCaptureTimeoutMs({ PI_WEB_PATH_CAPTURE_TIMEOUT_MS: "-5" })).toBe(1500);
-		expect(resolveCaptureTimeoutMs({ PI_WEB_PATH_CAPTURE_TIMEOUT_MS: "4000" }, 800)).toBe(800);
+		expect(resolveCaptureTimeoutMs({ KEEL_PATH_CAPTURE_TIMEOUT_MS: "4000" })).toBe(4000);
+		expect(resolveCaptureTimeoutMs({ KEEL_PATH_CAPTURE_TIMEOUT_MS: "30" })).toBe(200);
+		expect(resolveCaptureTimeoutMs({ KEEL_PATH_CAPTURE_TIMEOUT_MS: "60000" })).toBe(10_000);
+		expect(resolveCaptureTimeoutMs({ KEEL_PATH_CAPTURE_TIMEOUT_MS: "abc" })).toBe(1500);
+		expect(resolveCaptureTimeoutMs({ KEEL_PATH_CAPTURE_TIMEOUT_MS: "-5" })).toBe(1500);
+		expect(resolveCaptureTimeoutMs({ KEEL_PATH_CAPTURE_TIMEOUT_MS: "4000" }, 800)).toBe(800);
 	});
 	it("Windows 依次试 pwsh / powershell（两份 $PROFILE 是不同文件），均带 -NonInteractive", () => {
 		const specs = captureCommands("mk", { platform: "win32", env: {} });
@@ -86,10 +86,10 @@ describe("交互式登录 shell 的 PATH 捕获", () => {
 			expect(spec.args.join(" ")).toContain("mk");
 		}
 	});
-	it("配了 PI_WEB_SHELL 时追加 bash -ilc 兜底", () => {
+	it("配了 KEEL_SHELL 时追加 bash -ilc 兜底", () => {
 		const specs = captureCommands("mk", {
 			platform: "win32",
-			env: { PI_WEB_SHELL: "C:/Program Files/Git/bin/bash.exe" },
+			env: { KEEL_SHELL: "C:/Program Files/Git/bin/bash.exe" },
 		});
 		expect(specs.at(-1)).toEqual({
 			command: "C:/Program Files/Git/bin/bash.exe",

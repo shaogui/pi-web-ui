@@ -17,8 +17,8 @@ import {
 import { RemoteSshService, shellQuotePosix } from "../../server/remote-ssh-service.js";
 import { makeTestTmpDir } from "../helpers/tmp.js";
 
-const wslPrefix = process.env.PI_WEB_TEST_TMUX_WSL_PREFIX;
-const binary = process.env.PI_WEB_TEST_TMUX_BINARY;
+const wslPrefix = process.env.KEEL_TEST_TMUX_WSL_PREFIX;
+const binary = process.env.KEEL_TEST_TMUX_BINARY;
 const enabled = process.platform === "win32" ? Boolean(wslPrefix) : Boolean(binary);
 const toRemote = (file: string) =>
 	process.platform === "win32"
@@ -37,7 +37,7 @@ it.skipIf(!enabled)(
 		const remoteCommand = (command: string) => {
 			const script = `export HOME=${shellQuotePosix(remoteHome)} PATH=${shellQuotePosix(`${prefix}/bin:/usr/bin:/bin`)} LD_LIBRARY_PATH=${shellQuotePosix(`${prefix}/lib`)} TERMINFO=${shellQuotePosix(`${prefix}/share/terminfo`)} TERM=xterm-256color; ${command}`;
 			return process.platform === "win32"
-				? ["-d", process.env.PI_WEB_TEST_WSL_DISTRO ?? "openEuler-24.03", "--exec", "/bin/sh", "-c", script]
+				? ["-d", process.env.KEEL_TEST_WSL_DISTRO ?? "openEuler-24.03", "--exec", "/bin/sh", "-c", script]
 				: ["-c", script];
 		};
 		const { privateKey } = generateKeyPairSync("rsa", {

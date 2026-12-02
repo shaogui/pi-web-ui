@@ -1,10 +1,10 @@
-import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { readStylesCss } from "./helpers/styles-css.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const CSS = readFileSync(join(ROOT, "web", "src", "styles.css"), "utf8");
+const CSS = readStylesCss(join(ROOT, "web", "src", "styles.css"));
 
 describe("顶栏溢出菜单（issue #183）", () => {
 	it("菜单项规则只命中直接子节点，不许后代选择器盖住搬进来的宿主控件", () => {

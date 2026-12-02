@@ -149,14 +149,14 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Protocol smoke tests (core, PR fast gate)
+      - name: UI E2E (core, PR fast gate)
         if: github.event_name == 'pull_request'
         env:
-          PI_WEB_PLUGIN_CATALOG_URL: ""
-        run: node tests/run-smoke.mjs --core --retry-once --jobs=4 --no-build
+          KEEL_PLUGIN_CATALOG_URL: ""
+        run: node tests/e2e-ui/run.mjs 01-auth-and-boot 05-settings-and-extensions
 
-      - name: Protocol smoke tests (full)
+      - name: UI E2E (full)
         if: github.event_name != 'pull_request'
         env:
-          PI_WEB_PLUGIN_CATALOG_URL: ""
-        run: node tests/run-smoke.mjs --retry-once --jobs=4 --no-build
+          KEEL_PLUGIN_CATALOG_URL: ""
+        run: node tests/e2e-ui/run.mjs

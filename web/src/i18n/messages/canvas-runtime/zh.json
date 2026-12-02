@@ -90,5 +90,8 @@
 	"canvas.runtime.error.duplicateNode": "画布节点 ID 重复",
 	"canvas.runtime.error.missingEdgeNode": "画布连线引用了不存在的节点",
 	"canvas.runtime.error.reworkCycle": "画布正向循环需要显式的返工连线",
-	"canvas.runtime.error.stale": "画布已更新，请加载最新版本后重试"
+	"canvas.runtime.error.stale": "画布已更新，请加载最新版本后重试",
+	"canvas.runtime.action.speechStarted": "正在执行语音节点（{provider}）…",
+	"canvas.runtime.action.speechCompleted": "语音节点完成",
+	"canvas.runtime.error.invalidRunInput": "画布运行输入无效"
 }

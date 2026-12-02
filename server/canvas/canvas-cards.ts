@@ -4,7 +4,7 @@ import { writeJsonAtomic } from "../atomic-file.js";
 import type { CanvasCustomCard, CanvasEngineId, CanvasNodeRole } from "../protocol.js";
 import { isSafeGraphId } from "./canvas-store.js";
 
-const VALID_ENGINES: ReadonlySet<string> = new Set(["pi", "dsh", "codex", "claude", "durable"]);
+const VALID_ENGINES: ReadonlySet<string> = new Set(["pi", "codex", "claude", "durable"]);
 
 export function isSafeCardId(id: unknown): id is string {
 	return isSafeGraphId(id);

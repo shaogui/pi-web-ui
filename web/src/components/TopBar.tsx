@@ -1,18 +1,9 @@
-import {
-	Fragment,
-	useEffect,
-	useLayoutEffect,
-	useMemo,
-	useRef,
-	useState,
-	type MouseEvent as ReactMouseEvent,
-	type PointerEvent as ReactPointerEvent,
-	type ReactNode,
-} from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { BrandDeviceMenu } from "./BrandDeviceMenu";
 import {
 	FiBox,
+	FiCommand,
 	FiDownload,
 	FiEdit2,
 	FiEye,
@@ -40,10 +31,8 @@ import {
 	LuMonitorSmartphone,
 	LuWorkflow,
 } from "react-icons/lu";
-import type { ChatState, UpdateAllItem } from "../use-chat";
+import type { ChatState } from "../use-chat";
 import type { CommandDef } from "../types";
-import { buildUpdateCommand } from "../update-command";
-import { randomUuid } from "../uuid";
 import { Dropdown, DropdownItem } from "./Dropdown";
 import type { ViewName } from "./BarItem";
 import { BrowserControl, BrowserControlModal } from "./BrowserControl";
@@ -53,86 +42,23 @@ import { pluginDisplayName } from "../plugin-name";
 import { formatCostDisplay } from "../cost-format";
 import { isZhLocale, useI18n, localeShort } from "../i18n";
 import { useQuietMode, saveQuietModeSettings } from "../quiet-mode";
-import {
-	isPluginViewItem,
-	REQUIRED_TOPBAR_ITEM_IDS,
-	restoreUiItem,
-	setPluginViewOrder,
-	setPluginViewPinned,
-	type UiSlotEntry,
-	type UiSlotId,
-} from "../ui-slots";
-import { fitTopbar, MOBILE_ASIDE_TOPBAR_IDS, sortOverflowMenuItems } from "../topbar-fit";
-import { applyIconDrop } from "../ui-layout-edit";
-import { openContextMenu } from "../context-menu-state";
-import { appSend, useAppGlobals, useEngineCapabilities, useIsDsh, useIsManaged, useServiceInfo } from "../app-globals";
+import { useBgTasks } from "../bg-task-state";
+import { isPluginViewItem, setPluginViewOrder, setPluginViewPinned, type UiSlotEntry } from "../ui-slots";
+import { sortOverflowMenuItems } from "../topbar-fit";
+import { appSend, useEngineCapabilities } from "../app-globals";
 import { PluginMenu } from "./PluginMenu";
 import { LocaleModal } from "./LocaleModal";
 import { focusComposer } from "../composer-bridge";
-import { useFloatingPanel } from "../use-floating-panel";
 import { isDesktopShell } from "../desktop";
-import { useDesktopUpdater } from "../desktop-updater";
 import { UpdateModal } from "./UpdateModal";
-import { resolveUpdateCenter } from "../update-verdict";
 import { BarItem } from "./BarItem";
 import { EnginePicker } from "./EnginePicker";
 import { WindowControls } from "./WindowControls";
-import { NativeCliCreateEntry } from "./NativeCliCreateModal";
-
-function TopbarOverflowMenu({
-	anchorRef,
-	open,
-	onClose,
-	children,
-}: {
-	anchorRef: React.RefObject<HTMLButtonElement | null>;
-	open: boolean;
-	onClose: () => void;
-	children: ReactNode;
-}) {
-	const {
-		panelRef: menuRef,
-		style,
-		measure,
-	} = useFloatingPanel({
-		open,
-		anchor: anchorRef,
-		onClose,
-	});
-
-	useLayoutEffect(() => {
-		if (open) measure();
-	}, [open, children, measure]);
-
-	if (!open) return null;
-	return createPortal(
-		<div ref={menuRef} className="plugin-topbar-menu portal" role="menu" style={style}>
-			{children}
-		</div>,
-		document.body,
-	);
-}
-
-function useIsMobileTopbar(): boolean {
-	const [isMobile, setIsMobile] = useState(
-		() =>
-			typeof window !== "undefined" &&
-			typeof window.matchMedia !== "undefined" &&
-			window.matchMedia("(max-width: 768px)").matches,
-	);
-	useEffect(() => {
-		if (typeof window === "undefined" || typeof window.matchMedia === "undefined") return;
-		const mq = window.matchMedia("(max-width: 768px)");
-		const onChange = (e: MediaQueryListEvent) => setIsMobile(e.matches);
-		if (typeof mq.addEventListener === "function") mq.addEventListener("change", onChange);
-		else mq.addListener(onChange);
-		return () => {
-			if (typeof mq.removeEventListener === "function") mq.removeEventListener("change", onChange);
-			else mq.removeListener(onChange);
-		};
-	}, []);
-	return isMobile;
-}
+import { TopbarOverflowMenu, useIsMobileTopbar } from "../features/topbar/TopbarOverflowMenu";
+import { useTopbarItemMenu } from "../features/topbar/use-topbar-item-menu";
+import { useTopbarUpdate } from "../features/topbar/use-topbar-update";
+import { useTopbarMeasure, type TopbarFlowItem } from "../features/topbar/use-topbar-measure";
+import { useTopbarDrag } from "../features/topbar/use-topbar-drag";
 
 interface TopBarProps {
 	chat: ChatState;
@@ -155,6 +81,8 @@ interface TopBarProps {
 	/** 终端 / 源码管理是开关式面板：高亮跟着"开着没有"走，不再只看当前 view。 */
 	termOpen?: boolean;
 	gitOpen?: boolean;
+	/** 工作树浮层开着没有（它不再是一个 view）。 */
+	worktreesOpen?: boolean;
 	onViewChange: (view: ViewName, opts?: { skipAutoCreate?: boolean }) => void;
 	plugins: {
 		id: string;
@@ -189,6 +117,7 @@ interface TopBarProps {
 	theme: string | null;
 	onThemeChange: (id: string | null) => void;
 	reloadThemes: () => void;
+	onOpenThemeMarket?: () => void;
 	onOpenIconEdit: () => void;
 	zenMode?: boolean;
 	onToggleZenMode?: () => void;
@@ -205,6 +134,7 @@ export function TopBar({
 	view,
 	termOpen = false,
 	gitOpen = false,
+	worktreesOpen = false,
 	plugins,
 	uiPrimary,
 	uiOverflow,
@@ -220,6 +150,7 @@ export function TopBar({
 	theme,
 	onThemeChange,
 	reloadThemes,
+	onOpenThemeMarket,
 	onOpenIconEdit,
 	zenMode,
 	onToggleZenMode,
@@ -231,12 +162,12 @@ export function TopBar({
 	const { locale, setLocale, t, packs } = useI18n();
 	// 安静模式的快捷开关（issue #956）：与 zen mode 同形的一键 flip-flop，偏好走 quiet-mode.ts 单源。
 	const quietMode = useQuietMode();
+	const bgTasks = useBgTasks(chat.state?.messages, chat.state?.conversationId);
 	const [topbarMenuOpen, setTopbarMenuOpen] = useState(false);
 	const [browserPanelOpen, setBrowserPanelOpen] = useState(false);
 	const [pluginMenuAnchor, setPluginMenuAnchor] = useState<{ rect: DOMRect; el: HTMLElement } | null>(null);
-	const isDsh = useIsDsh();
 	const capabilities = useEngineCapabilities();
-	const supportsEphemeral = Boolean(capabilities.ephemeralChat !== false && !isDsh);
+	const supportsEphemeral = Boolean(capabilities.ephemeralChat !== false);
 	const cwdClickTimerRef = useRef<number | null>(null);
 	useEffect(() => {
 		return () => {
@@ -250,7 +181,7 @@ export function TopBar({
 	/**
 	 * 是否显示「对话」回退标签。聊天区一直是中间那一块，终端 / 源码管理只是面板打开
 	 * （再点一次同一个按钮就收起），所以这两个抽屉下不需要一个"回对话"的标签；
-	 * canvas / 设备 / 工作树 / 插件页才是真的换页，那时候要留一个回来。
+	 * canvas / 设备 / 插件页才是真的换页，那时候要留一个回来（工作树是浮层，聊天区没被顶掉）。
 	 */
 	const chatTabVisible = view !== "chat" && view !== "native-cli" && view !== "terminal" && view !== "git";
 	const pinnedOverflowItems = [...(uiOverflow ?? [])].filter(
@@ -294,6 +225,7 @@ export function TopBar({
 		"host:update",
 		"host:github",
 		"host:new-chat",
+		"host:new-cli",
 		"host:new-ephemeral-chat",
 		"host:new-sandbox",
 		"host:files",
@@ -333,6 +265,9 @@ export function TopBar({
 				onViewChange("chat");
 				appSend({ type: "new_chat" });
 				focusComposer();
+				return true;
+			case "host:new-cli":
+				onCreateCli?.();
 				return true;
 			case "host:new-ephemeral-chat":
 				onViewChange("chat");
@@ -376,214 +311,31 @@ export function TopBar({
 		}
 	};
 
-	const openItemMenu = (e: React.MouseEvent, id: string, label: string) => {
-		e.preventDefault();
-		e.stopPropagation();
-		const layout = chat.settings?.uiLayout;
-		const setItemSlot = (targetSlot: UiSlotId) => {
-			const slots = { ...layout?.slots, [id]: targetSlot };
-			const align = { ...layout?.align };
-			if ((targetSlot === "sidebar.left" || targetSlot === "sidebar.right") && !align[id]) {
-				align[id] = "center";
-			}
-			appSend({ type: "set_settings", uiLayout: { ...layout, slots, ...(align[id] ? { align } : {}) } });
-		};
-		const hideItem = () => {
-			const hidden = new Set(layout?.hidden ?? []);
-			hidden.add(id);
-			const shown = (layout?.shown ?? []).filter((x) => x !== id);
-			appSend({ type: "set_settings", uiLayout: { ...layout, hidden: [...hidden], shown } });
-		};
-		const restoreItem = () => {
-			appSend({ type: "set_settings", uiLayout: restoreUiItem(layout, id) });
-		};
-		const menuEntries: UiSlotEntry[] = [
-			{
-				id: "host:move-bottom",
-				slot: "contextmenu.topbar",
-				source: "host",
-				label: t("moveToBottom"),
-				kind: "action",
-				order: 10,
-				align: "start",
-				hidden: false,
-				userOverrides: [],
-				arrangedBy: [],
-			},
-			{
-				id: "host:move-left",
-				slot: "contextmenu.topbar",
-				source: "host",
-				label: t("moveToLeft"),
-				kind: "action",
-				order: 20,
-				align: "start",
-				hidden: false,
-				userOverrides: [],
-				arrangedBy: [],
-			},
-			{
-				id: "host:move-right",
-				slot: "contextmenu.topbar",
-				source: "host",
-				label: t("moveToRight"),
-				kind: "action",
-				order: 30,
-				align: "start",
-				hidden: false,
-				userOverrides: [],
-				arrangedBy: [],
-			},
-		];
-		if (!REQUIRED_TOPBAR_ITEM_IDS.has(id)) {
-			menuEntries.push({
-				id: "host:hide-item",
-				slot: "contextmenu.topbar",
-				source: "host",
-				label: t("uiLayoutHide"),
-				kind: "action",
-				order: 40,
-				align: "start",
-				hidden: false,
-				userOverrides: [],
-				arrangedBy: [],
-			});
-		}
-		const hasCustomization = Boolean(
-			layout?.slots?.[id] || layout?.labels?.[id] || layout?.align?.[id] || layout?.order?.includes(id),
-		);
-		if (hasCustomization) {
-			menuEntries.push({
-				id: "host:restore-item",
-				slot: "contextmenu.topbar",
-				source: "host",
-				label: t("uiLayoutRestore"),
-				kind: "action",
-				order: 50,
-				align: "start",
-				hidden: false,
-				userOverrides: [],
-				arrangedBy: [],
-			});
-		}
-		if (uiContextTopbar && uiContextTopbar.length > 0) {
-			menuEntries.push(...uiContextTopbar);
-		}
-		openContextMenu({
-			x: e.clientX,
-			y: e.clientY,
-			slot: "contextmenu.topbar",
-			target: { id, label },
-			entries: menuEntries,
-			onHostAction: (entry) => {
-				if (entry.id === "host:move-bottom") setItemSlot("bottombar");
-				else if (entry.id === "host:move-left") setItemSlot("sidebar.left");
-				else if (entry.id === "host:move-right") setItemSlot("sidebar.right");
-				else if (entry.id === "host:hide-item") hideItem();
-				else if (entry.id === "host:restore-item") restoreItem();
-			},
-		});
-	};
-	const { appVersion } = useAppGlobals();
-	const managed = useIsManaged();
-	const service = useServiceInfo();
-	const [restarting, setRestarting] = useState(false);
-	useEffect(() => {
-		if (restarting && chat.status === "open") setRestarting(false);
-	}, [restarting, chat.status]);
-	const [langOpen, setLangOpen] = useState(false);
-	const [themeOpen, setThemeOpen] = useState(false);
-	const [updateOpen, setUpdateOpen] = useState(false);
-	const inDesktopShell = isDesktopShell();
-	const desktopUpdater = useDesktopUpdater();
-	const [localeModalOpen, setLocaleModalOpen] = useState(false);
-
-	// 更新中心的**唯一判定**：顶栏版本号 / badge / 小黄点 / 弹窗结论全部读这一份，
-	// 不再让 chip 用一套计数、面板用另一套（那正是「说有 1 个更新、面板说已是最新」的根源）。
-	const updateCenter = useMemo(
-		() =>
-			resolveUpdateCenter({
-				inDesktopShell,
-				desktop: desktopUpdater.state,
-				desktopActionError: desktopUpdater.actionError,
-				update: chat.update,
-				updatesAll: chat.updatesAll,
-				updatesSdk: chat.updatesSdk,
-			}),
-		[inDesktopShell, desktopUpdater.state, desktopUpdater.actionError, chat.update, chat.updatesAll, chat.updatesSdk],
-	);
-	// 版本号只显示「当前跑着的那个」：桌面壳是壳版本，网页/CLI 是 npm 包版本。
-	const shownVersion = inDesktopShell
-		? (desktopUpdater.state?.currentVersion ?? chat.update?.current)
-		: chat.update?.current;
-	const updateWaiting = updateCenter.hasPending;
-	const waitingVersion = inDesktopShell ? (desktopUpdater.state?.targetVersion ?? null) : (chat.update?.latest ?? null);
-	const updatesCount = updateCenter.pendingCount;
-
-	const updateTermIdsRef = useRef<Set<string>>(new Set());
-
-	useEffect(() => {
-		if (updateTermIdsRef.current.size === 0) return;
-		let finished = false;
-		for (const tid of Array.from(updateTermIdsRef.current)) {
-			const tm = chat.terminals.find((t) => t.id === tid);
-			if (tm && !tm.running) {
-				updateTermIdsRef.current.delete(tid);
-				finished = true;
-			}
-		}
-		if (finished && chat.ready) {
-			appSend({ type: "check_update" });
-			appSend({ type: "check_updates_all", force: true });
-		}
-	}, [chat.terminals, chat.ready]);
-
-	const runPkgUpdate = (items: UpdateAllItem[], title: string) => {
-		if (!chat.ready || items.length === 0) return;
-		const cmd: CommandDef = {
-			name: title,
-			command: buildUpdateCommand(items),
-			cwd: "${pwd}",
-		};
-		const existing = chat.terminals.find((tm) => tm.title === title);
-		const targetId = existing ? existing.id : randomUuid();
-		if (existing) {
-			updateTermIdsRef.current.add(existing.id);
-			terminal.restart(existing.id);
-			appSend({
-				type: "run_command",
-				terminalId: existing.id,
-				conversationId: existing.conversationId,
-				command: cmd,
-				cols: 80,
-				rows: 24,
-			});
-		} else {
-			updateTermIdsRef.current.add(targetId);
-			terminal.create({
-				id: targetId,
-				conversationId: chat.activeConversationId || chat.state?.conversationId || "",
-				title,
-				cwd: chat.state?.cwd ?? "",
-				cols: 80,
-				rows: 24,
-				running: true,
-				exitCode: null,
-				command: cmd,
-			});
-		}
-		setUpdateOpen(false);
-		terminal.select?.(targetId);
-		onViewChange("terminal", { skipAutoCreate: true });
-	};
-
-	const openUpdateCenter = () => {
-		setUpdateOpen(true);
-		// 桌面壳只回主进程快照（不重复打网络）；网页 / CLI 才去查 npm。
-		if (inDesktopShell) desktopUpdater.refresh();
-		else appSend({ type: "check_update" });
-		appSend({ type: "check_updates_all" });
-	};
+	const openItemMenu = useTopbarItemMenu({ chat, uiContextTopbar });
+	const {
+		appVersion,
+		managed,
+		service,
+		restarting,
+		setRestarting,
+		langOpen,
+		setLangOpen,
+		themeOpen,
+		setThemeOpen,
+		updateOpen,
+		setUpdateOpen,
+		inDesktopShell,
+		desktopUpdater,
+		localeModalOpen,
+		setLocaleModalOpen,
+		updateCenter,
+		shownVersion,
+		updateWaiting,
+		waitingVersion,
+		updatesCount,
+		runPkgUpdate,
+		openUpdateCenter,
+	} = useTopbarUpdate({ chat, terminal, onViewChange });
 
 	const isMobile = useIsMobileTopbar();
 	const hostNodes: Record<string, ReactNode> = {
@@ -591,7 +343,7 @@ export function TopBar({
 		"host:worktrees": chat.state?.worktree ? (
 			<button
 				type="button"
-				className={`tb-tab${view === "worktrees" ? " active" : ""}`}
+				className={`tb-tab${view === "worktrees" || worktreesOpen ? " active" : ""}`}
 				title={t("worktreeViewTitle")}
 				onClick={() => onViewChange("worktrees")}
 			>
@@ -631,22 +383,33 @@ export function TopBar({
 				</button>
 			) : null,
 		"host:new-chat": tabOn("new-chat") ? (
-			<NativeCliCreateEntry variant="inline" onCreateCli={onCreateCli}>
+			<button
+				type="button"
+				className="chip newchat"
+				data-tip={t("newChatTip")}
+				onClick={() => {
+					onViewChange("chat");
+					appSend({ type: "new_chat" });
+					focusComposer();
+				}}
+			>
+				<FiPlus />
+				<span>{t("newChat")}</span>
+			</button>
+		) : null,
+		"host:new-cli":
+			onCreateCli && tabOn("terminal") ? (
 				<button
 					type="button"
-					className="chip newchat"
-					data-tip={t("newChatTip")}
-					onClick={() => {
-						onViewChange("chat");
-						appSend({ type: "new_chat" });
-						focusComposer();
-					}}
+					className="chip native-cli-inline-button"
+					data-tip={t("nativeCliCreate")}
+					aria-label={t("nativeCliCreate")}
+					onClick={() => onCreateCli()}
 				>
-					<FiPlus />
-					<span>{t("newChat")}</span>
+					<FiCommand />
+					<span>{t("nativeCli")}</span>
 				</button>
-			</NativeCliCreateEntry>
-		) : null,
+			) : null,
 		"host:new-ephemeral-chat": !supportsEphemeral ? null : (
 			<button
 				type="button"
@@ -757,14 +520,18 @@ export function TopBar({
 			<button type="button" className="chip bg-task-chip" data-tip={t("bgTasksTip")} onClick={onOpenBgTasks}>
 				<FiLayers />
 				<span className="chip-sub">{t("bgTasks")}</span>
-				{chat.bgServers.length > 0 && <span className="bg-task-badge">{chat.bgServers.length}</span>}
+				{chat.bgServers.length + bgTasks.counts.running + bgTasks.counts.finished > 0 && (
+					<span className="bg-task-badge">
+						{chat.bgServers.length + bgTasks.counts.running + bgTasks.counts.finished}
+					</span>
+				)}
 			</button>
 		),
 		"host:quiet-mode": (
 			<button
 				type="button"
 				className={`chip${quietMode.enabled ? " active" : ""}`}
-				data-tip={t("quietModeDesc")}
+				data-tip={t("quietMode")}
 				onClick={() => saveQuietModeSettings({ ...quietMode, enabled: !quietMode.enabled })}
 				aria-label={t("quietMode")}
 				aria-pressed={quietMode.enabled}
@@ -906,6 +673,16 @@ export function TopBar({
 									{themeLabel(th)}
 								</DropdownItem>
 							))}
+							{onOpenThemeMarket ? (
+								<DropdownItem
+									onClick={() => {
+										setThemeOpen(false);
+										onOpenThemeMarket();
+									}}
+								>
+									<FiDownload /> {t("themeGetMore")}
+								</DropdownItem>
+							) : null}
 						</>
 					);
 				})()}
@@ -1087,6 +864,7 @@ export function TopBar({
 					view={view}
 					termOpen={termOpen}
 					gitOpen={gitOpen}
+					worktreesOpen={worktreesOpen}
 					plugins={plugins}
 					onViewChange={onViewChange}
 					onOpenPanel={onOpenPanel}
@@ -1111,6 +889,7 @@ export function TopBar({
 						onThemeChange,
 						reloadThemes,
 						onLocaleModalOpen: () => setLocaleModalOpen(true),
+						onThemeModalOpen: onOpenThemeMarket,
 						onOpenUpdateCenter: openUpdateCenter,
 						updateVersion: shownVersion ?? null,
 						updatePending: updateWaiting,
@@ -1145,253 +924,20 @@ export function TopBar({
 		);
 		if (node) flowItems.push({ id: b.id, entry: b, node });
 	}
-	const zoneOf = (it: { entry: UiSlotEntry | null }): "start" | "center" | "end" => it.entry?.align ?? "start";
-	const [droppedIds, setDroppedIds] = useState<ReadonlySet<string>>(() => new Set<string>());
-	const flowRef = useRef<HTMLDivElement>(null);
-	const widthCacheRef = useRef(new Map<string, number>());
-	const keptItems = flowItems.filter((it) => !droppedIds.has(it.id));
-	const mobileAsideItems = isMobile ? keptItems.filter((it) => MOBILE_ASIDE_TOPBAR_IDS.has(it.id)) : [];
-	const flowKeptItems = isMobile ? keptItems.filter((it) => !MOBILE_ASIDE_TOPBAR_IDS.has(it.id)) : keptItems;
-	const fitBase = isMobile ? flowItems.filter((it) => !MOBILE_ASIDE_TOPBAR_IDS.has(it.id)) : flowItems;
-	const visualAll = [
-		...fitBase.filter((it) => zoneOf(it) === "start"),
-		...fitBase.filter((it) => zoneOf(it) === "center"),
-		...fitBase.filter((it) => zoneOf(it) === "end"),
-	];
-	const keptVisual = visualAll.filter((it) => !droppedIds.has(it.id));
-	const dragTagKey = keptVisual.map((it) => it.id).join(",");
-	const visualAllRef = useRef(visualAll);
-	const keptVisualRef = useRef(keptVisual);
-	useLayoutEffect(() => {
-		visualAllRef.current = visualAll;
-		keptVisualRef.current = keptVisual;
+	const { flowRef, droppedIds, mobileAsideItems, segStart, segCenter, segEnd, keptVisualRef, dragTagKey } =
+		useTopbarMeasure({
+			flowItems: flowItems as TopbarFlowItem[],
+			isMobile,
+			view,
+			tabs: chat.tabs,
+		});
+	const { draggingId, beginTopbarDrag, suppressTopbarClick } = useTopbarDrag({
+		chat,
+		uiPrimary,
+		flowRef,
+		keptVisualRef,
+		dragTagKey,
 	});
-	const measure = () => {
-		const flow = flowRef.current;
-		if (!flow || typeof ResizeObserver === "undefined") return;
-		const kids = Array.from(flow.children).filter((el) => !el.classList.contains("tb-spacer"));
-		const kept = keptVisualRef.current;
-		if (kids.length === kept.length) {
-			kept.forEach((it, i) => widthCacheRef.current.set(it.id, (kids[i] as HTMLElement).offsetWidth));
-		}
-		for (const child of kids) {
-			const el = child as HTMLElement;
-			if (
-				el.offsetWidth > 0 &&
-				flow.clientWidth > 0 &&
-				el.offsetLeft + el.offsetWidth / 2 < Math.min(220, flow.clientWidth / 2)
-			) {
-				el.setAttribute("data-tip-align", "right");
-			} else {
-				el.removeAttribute("data-tip-align");
-			}
-		}
-		const gap = Number.parseFloat(getComputedStyle(flow).columnGap) || 0;
-		const fitInput = visualAllRef.current;
-		const next = fitTopbar(
-			fitInput.map((it) => ({ id: it.id, width: it.entry ? (widthCacheRef.current.get(it.id) ?? 0) : 0 })),
-			flow.clientWidth,
-			gap,
-			0,
-			new Set([...REQUIRED_TOPBAR_ITEM_IDS, "host:worktrees", ...(isDesktopShell() ? ["host:browser"] : [])]),
-		);
-		setDroppedIds((prev) => (prev.size === next.size && [...next].every((id) => prev.has(id)) ? prev : next));
-	};
-	const measureKey = `${keptItems.map((it) => `${it.id}:${it.entry?.label ?? ""}`).join("|")}|${view}|${(
-		chat.tabs ?? []
-	).join(",")}|${isMobile ? "m" : "d"}`;
-
-	// ---- 顶栏标签拖拽换位（Pointer 事件，桌面 + 触屏长按）：落点写回 uiLayout.order ----
-	const dragIdRef = useRef<string | null>(null);
-	const dropHintRef = useRef<{ id: string; before: boolean } | null>(null);
-	const dragPressRef = useRef<{
-		id: string;
-		el: HTMLElement;
-		pointerId: number;
-		startX: number;
-		startY: number;
-		touch: boolean;
-		active: boolean;
-		moved: boolean;
-		timer: number;
-	} | null>(null);
-	const suppressClickAtRef = useRef(0);
-	const [draggingId, setDraggingId] = useState<string | null>(null);
-	const dragKids = (flow: HTMLElement): HTMLElement[] =>
-		Array.from(flow.children).filter((el) => !el.classList.contains("tb-spacer")) as HTMLElement[];
-	const topbarDragNode = (node: EventTarget | null): { el: HTMLElement; entry: UiSlotEntry } | null => {
-		const flow = flowRef.current;
-		if (!flow || !(node instanceof Element)) return null;
-		let el: Element | null = node;
-		while (el && el.parentElement !== flow) el = el.parentElement;
-		if (!el || el.classList.contains("tb-spacer")) return null;
-		const index = dragKids(flow).indexOf(el as HTMLElement);
-		const entry = keptVisualRef.current[index]?.entry;
-		return entry ? { el: el as HTMLElement, entry } : null;
-	};
-	const clearDragMarks = () => {
-		const flow = flowRef.current;
-		if (!flow) return;
-		for (const el of flow.querySelectorAll(".tb-dragging, .tb-drop-before, .tb-drop-after")) {
-			el.classList.remove("tb-dragging", "tb-drop-before", "tb-drop-after");
-		}
-	};
-	const commitTopbarReorder = (id: string, targetId: string, before: boolean) => {
-		const entries = uiPrimary ?? [];
-		const dragged = entries.find((e) => e.id === id);
-		if (!dragged || id === targetId) return;
-		const align = dragged.align ?? "start";
-		const target = entries.find((e) => e.id === targetId);
-		if (!target || (target.align ?? "start") !== align) return;
-		const ids = entries.filter((e) => !e.hidden && (e.align ?? "start") === align && e.id !== id).map((e) => e.id);
-		const at = ids.indexOf(targetId);
-		if (at < 0) return;
-		const index = before ? at : at + 1;
-		const next = applyIconDrop(
-			chat.settings?.uiLayout,
-			{ zones: { "topbar.primary": entries }, tray: [] },
-			{ id, slot: "topbar.primary", align, index },
-		);
-		appSend({ type: "set_settings", uiLayout: next });
-	};
-	const markDropHint = (clientX: number, clientY: number) => {
-		const dragId = dragIdRef.current;
-		if (!dragId) return;
-		const hit = topbarDragNode(document.elementFromPoint(clientX, clientY));
-		if (!hit || hit.entry.id === dragId) return;
-		const dragged = (uiPrimary ?? []).find((x) => x.id === dragId);
-		if (!dragged || (hit.entry.align ?? "start") !== (dragged.align ?? "start")) return;
-		const rect = hit.el.getBoundingClientRect();
-		const before =
-			clientY < rect.top + rect.height * 0.25
-				? true
-				: clientY > rect.bottom - rect.height * 0.25
-					? false
-					: clientX < rect.left + rect.width / 2;
-		const prev = dropHintRef.current;
-		if (prev?.id === hit.entry.id && prev.before === before) return;
-		dropHintRef.current = { id: hit.entry.id, before };
-		for (const el of Array.from(flowRef.current?.querySelectorAll(".tb-drop-before, .tb-drop-after") ?? [])) {
-			el.classList.remove("tb-drop-before", "tb-drop-after");
-		}
-		hit.el.classList.add(before ? "tb-drop-before" : "tb-drop-after");
-	};
-	const beginTopbarDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
-		if (e.button !== 0 || dragPressRef.current) return;
-		if ((e.target as Element).closest?.("input, select, textarea, [contenteditable='true']")) return;
-		const hit = topbarDragNode(e.target);
-		if (!hit) return;
-		const press = {
-			id: hit.entry.id,
-			el: hit.el,
-			pointerId: e.pointerId,
-			startX: e.clientX,
-			startY: e.clientY,
-			touch: e.pointerType === "touch",
-			active: false,
-			moved: false,
-			timer: 0,
-		};
-		dragPressRef.current = press;
-		const THRESHOLD = 6;
-		const detach = () => {
-			if (press.timer) {
-				window.clearTimeout(press.timer);
-				press.timer = 0;
-			}
-			window.removeEventListener("pointermove", onMove);
-			window.removeEventListener("pointerup", onUp);
-			window.removeEventListener("pointercancel", onCancel);
-		};
-		const activate = () => {
-			if (press.active) return;
-			press.active = true;
-			dragIdRef.current = press.id;
-			setDraggingId(press.id);
-			press.el.classList.add("tb-dragging");
-		};
-		const onMove = (ev: PointerEvent) => {
-			if (ev.pointerId !== press.pointerId) return;
-			if (!press.active) {
-				if (Math.hypot(ev.clientX - press.startX, ev.clientY - press.startY) < THRESHOLD) return;
-				// 触屏：先滑动 = 用户想滚动顶栏，放弃拖拽（长按才算拖拽）
-				if (press.touch) {
-					detach();
-					dragPressRef.current = null;
-					return;
-				}
-				activate();
-			}
-			press.moved = true;
-			ev.preventDefault();
-			markDropHint(ev.clientX, ev.clientY);
-		};
-		const finish = (commit: boolean) => {
-			const hint = dropHintRef.current;
-			detach();
-			dragPressRef.current = null;
-			dragIdRef.current = null;
-			dropHintRef.current = null;
-			setDraggingId(null);
-			clearDragMarks();
-			if (commit && press.active) {
-				// 拖完/长按松手会补一个 click：一次拦掉，避免误触该按钮
-				suppressClickAtRef.current = Date.now();
-				// 松手后浏览器会同步补一个 click；只封它一个事件循环，不制造一段「点不动」的窗口
-				window.setTimeout(() => {
-					suppressClickAtRef.current = 0;
-				}, 50);
-				if (press.moved && hint) commitTopbarReorder(press.id, hint.id, hint.before);
-			}
-		};
-		const onUp = (ev: PointerEvent) => {
-			if (ev.pointerId === press.pointerId) finish(true);
-		};
-		const onCancel = (ev: PointerEvent) => {
-			if (ev.pointerId === press.pointerId) finish(false);
-		};
-		window.addEventListener("pointermove", onMove, { passive: false });
-		window.addEventListener("pointerup", onUp);
-		window.addEventListener("pointercancel", onCancel);
-		if (press.touch) {
-			press.timer = window.setTimeout(() => {
-				press.timer = 0;
-				activate();
-			}, 420);
-		}
-	};
-	const suppressTopbarClick = (e: ReactMouseEvent<HTMLDivElement>) => {
-		// 只吞掉拖拽松手后紧跟的那一次 click（600ms 内），不做一段时间的全局点击封锁
-		const at = suppressClickAtRef.current;
-		if (!at) return;
-		suppressClickAtRef.current = 0;
-		e.preventDefault();
-		e.stopPropagation();
-	};
-	useEffect(() => {
-		const flow = flowRef.current;
-		if (!flow) return;
-		const kids = dragKids(flow);
-		const items = keptVisualRef.current;
-		for (const [index, el] of kids.entries()) {
-			const entry = items[index]?.entry;
-			if (entry) el.dataset.uiId = entry.id;
-		}
-		return () => {
-			for (const el of kids) delete el.dataset.uiId;
-		};
-	}, [dragTagKey]);
-	useLayoutEffect(measure, [measureKey]); // eslint-disable-line react-hooks/exhaustive-deps
-	useEffect(() => {
-		const flow = flowRef.current;
-		if (!flow || typeof ResizeObserver === "undefined") return;
-		const ro = new ResizeObserver(() => measure());
-		ro.observe(flow);
-		return () => ro.disconnect();
-	}, [measureKey]); // eslint-disable-line react-hooks/exhaustive-deps
-	const segStart = flowKeptItems.filter((it) => zoneOf(it) === "start");
-	const segCenter = flowKeptItems.filter((it) => zoneOf(it) === "center");
-	const segEnd = flowKeptItems.filter((it) => zoneOf(it) === "end");
 	const droppedEntries = flowItems.filter((it) => droppedIds.has(it.id) && it.entry).map((it) => it.entry!);
 	const slotRank = new Map<string, number>();
 	[...(uiPrimary ?? []), ...(uiOverflow ?? [])].forEach((e, i) => {
@@ -1576,7 +1122,12 @@ export function TopBar({
 						setUpdateOpen(false);
 					}}
 					onCheckNpm={() => appSend({ type: "check_update" })}
-					onCheckAll={() => appSend({ type: "check_updates_all", force: true })}
+					onCheckAll={() => {
+						appSend({ type: "check_updates_all", force: true });
+						if (inDesktopShell && desktopUpdater.state?.mode === "auto") {
+							void desktopUpdater.check({ manual: true });
+						}
+					}}
 				/>
 			)}
 			{browserPanelOpen &&

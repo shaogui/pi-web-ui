@@ -127,7 +127,7 @@ describe("Canvas & Picker 事件隔离与关闭防护", () => {
 		expect(parentWheel).not.toHaveBeenCalled();
 	});
 
-	it("DirectoryBrowser mode=project: 点击'创建并打开'时，若未传 onCreateProject 应自动兜底 make_dir 并回调 onSelectDirectory", () => {
+	it("DirectoryBrowser mode=project: 点击'创建并打开'时，若未传 onCreateProject 应自动兜底 make_dir 并回调 onSelectDirectory", async () => {
 		const sentMessages: any[] = [];
 		setAppSend((msg) => {
 			sentMessages.push(msg);
@@ -174,25 +174,41 @@ describe("Canvas & Picker 事件隔离与关闭防护", () => {
 			input.dispatchEvent(new Event("input", { bubbles: true }));
 		});
 
-		const createBtn = document.body.querySelector(".cwd-newrow .primary") as HTMLButtonElement;
-		expect(createBtn).toBeTruthy();
-		act(() => {
-			createBtn.click();
+		const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+			const body = JSON.parse(String(init?.body ?? "{}"));
+			return new Response(JSON.stringify({ ok: true, path: body.path, name: "new-child-project" }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			});
 		});
+		vi.stubGlobal("fetch", fetchMock);
+		try {
+			const createBtn = document.body.querySelector(".cwd-newrow .primary") as HTMLButtonElement;
+			expect(createBtn).toBeTruthy();
+			await act(async () => {
+				createBtn.click();
+				await Promise.resolve();
+			});
 
-		expect(sentMessages).toEqual([
-			{
-				type: "make_dir",
-				path: "/workspace/my-app/new-child-project",
-			},
-		]);
-		expect(onSelectDirectory).toHaveBeenCalledWith("/workspace/my-app/new-child-project");
-		expect(onClose).toHaveBeenCalledTimes(1);
-
-		setAppSend(null);
+			expect(fetchMock).toHaveBeenCalledWith(
+				expect.stringContaining("/api/fs/mkdir"),
+				expect.objectContaining({
+					method: "POST",
+					body: expect.stringContaining("/workspace/my-app/new-child-project"),
+				}),
+			);
+			expect(sentMessages).toContainEqual({
+				type: "complete_path",
+				path: "/workspace/my-app/",
+			});
+			expect(onClose).not.toHaveBeenCalled();
+		} finally {
+			vi.unstubAllGlobals();
+			setAppSend(null);
+		}
 	});
 
-	it("DirectoryBrowser mode=project: 传入 onCreateProject 时优先由其接管创建与打开", () => {
+	it("DirectoryBrowser mode=project: 新建文件夹后停留在面板并可点击确定选定", async () => {
 		const onCreateProject = vi.fn();
 		const onSelectDirectory = vi.fn();
 		const onClose = vi.fn();
@@ -233,13 +249,33 @@ describe("Canvas & Picker 事件隔离与关闭防护", () => {
 			input.dispatchEvent(new Event("input", { bubbles: true }));
 		});
 
-		const createBtn = document.body.querySelector(".cwd-newrow .primary") as HTMLButtonElement;
-		act(() => {
-			createBtn.click();
-		});
+		const fetchMock = vi.fn(
+			async () =>
+				new Response(JSON.stringify({ ok: true, path: "E:/t/c", name: "c" }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+		);
+		vi.stubGlobal("fetch", fetchMock);
+		try {
+			const createBtn = document.body.querySelector(".cwd-newrow .primary") as HTMLButtonElement;
+			await act(async () => {
+				createBtn.click();
+				await Promise.resolve();
+			});
 
-		expect(onCreateProject).toHaveBeenCalledWith("E:/t/c");
-		expect(onClose).toHaveBeenCalledTimes(1);
+			expect(fetchMock).toHaveBeenCalledWith(
+				expect.stringContaining("/api/fs/mkdir"),
+				expect.objectContaining({
+					method: "POST",
+					body: expect.stringContaining("E:/t/c"),
+				}),
+			);
+			expect(onClose).not.toHaveBeenCalled();
+			expect(onCreateProject).not.toHaveBeenCalled();
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 
 	it("DirectoryBrowser: 在 MACHINE_ROOT 机器根下新建按钮应为 aria-disabled 且有原因提示", () => {
@@ -280,7 +316,7 @@ describe("Canvas & Picker 事件隔离与关闭防护", () => {
 		expect(document.body.querySelector(".cwd-newrow input")).toBeNull();
 	});
 
-	it("CanvasStudio: 节点通过 ProjectPicker '创建并打开' 时应向服务端发送 make_dir 消息", () => {
+	it("CanvasStudio: 节点通过 ProjectPicker '创建并打开' 时应向服务端发送 make_dir 消息", async () => {
 		const sentMessages: any[] = [];
 		const mockSend = vi.fn((msg) => {
 			sentMessages.push(msg);
@@ -336,15 +372,32 @@ describe("Canvas & Picker 事件隔离与关闭防护", () => {
 			input.dispatchEvent(new Event("input", { bubbles: true }));
 		});
 
-		const createBtn = document.body.querySelector(".cwd-newrow .primary") as HTMLButtonElement;
-		expect(createBtn).toBeTruthy();
-		act(() => {
-			createBtn.click();
-		});
+		const fetchMock = vi.fn(
+			async () =>
+				new Response(JSON.stringify({ ok: true, path: "E:/t/c", name: "c" }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+		);
+		vi.stubGlobal("fetch", fetchMock);
+		try {
+			const createBtn = document.body.querySelector(".cwd-newrow .primary") as HTMLButtonElement;
+			expect(createBtn).toBeTruthy();
+			await act(async () => {
+				createBtn.click();
+				await Promise.resolve();
+			});
 
-		const makeDirMsg = sentMessages.find((m) => m.type === "make_dir");
-		expect(makeDirMsg).toBeTruthy();
-		expect(makeDirMsg.path).toBe("E:/t/c");
+			expect(fetchMock).toHaveBeenCalledWith(
+				expect.stringContaining("/api/fs/mkdir"),
+				expect.objectContaining({
+					method: "POST",
+					body: expect.stringContaining("E:/t/c"),
+				}),
+			);
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 
 	it("DirectoryBrowser: 常用跳转行按快照渲染 此电脑/用户/桌面，点击跳转到对应目录", () => {

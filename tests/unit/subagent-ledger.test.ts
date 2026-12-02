@@ -234,4 +234,24 @@ describe("终态单调与已通知（issues #981 / #964）", () => {
 		expect(reopened.read("exec-abc")?.notifiedAt).toBe(4242);
 		rmSync(dir, { recursive: true, force: true });
 	});
+
+	it("投递失败不写 notifiedAt，改记 notifyError 与次数（#1043）", async () => {
+		const dir = dataDir();
+		const ledger = new SubagentLedger(dir, { now: () => 777 });
+		ledger.upsert(record({ state: "done" }));
+		ledger.markNotifyFailed("exec-abc", "conversation parent cannot accept a note in phase retired");
+		await ledger.flush();
+		const failed = ledger.read("exec-abc");
+		expect(failed?.notifiedAt).toBeUndefined();
+		expect(failed?.notifyAttempts).toBe(1);
+		expect(failed?.notifyError).toContain("phase retired");
+		// 后来真的送进去了：提交点补写 notifiedAt，失败原因清掉。
+		ledger.markNotified("exec-abc");
+		await ledger.flush();
+		expect(ledger.read("exec-abc")).toMatchObject({ notifiedAt: 777, notifyError: undefined });
+		const reopened = new SubagentLedger(dir);
+		await reopened.ready();
+		expect(reopened.read("exec-abc")?.notifyAttempts).toBe(1);
+		rmSync(dir, { recursive: true, force: true });
+	});
 });

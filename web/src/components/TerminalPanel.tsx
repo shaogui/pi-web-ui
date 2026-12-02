@@ -1,4 +1,5 @@
 import {
+	useCallback,
 	useEffect,
 	useMemo,
 	useRef,
@@ -15,6 +16,7 @@ import {
 	FiCornerUpLeft,
 	FiEdit2,
 	FiMenu,
+	FiMove,
 	FiPlay,
 	FiPlus,
 	FiRefreshCw,
@@ -31,9 +33,15 @@ import { appSend } from "../app-globals";
 import type { TerminalOwnerKind } from "../terminal-bridge";
 import { buildTerminalQuote } from "../terminal-quote";
 import { composeToComposer, focusComposer } from "../composer-bridge";
-
-const tabKey = (t: TerminalMeta) =>
-	JSON.stringify([t.ownerKind ?? "client", t.ownerKind === "conversation" ? t.conversationId : "", t.id]);
+import { saveTerminalDockPrefs, useTerminalDock, type TerminalDockSide } from "../terminal-dock";
+import {
+	groupTerminalTabs,
+	moveTerminalTab,
+	normalizeTerminalTabOrder,
+	orderTerminalTabs,
+	terminalTabKey,
+} from "../terminal-tabs";
+import { TerminalDockControls } from "./TerminalDockControls";
 import type { UiSlotEntry } from "../ui-slots";
 import { renderMergedToolbar, renderSlotToolbar } from "../slot-toolbar";
 export { renderSlotToolbar };
@@ -58,6 +66,8 @@ interface TerminalPanelProps {
 	onToggleCollapse?: () => void;
 	/** 头部 ✕ = 隐藏面板（终端会话继续跑）；杀终端只走每个 tab 自己的 ✕。必传：否则右上角会变成一个点了没反应的按钮。 */
 	onHide: () => void;
+	dockSide?: TerminalDockSide;
+	onDockSideChange?: (side: TerminalDockSide) => void;
 }
 
 interface Draft {
@@ -118,6 +128,8 @@ export function TerminalPanel({
 	collapsed = false,
 	onToggleCollapse,
 	onHide,
+	dockSide = "bottom",
+	onDockSideChange,
 }: TerminalPanelProps) {
 	const activeConversationId = allChat.activeConversationId || allChat.state?.conversationId || "";
 	const shellTerminals = useMemo(
@@ -131,7 +143,21 @@ export function TerminalPanel({
 	);
 	const chat = { ...allChat, terminals: shellTerminals };
 	const t = useT();
-	const [activeId, setActiveId] = useState<string | null>(null);
+	const terminalDock = useTerminalDock();
+	const activeId = terminalDock.activeTerminal ?? null;
+	const setActiveId = useCallback((key: string | null) => {
+		saveTerminalDockPrefs({ activeTerminal: key ?? undefined });
+	}, []);
+	const orderedTabs = useMemo(
+		() =>
+			groupTerminalTabs(
+				orderTerminalTabs(
+					chat.terminals.map((tab) => ({ ...tab, key: terminalTabKey(tab) })),
+					terminalDock.terminalTabOrder,
+				),
+			),
+		[chat.terminals, terminalDock.terminalTabOrder],
+	);
 	const [cmdRailOpen, setCmdRailOpen] = useState<boolean>(() => !isNarrowViewport() && readRailOpen());
 	const [railWidth, setRailWidth] = useState<number>(readRailWidth);
 	const [railDragging, setRailDragging] = useState(false);
@@ -145,20 +171,33 @@ export function TerminalPanel({
 	const [renamingTab, setRenamingTab] = useState<string | null>(null);
 	const [renameDraft, setRenameDraft] = useState("");
 	const [termMenu, setTermMenu] = useState<TerminalMenuState | null>(null);
+	const [tabDrag, setTabDrag] = useState<{ from: string; to: string; after: boolean } | null>(null);
 
 	useEffect(() => {
-		if (chat.terminals.length === 0) setActiveId(null);
-		else if (!chat.terminals.some((t) => tabKey(t) === activeId)) {
-			setActiveId(tabKey(chat.terminals[chat.terminals.length - 1]));
+		const allKeys = allChat.terminals.filter((tab) => !tab.nativeCli).map((tab) => ({ key: terminalTabKey(tab) }));
+		const order = normalizeTerminalTabOrder(terminalDock.terminalTabOrder, allKeys);
+		const currentOrder = terminalDock.terminalTabOrder;
+		if (order.length !== currentOrder.length || order.some((key, index) => key !== currentOrder[index])) {
+			saveTerminalDockPrefs({ terminalTabOrder: order });
 		}
-	}, [chat.terminals, activeId]);
+		const visibleKeys = orderedTabs.map((tab) => tab.key);
+		if (visibleKeys.length === 0) {
+			if (activeId) setActiveId(null);
+		} else if (!activeId || !visibleKeys.includes(activeId)) {
+			setActiveId(visibleKeys[visibleKeys.length - 1] ?? null);
+		}
+		const active = orderedTabs.find((tab) => terminalTabKey(tab) === activeId);
+		if (active?.agentBash) setAiBashOpen(true);
+	}, [allChat.terminals, orderedTabs, terminalDock.terminalTabOrder, activeId, setActiveId]);
 
 	useEffect(() => {
-		if (chat.terminalActiveId) {
-			const tab = chat.terminals.find((t) => t.id === chat.terminalActiveId && (t.ownerKind ?? "client") === "client");
-			if (tab) setActiveId(tabKey(tab));
-		}
-	}, [chat.terminalActiveId]);
+		const selectedId = chat.terminalActiveId;
+		if (!selectedId) return;
+		const current = chat.terminals.find((tab) => terminalTabKey(tab) === activeId);
+		if (current?.id === selectedId) return;
+		const matches = chat.terminals.filter((tab) => tab.id === selectedId);
+		if (matches.length === 1) setActiveId(terminalTabKey(matches[0]));
+	}, [chat.terminalActiveId, chat.terminals, activeId, setActiveId]);
 
 	useEffect(() => {
 		// 窄屏命令栏是临时抽屉（盖住终端），不写回桌面上的“常驻”偏好。
@@ -227,8 +266,8 @@ export function TerminalPanel({
 		};
 	}, []);
 
-	const userTabs = chat.terminals.filter((t) => !t.agentBash);
-	const agentTabs = chat.terminals.filter((t) => t.agentBash);
+	const userTabs = orderedTabs.filter((t) => !t.agentBash);
+	const agentTabs = orderedTabs.filter((t) => t.agentBash);
 
 	const openTab = (
 		meta: Omit<TerminalMeta, "running" | "exitCode" | "id" | "conversationId" | "cols" | "rows"> &
@@ -246,7 +285,8 @@ export function TerminalPanel({
 			running: true,
 			exitCode: null,
 		});
-		setActiveId(JSON.stringify(["client", "", id]));
+		setActiveId(terminalTabKey({ id, ownerKind: "client", conversationId }));
+		terminal.select(id);
 		dismissRailOnNarrow();
 	};
 
@@ -262,7 +302,8 @@ export function TerminalPanel({
 		const existing = chat.terminals.find((t) => t.title === title && (t.ownerKind ?? "client") === "client");
 		if (existing) {
 			terminal.restart(existing.id);
-			setActiveId(tabKey(existing));
+			setActiveId(terminalTabKey(existing));
+			terminal.select(existing.id);
 			appSend({
 				type: "run_command",
 				terminalId: existing.id,
@@ -277,7 +318,7 @@ export function TerminalPanel({
 	};
 
 	const closeTab = (key: string) => {
-		const tab = chat.terminals.find((item) => tabKey(item) === key);
+		const tab = chat.terminals.find((item) => terminalTabKey(item) === key);
 		if (!tab) return;
 		appSend({
 			type: "terminal_kill",
@@ -286,7 +327,14 @@ export function TerminalPanel({
 			ownerKind: tab.ownerKind ?? "client",
 		});
 		terminal.close(tab.id, tab.ownerKind ?? "client", tab.conversationId);
-		if (activeId === key) setActiveId(null);
+		if (activeId === key) {
+			const order = orderedTabs.map((item) => terminalTabKey(item));
+			const remaining = order.filter((item) => item !== key);
+			const nextKey = remaining[Math.min(order.indexOf(key), remaining.length - 1)] ?? null;
+			setActiveId(nextKey);
+			const next = chat.terminals.find((item) => terminalTabKey(item) === nextKey);
+			if (next) terminal.select(next.id);
+		}
 	};
 
 	/** 输出区右键「引用到输入框」：有选中就用选中，没选中就用当前屏幕（视口）那段输出。 */
@@ -343,14 +391,57 @@ export function TerminalPanel({
 		if (id === "reference") referenceTerminalTab(target.tab);
 		else if (id === "rename") {
 			setRenameDraft(target.tab.title);
-			setRenamingTab(tabKey(target.tab));
-		} else if (id === "close") closeTab(tabKey(target.tab));
+			setRenamingTab(terminalTabKey(target.tab));
+		} else if (id === "close") closeTab(terminalTabKey(target.tab));
+	};
+
+	const onTabDragDown = (event: ReactPointerEvent<HTMLButtonElement>, from: string) => {
+		if (event.button !== 0) return;
+		event.preventDefault();
+		event.stopPropagation();
+		const handle = event.currentTarget;
+		handle.setPointerCapture(event.pointerId);
+		document.body.classList.add("terminal-tab-dragging");
+		let latest: { from: string; to: string; after: boolean } | null = null;
+		const move = (pointer: PointerEvent) => {
+			const target = document
+				.elementFromPoint(pointer.clientX, pointer.clientY)
+				?.closest<HTMLElement>("[data-terminal-tab-key]");
+			const to = target?.dataset.terminalTabKey;
+			if (!to || to === from) {
+				latest = null;
+				setTabDrag(null);
+				return;
+			}
+			const rect = target.getBoundingClientRect();
+			latest = { from, to, after: pointer.clientX > rect.left + rect.width / 2 };
+			setTabDrag(latest);
+		};
+		const finish = (pointer?: PointerEvent) => {
+			handle.removeEventListener("pointermove", move);
+			handle.removeEventListener("pointerup", finish);
+			handle.removeEventListener("pointercancel", finish);
+			document.body.classList.remove("terminal-tab-dragging");
+			setTabDrag(null);
+			if (!latest || pointer?.type === "pointercancel") return;
+			const order = normalizeTerminalTabOrder(
+				terminalDock.terminalTabOrder,
+				allChat.terminals.filter((tab) => !tab.nativeCli).map((tab) => ({ key: terminalTabKey(tab) })),
+			);
+			saveTerminalDockPrefs({ terminalTabOrder: moveTerminalTab(order, latest.from, latest.to, latest.after) });
+		};
+		handle.addEventListener("pointermove", move);
+		handle.addEventListener("pointerup", finish);
+		handle.addEventListener("pointercancel", finish);
 	};
 
 	const renderTab = (tab: TerminalMeta) => (
 		<div
-			key={tabKey(tab)}
-			className={`term-tab ${tabKey(tab) === activeId ? "active" : ""}`}
+			key={terminalTabKey(tab)}
+			className={`term-tab ${terminalTabKey(tab) === activeId ? "active" : ""}${
+				tabDrag?.to === terminalTabKey(tab) ? (tabDrag.after ? " drop-after" : " drop-before") : ""
+			}`}
+			data-terminal-tab-key={terminalTabKey(tab)}
 			onContextMenu={(e) => {
 				// 重命名输入框里右键还是走系统菜单（复制 / 粘贴文本）
 				if (e.target instanceof Element && e.target.closest("input, textarea")) return;
@@ -361,17 +452,27 @@ export function TerminalPanel({
 		>
 			<button
 				type="button"
+				className="term-tab-grip"
+				title={t("termTabDragTip")}
+				aria-label={t("termTabDragTip")}
+				onPointerDown={(event) => onTabDragDown(event, terminalTabKey(tab))}
+			>
+				<FiMove />
+			</button>
+			<button
+				type="button"
 				className="term-tab-main"
 				title={`${tab.cwd}${tab.command ? `\n> ${tab.command.command}` : ""}`}
 				onClick={() => {
 					if (renamingTab) return;
-					setActiveId(tabKey(tab));
+					setActiveId(terminalTabKey(tab));
+					terminal.select(tab.id);
 					dismissRailOnNarrow();
 				}}
 			>
 				<span className={`term-tab-dot ${tab.running ? "run" : "exit"}`} />
 				<span className="term-tab-title">
-					{renamingTab === tabKey(tab) ? (
+					{renamingTab === terminalTabKey(tab) ? (
 						<input
 							autoFocus
 							className="term-tab-rename-input"
@@ -417,12 +518,17 @@ export function TerminalPanel({
 				onClick={(e) => {
 					e.stopPropagation();
 					setRenameDraft(tab.title);
-					setRenamingTab(tabKey(tab));
+					setRenamingTab(terminalTabKey(tab));
 				}}
 			>
 				<FiEdit2 />
 			</button>
-			<button type="button" className="term-tab-close" title={t("closeTerminal")} onClick={() => closeTab(tabKey(tab))}>
+			<button
+				type="button"
+				className="term-tab-close"
+				title={t("closeTerminal")}
+				onClick={() => closeTab(terminalTabKey(tab))}
+			>
 				<FiX />
 			</button>
 		</div>
@@ -496,7 +602,10 @@ export function TerminalPanel({
 				type="button"
 				className="panel-refresh"
 				title={termLabel("host:term-cmd-refresh", t("rerun"))}
-				onClick={() => appSend({ type: "list_commands" })}
+				onClick={() => {
+					appSend({ type: "list_commands" });
+					appSend({ type: "project_scripts" });
+				}}
 			>
 				<FiRefreshCw />
 			</button>
@@ -524,6 +633,16 @@ export function TerminalPanel({
 	};
 
 	const runningCount = chat.terminals.filter((item) => item.running).length;
+
+	const projectScriptEntries = useMemo(() => Object.entries(chat.projectScripts?.scripts ?? {}), [chat.projectScripts]);
+	const projectExtraCommands = useMemo(() => chat.projectScripts?.extraCommands ?? [], [chat.projectScripts]);
+	const projectPm = chat.projectScripts?.packageManager ?? "npm";
+	const formatPkgRun = (name: string) => (projectPm === "yarn" ? `yarn ${name}` : `${projectPm} run ${name}`);
+
+	useEffect(() => {
+		if (!cmdRailOpen) return;
+		appSend({ type: "project_scripts" });
+	}, [cmdRailOpen, chat.state?.cwd]);
 
 	const commandsBody = editing ? (
 		<div className="cmd-form">
@@ -580,7 +699,9 @@ export function TerminalPanel({
 		</div>
 	) : (
 		<>
-			{chat.commands.length === 0 && <div className="panel-empty">{t("noCommands")}</div>}
+			{chat.commands.length === 0 && projectScriptEntries.length === 0 && projectExtraCommands.length === 0 && (
+				<div className="panel-empty">{t("noCommands")}</div>
+			)}
 			{chat.commands.map((c, i) => (
 				<div key={i} className="cmd-item">
 					<button type="button" className="cmd-run" title={t("clickToRun")} onClick={() => runCommand(c)}>
@@ -604,6 +725,50 @@ export function TerminalPanel({
 					</button>
 				</div>
 			))}
+			{(projectScriptEntries.length > 0 || projectExtraCommands.length > 0) && (
+				<>
+					<div className="bg-task-kicker" style={{ padding: "8px 10px 4px" }}>
+						<span>{t("bgTaskQuickStart")}</span>
+					</div>
+					{projectScriptEntries.map(([name, cmd]) => {
+						const fullCmd = formatPkgRun(name);
+						const def: CommandDef = {
+							name: fullCmd,
+							command: fullCmd,
+							...(chat.projectScripts?.cwd ? { cwd: chat.projectScripts.cwd } : {}),
+						};
+						return (
+							<div key={`script:${name}`} className="cmd-item" title={cmd}>
+								<button type="button" className="cmd-run" title={t("clickToRun")} onClick={() => runCommand(def)}>
+									<FiPlay />
+								</button>
+								<button type="button" className="cmd-main" title={cmd} onClick={() => runCommand(def)}>
+									<span className="cmd-name">{fullCmd}</span>
+									<span className="cmd-command">{cmd}</span>
+								</button>
+							</div>
+						);
+					})}
+					{projectExtraCommands.map((item) => {
+						const def: CommandDef = {
+							name: item.command,
+							command: item.command,
+							...(chat.projectScripts?.cwd ? { cwd: chat.projectScripts.cwd } : {}),
+						};
+						return (
+							<div key={`extra:${item.source ?? ""}:${item.name}`} className="cmd-item" title={item.command}>
+								<button type="button" className="cmd-run" title={t("clickToRun")} onClick={() => runCommand(def)}>
+									<FiPlay />
+								</button>
+								<button type="button" className="cmd-main" title={item.command} onClick={() => runCommand(def)}>
+									<span className="cmd-name">{item.command}</span>
+									{item.description ? <span className="cmd-command">{item.description}</span> : null}
+								</button>
+							</div>
+						);
+					})}
+				</>
+			)}
 		</>
 	);
 
@@ -663,6 +828,7 @@ export function TerminalPanel({
 						<div className="td-sep" />
 						{renderMergedToolbar(termZone(["host:term-tab-new"], true), termHostNodes, onUiAction)}
 						<div className="td-actions">
+							{onDockSideChange && <TerminalDockControls side={dockSide} onSideChange={onDockSideChange} />}
 							{runningCount > 0 && (
 								<span className="td-badge">
 									<span className="td-tab-dot run" />
@@ -701,7 +867,7 @@ export function TerminalPanel({
 						) : (
 							chat.terminals.map((tab) => (
 								<TermXterm
-									key={tabKey(tab)}
+									key={terminalTabKey(tab)}
 									ownerKind={tab.ownerKind ?? "client"}
 									conversationId={tab.conversationId}
 									terminalId={tab.id}
@@ -709,7 +875,7 @@ export function TerminalPanel({
 									cwd={tab.cwd}
 									title={tab.title}
 									agentBash={tab.agentBash}
-									active={tabKey(tab) === activeId}
+									active={terminalTabKey(tab) === activeId}
 									running={tab.running}
 									exitCode={tab.exitCode}
 									register={terminal.register}

@@ -10,9 +10,10 @@ import { LeftPanel } from "../../web/src/components/LeftPanel.js";
 import { setAppGlobals } from "../../web/src/app-globals.js";
 import { clearAllUnread, markConversationUnread } from "../../web/src/unread-conversations.js";
 import { conversationOrder, recordUserPrompt } from "../../web/src/conversation-order.js";
+import { readStylesCss } from "./helpers/styles-css.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const CSS = readFileSync(join(ROOT, "web/src/styles.css"), "utf8");
+const CSS = readStylesCss(join(ROOT, "web/src/styles.css"));
 const BOTS_CSS = readFileSync(join(ROOT, "web/src/components/agent-bots.css"), "utf8");
 
 let root: Root | null = null;
@@ -89,6 +90,13 @@ describe("左栏会话位置与纯背景高亮守卫", () => {
 		expect(toggle).toContain("var(--lp-title-pad,");
 		expect(toggle).toContain("var(--lp-title-gap,");
 	});
+	it("子代理只通过常显数量徽章折叠，不再有箭头或连接线", () => {
+		expect(CSS).not.toContain(".lp-tree-caret");
+		expect(CSS).not.toContain(".lp-row.lp-has-kids::before");
+		expect(CSS).not.toContain(".lp-row.lp-sub::before");
+		expect(CSS).toMatch(/\.subagents-toggle-badge\s*\{[^}]*cursor:\s*pointer/);
+	});
+
 	it("项目头激活态采用蓝色系背景且无边框线/无内阴影边框", () => {
 		const match = CSS.match(/\.lp-project-head-row\.active[\s\S]*?\{([^}]*)\}/);
 		expect(match).toBeTruthy();
@@ -200,7 +208,7 @@ describe("左栏会话位置与纯背景高亮守卫", () => {
 		expect(badges[0].textContent).toBe("当前");
 		const currentRow = badges[0].closest(".lp-tree-session-item")!;
 		expect(currentRow.classList.contains("active")).toBe(true);
-		expect(currentRow.querySelector(".conv-title-text")?.previousElementSibling).toBe(badges[0]);
+		expect(currentRow.querySelector(".conv-current-badge")).toBe(badges[0]);
 		expect(currentRow.querySelector(".conv-title-text")?.textContent).toBe("正在查看的对话");
 		expect(currentRow.querySelector(".conv-meta-zone .conv-time")).toBeTruthy();
 		expect(currentRow.querySelector(".conv-meta-zone .conv-current-badge")).toBeNull();
@@ -377,12 +385,12 @@ describe("左栏会话位置与纯背景高亮守卫", () => {
 		expect(badge).toBeTruthy();
 		expect(badge?.textContent).toContain("临时");
 
-		expect(badge?.closest(".conv-meta-zone")).toBeTruthy();
+		expect(badge?.closest(".conv-tags-row")).toBeTruthy();
 		expect(container.querySelector(".conv-title-text .ephemeral-badge")).toBeNull();
 
 		const pin = container.querySelector(".pin-badge");
 		expect(pin).toBeTruthy();
-		expect(pin?.closest(".conv-meta-zone")).toBeTruthy();
+		expect(pin?.closest(".conv-tags-row")).toBeTruthy();
 		expect(container.querySelector(".conv-title-text .pin-badge")).toBeNull();
 	});
 

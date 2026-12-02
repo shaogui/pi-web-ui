@@ -90,5 +90,8 @@
 	"canvas.runtime.error.duplicateNode": "Duplicate canvas node id",
 	"canvas.runtime.error.missingEdgeNode": "Canvas edge references a missing node",
 	"canvas.runtime.error.reworkCycle": "Canvas forward cycle requires an explicit rework edge",
-	"canvas.runtime.error.stale": "Canvas has changed; load the latest version and try again"
+	"canvas.runtime.error.stale": "Canvas has changed; load the latest version and try again",
+	"canvas.runtime.action.speechStarted": "Running speech node ({provider})…",
+	"canvas.runtime.action.speechCompleted": "Speech node completed",
+	"canvas.runtime.error.invalidRunInput": "Invalid canvas run input"
 }

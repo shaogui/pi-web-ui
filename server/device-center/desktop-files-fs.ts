@@ -8,15 +8,30 @@ export function desktopFilePaths(home: string, restricted: boolean) {
 		const rest = relative(root, path);
 		return !rest || (!rest.startsWith(".." + sep) && rest !== ".." && !isAbsolute(rest));
 	};
+	const resolvedHome = resolve(home);
+	let realHome: string | undefined;
+	async function getRealHome(): Promise<string> {
+		if (!realHome) realHome = await realpath(resolvedHome);
+		return realHome;
+	}
 	async function source(value: unknown = "") {
 		if (typeof value !== "string" || value.length > 4096 || /[\x00-\x1f]/.test(value) || /^\\\\|^\/\//.test(value))
 			throw new Error("Invalid path");
 		if (value.split(/[\\/]/).includes("..")) throw new Error("Parent traversal is not allowed");
-		const target = resolve(home, value || "."),
-			root = restricted ? await realpath(home) : parse(target).root;
-		if (!within(root, target)) throw new Error("Path is outside the allowed folder");
+		const target = resolve(resolvedHome, value || ".");
+		const canonicalHome = restricted ? await getRealHome() : undefined;
+		const root = canonicalHome ?? parse(target).root;
+		let walkRel: string;
+		if (canonicalHome) {
+			if (within(resolvedHome, target)) walkRel = relative(resolvedHome, target);
+			else if (within(canonicalHome, target)) walkRel = relative(canonicalHome, target);
+			else throw new Error("Path is outside the allowed folder");
+		} else {
+			if (!within(root, target)) throw new Error("Path is outside the allowed folder");
+			walkRel = relative(root, target);
+		}
 		let current = root;
-		for (const part of relative(root, target).split(sep).filter(Boolean)) {
+		for (const part of walkRel.split(sep).filter(Boolean)) {
 			if (process.platform === "win32" && (part.includes(":") || /[. ]$/.test(part))) throw new Error("Invalid path");
 			current = join(current, part);
 			if ((await lstat(current)).isSymbolicLink()) throw new Error("Symbolic links and junctions are not supported");
@@ -42,7 +57,12 @@ export function desktopFilePaths(home: string, restricted: boolean) {
 			} catch {}
 		return result;
 	}
-	return { source, roots, parent: (path: string) => (restricted && path === home ? home : dirname(path)) };
+	return {
+		source,
+		roots,
+		parent: (path: string) =>
+			restricted && (path === resolvedHome || (realHome !== undefined && path === realHome)) ? path : dirname(path),
+	};
 }
 
 export type PublishedFile = { path: string; ino: number; dev: number; directory: boolean };

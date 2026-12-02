@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { BUILTIN_UI_ITEMS } from "../../web/src/ui-slots";
 import { zh, en } from "../../web/src/i18n";
 import { HOST_ICON_NAMES } from "../../web/src/host-icon";
+import { readStylesCss } from "./helpers/styles-css.js";
 
 const STYLES_PATH = fileURLToPath(new URL("../../web/src/styles.css", import.meta.url));
 
@@ -33,7 +33,7 @@ describe("极简沉浸模式 (Zen / Focus Mode)", () => {
 	});
 
 	it("styles.css 包含完整的极简模式类名与隐藏规则", () => {
-		const css = readFileSync(STYLES_PATH, "utf8");
+		const css = readStylesCss(STYLES_PATH);
 		expect(css).toContain(".app.zen-mode .topbar");
 		expect(css).toContain(".app.zen-mode .footer-bar");
 		expect(css).toContain(".app.zen-mode .side-dock");

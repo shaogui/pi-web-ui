@@ -16,7 +16,7 @@ export function makeAskUserQuestionTool(
 		description: "Ask the user 1-3 questions via interactive dialog.",
 		promptSnippet: "clarify ambiguous requirements or confirm a decision with the user",
 		promptGuidelines: [
-			"When requirements are ambiguous, clarify with ask_user_question: 1 to 3 focused questions (prefer 1), 2-4 choices with the recommended option first, each with a concise impact/tradeoff",
+			"When requirements are ambiguous, clarify with ask_user_question: 1 to 3 focused questions (prefer 1), 2-4 choices",
 			"A cancelled question comes back as a tool error — respect it without immediately re-asking",
 		],
 		parameters: Type.Object({
@@ -53,7 +53,7 @@ export function makeAskUserQuestionTool(
 				const q = qs.find((q) => q.id === a.id);
 				const label = a.selected.join(", ");
 				const custom = a.custom?.trim() ? ` (wrote: ${a.custom.trim()})` : "";
-				return `${q?.header ?? q?.id ?? a.id}: ${label || "(no selection)"}${custom}`;
+				return `${q?.id ?? a.id}: ${label || "(no selection)"}${custom}`;
 			});
 			return {
 				content: [{ type: "text", text: lines.join("\n") }],

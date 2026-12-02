@@ -10,7 +10,77 @@ export type ServerFileConfig = {
 	token?: string;
 	allowHosts?: string;
 	allowOrigins?: string;
+	allowMultiInstance?: boolean;
+	engine?: string;
+	sdk?: string;
+	locale?: string;
+	localeBaseUrl?: string;
+	tabs?: string;
+	faviconColor?: string;
+	instanceName?: string;
+	serviceName?: string;
+	shell?: string;
+	bashTimeoutSec?: number;
+	toolTimeoutMs?: number;
+	gitTimeoutMs?: number;
+	healthTimeoutMs?: number;
+	visionTimeoutMs?: number;
+	stallNotifyMs?: number;
+	offlineRowsTtlMs?: number;
+	pathCapture?: boolean;
+	pathCaptureTimeoutMs?: number;
+	historyWindow?: number;
+	maxOpenConversations?: number;
+	maxSubagents?: number;
+	subagentAutoWakeMaxTurns?: number;
+	subagentLedgerMaxRuns?: number;
+	subagentMaxSpawnsPerRun?: number;
+	subagentRecycleMs?: number;
+	toolLazyLoading?: boolean;
+	unattendedApprovalTimeout?: number;
+	uploadRetentionDays?: number;
+	terminalIdleLines?: number;
+	terminalIdleMs?: number;
+	gitExtensionCheck?: boolean;
+	execLookup?: string;
+	loadTiming?: boolean;
+	pluginCatalogInstall?: boolean;
+	pluginCatalogUrl?: string;
+	presetCatalogUrl?: string;
+	presetGh?: string;
+	presetRepo?: string;
+	presetToken?: string;
+	jpushApnsProduction?: boolean;
+	jpushAppKey?: string;
+	jpushMasterSecret?: string;
 };
+
+let activeServerConfig: ServerFileConfig = {};
+
+export function setActiveServerConfig(cfg: ServerFileConfig): void {
+	activeServerConfig = cfg;
+}
+
+export function getActiveServerConfig(): ServerFileConfig {
+	return activeServerConfig;
+}
+
+/**
+ * 统一读取配置项：环境变量（`KEEL_*`）优先级高于配置文件（`server-config.json`），
+ * 方便容器/CI 覆盖，同时日常配置全留在配置文件里。
+ */
+export function resolveConfigEnv(
+	key: keyof ServerFileConfig,
+	envName: string,
+	env: Record<string, string | undefined> = process.env,
+): string | undefined {
+	const fromEnv = env[envName];
+	if (fromEnv !== undefined && fromEnv !== "") return fromEnv;
+	const fromCfg = activeServerConfig[key];
+	if (fromCfg === undefined || fromCfg === null) return undefined;
+	if (typeof fromCfg === "boolean") return fromCfg ? "1" : "0";
+	return String(fromCfg);
+}
 
 /**
  * 口令落盘的两个权限位（POSIX）：文件只给属主读写，数据目录只给属主进入。
@@ -155,6 +225,58 @@ function preserveCorruptFile(file: string, raw: string): string {
 	return name;
 }
 
+const STRING_CFG_KEYS: readonly (keyof ServerFileConfig)[] = [
+	"engine",
+	"sdk",
+	"locale",
+	"localeBaseUrl",
+	"tabs",
+	"faviconColor",
+	"instanceName",
+	"serviceName",
+	"shell",
+	"execLookup",
+	"pluginCatalogUrl",
+	"presetCatalogUrl",
+	"presetGh",
+	"presetRepo",
+	"presetToken",
+	"jpushAppKey",
+	"jpushMasterSecret",
+];
+
+const NUMBER_CFG_KEYS: readonly (keyof ServerFileConfig)[] = [
+	"bashTimeoutSec",
+	"toolTimeoutMs",
+	"gitTimeoutMs",
+	"healthTimeoutMs",
+	"visionTimeoutMs",
+	"stallNotifyMs",
+	"offlineRowsTtlMs",
+	"pathCaptureTimeoutMs",
+	"historyWindow",
+	"maxOpenConversations",
+	"maxSubagents",
+	"subagentAutoWakeMaxTurns",
+	"subagentLedgerMaxRuns",
+	"subagentMaxSpawnsPerRun",
+	"subagentRecycleMs",
+	"unattendedApprovalTimeout",
+	"uploadRetentionDays",
+	"terminalIdleLines",
+	"terminalIdleMs",
+];
+
+const BOOLEAN_CFG_KEYS: readonly (keyof ServerFileConfig)[] = [
+	"allowMultiInstance",
+	"pathCapture",
+	"toolLazyLoading",
+	"gitExtensionCheck",
+	"loadTiming",
+	"pluginCatalogInstall",
+	"jpushApnsProduction",
+];
+
 function normalizeServerFileConfig(parsed: Record<string, unknown>): ServerFileConfig {
 	const out: ServerFileConfig = {};
 	if (typeof parsed.port === "number" && Number.isInteger(parsed.port)) out.port = parsed.port;
@@ -166,6 +288,18 @@ function normalizeServerFileConfig(parsed: Record<string, unknown>): ServerFileC
 	if (typeof parsed.allowOrigins === "string") out.allowOrigins = parsed.allowOrigins;
 	if (Array.isArray(parsed.allowOrigins))
 		out.allowOrigins = parsed.allowOrigins.filter((s) => typeof s === "string").join(",");
+	for (const k of STRING_CFG_KEYS) {
+		const v = parsed[k];
+		if (typeof v === "string" && v.trim()) (out as Record<string, unknown>)[k] = v.trim();
+	}
+	for (const k of NUMBER_CFG_KEYS) {
+		const v = parsed[k];
+		if (typeof v === "number" && Number.isFinite(v)) (out as Record<string, unknown>)[k] = v;
+	}
+	for (const k of BOOLEAN_CFG_KEYS) {
+		const v = parsed[k];
+		if (typeof v === "boolean") (out as Record<string, unknown>)[k] = v;
+	}
 	return out;
 }
 

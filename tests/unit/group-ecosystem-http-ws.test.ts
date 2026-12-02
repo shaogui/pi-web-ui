@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import express from "express";
 import { createServer, type Server } from "node:http";
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
@@ -26,8 +26,9 @@ async function listen(server: Server) {
 	return `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 }
 async function fixture() {
-	const root = await mkdtemp(join(tmpdir(), "group-ecosystem-"));
-	cleanup.push(() => rm(root, { recursive: true, force: true }));
+	const root = await realpath(await mkdtemp(join(tmpdir(), "group-ecosystem-")));
+	// 画布/群组写完就返回，删除时还会撞上未落完的异步写入（Windows 上表现为 ENOTEMPTY），重试几次再放。
+	cleanup.push(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 	const cwd = join(root, "project"),
 		dataDir = join(root, "data");
 	await Promise.all([mkdir(cwd), mkdir(dataDir)]);

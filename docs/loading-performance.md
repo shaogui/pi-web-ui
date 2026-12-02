@@ -72,7 +72,7 @@ fork 基准的旧算法针对预归一化单链重现原固定点传播，不包
 
 ## 第四轮：历史打开分段诊断与分支解析缓存
 
-设置 `PI_WEB_LOAD_TIMING=1` 后重启服务，打开历史对话时服务端控制台输出 `[load-timing]` JSON。默认关闭，关闭时不读时钟、不生成阶段数组。记录 outcome（loaded/reused/stopped/error）、totalMs 及 stages，各阶段 ms 为距离上个标记的增量：
+设置 `KEEL_LOAD_TIMING=1` 后重启服务，打开历史对话时服务端控制台输出 `[load-timing]` JSON。默认关闭，关闭时不读时钟、不生成阶段数组。记录 outcome（loaded/reused/stopped/error）、totalMs 及 stages，各阶段 ms 为距离上个标记的增量：
 
 - `resolve-and-ownership`：路径定位、归属检查和进入读取前的调度等待。
 - `repair` / `sdk-open` / `branch-calibration`：转录修复、SDK 文件打开和分支校准。
@@ -130,9 +130,9 @@ fork 基准的旧算法针对预归一化单链重现原固定点传播，不包
 
 ### 会话驻留与淘汰（issue #943 / #944 / #946 修正）
 
-- **上限不再是无限。** `MAX_OPEN_CONVERSATIONS` 默认 12（`PI_WEB_MAX_OPEN_CONVERSATIONS` 覆盖）。此前是 `Number.POSITIVE_INFINITY`，导致 `makeRoomForConversation` 的 LRU 分支成为死代码：打开的会话永不淘汰，进程 RSS 随「打开过多少个会话」线性增长（实测单份 74MB 转录常驻 ≈ 268MB 堆）。
+- **上限不再是无限。** `MAX_OPEN_CONVERSATIONS` 默认 12（`KEEL_MAX_OPEN_CONVERSATIONS` 覆盖）。此前是 `Number.POSITIVE_INFINITY`，导致 `makeRoomForConversation` 的 LRU 分支成为死代码：打开的会话永不淘汰，进程 RSS 随「打开过多少个会话」线性增长（实测单份 74MB 转录常驻 ≈ 268MB 堆）。
 - **淘汰面放宽。** 不再要求 `viewOnly`：跟你在里面说过话的对话空闲后同样可以收起（转录在磁盘、左栏历史行保留，点一下就回来）；否则「从历史打开过并发过消息」的对话会永久常驻。`retainFinishedConversations` 打开时整段不自动收起。钉住的对话不占名额（`countProjectSlots` 已排除），避免「钉满名额后打不开历史」。
-- **子代理自动回收。** 已结束子代理不再只能手动 dismiss：空闲 ≥ 15 分钟、无流式/压缩/投递/终端/存活后代、任务已结算且结果已交付或消费的，定时（5 分钟一轮，`PI_WEB_SUBAGENT_RECYCLE_MS`）释放 runtime。已持久化的转录与历史行保留。
+- **子代理自动回收。** 已结束子代理不再只能手动 dismiss：空闲 ≥ 15 分钟、无流式/压缩/投递/终端/存活后代、任务已结算且结果已交付或消费的，定时（5 分钟一轮，`KEEL_SUBAGENT_RECYCLE_MS`）释放 runtime。已持久化的转录与历史行保留。
 - **同一转录不再能被并发打开两份。** `switchSession` 在任何 `await` 之前用 `openingSessions`（归一化绝对路径 → 创建 promise）占位；冲突请求等第一份的结果复用，第一份失败则不重复再来一轮。前端在同一行点击上加 1.5s 抑制，避开「切换慢 → 以为没点上 → 再点」。
 - **父链解析去 O((S·C)²)。** `parentExecution` 增加「同一会话直接命中 → 持有会话登记表（`WeakRef`）→ 兜底扫描」三级快路径；`hasLiveSubagentChild` 改为一次算出「有子对话集合」后逐候选查表，不再每个候选全量扫所有会话的所有对话。反向索引在 `bindConversationParent`（唯一绑定入口）维护，对话真正移除时同步 unindex，避免把已 dispose 的 runtime 吊在父对话上。
 - **跨项目切换不再同步全盘扫描项目列表。** `invalidateProjectsCache` 改为标脏：`pushProjects` 先用现有列表渲染，后台重扫完成后补推（stale-while-revalidate）。列表权威数据本就在 `stateStore`，每次推送都会重读。另给「确认不存在的 cwd」加了 10 分钟负缓存，避免每次切换都重新 `access` 已删目录。
@@ -197,7 +197,7 @@ fork 基准的旧算法针对预归一化单链重现原固定点传播，不包
 `switchSession` 里的 `SessionManager.open`（同步 readSync 读完整个转录 + 同步逐行 JSON.parse）改为 `openSessionManagerAsync`：`fs.promises.readFile` 异步读取，逐行解析每约 8 ms 让出一次事件循环，再把解析好的条目交给 SDK 构造。SDK 本身在超大头部时也走这条 `preloadedFileEntries` 构造路径。
 
 - 语义对齐 SDK `loadEntriesFromFile`：空行和坏行跳过，只收真值条目；首条必须是带字符串 id 的 session 头，否则交回 SDK 原路径（空文件初始化、非 pi 会话报错）；文件末尾缺换行时在构造前补 `"\n"`。
-- SDK 构造函数在类型上是 private：按运行时签名调用，构造后核验会话文件、会话 id、条目数；任何一步不符或抛错都回退 `SessionManager.open`。`PI_WEB_ASYNC_SESSION_OPEN=0` 可强制原路径。已核对自带 SDK 1.1.0 与本机全局 1.5.0 的签名相同，两者都走预解析路径（0 次回退），结果与 `SessionManager.open` 一致（条目、叶子、分支、文件副作用）。
+- SDK 构造函数在类型上是 private：按运行时签名调用，构造后核验会话文件、会话 id、条目数；任何一步不符或抛错都回退 `SessionManager.open`。`KEEL_ASYNC_SESSION_OPEN=0` 可强制原路径。已核对自带 SDK 1.1.0 与本机全局 1.5.0 的签名相同，两者都走预解析路径（0 次回退），结果与 `SessionManager.open` 一致（条目、叶子、分支、文件副作用）。
 - 合成 50 MB 转录（`node --import tsx scripts/benchmark-session-open.mjs 50`，3 次中位数）：
 
 |                           | 总耗时 | 事件循环最长停顿 |
@@ -278,6 +278,6 @@ fork 基准的旧算法针对预归一化单链重现原固定点传播，不包
 
 - SDK `openSessionManagerAsync` 仍会完整读 + 解析一遍（打开本来就要拿到全部条目），这段没动。issue #945 的两遍读里，第一遍（打开前修复）现在降级成一遍低内存流式扫描。
 - 健康指纹仍是进程内缓存：**服务重启后第一次**打开老会话仍要走一次流式扫描。要连这一遍也省掉，可以把 `(path, size, mtimeMs) → healthy` 落盘到 `<file>.health.json` 或 stateStore（issue 建议 2），代价是多一份需要失效判定的状态文件 —— 本次没做。
-- 观测：设置 `PI_WEB_LOAD_TIMING=1` 后，`repair` 阶段就是这一步的耗时；`sdk-open` 仍是 SDK 解析。`PreparedTranscript.path` 直接告诉你这次走了 `fast`（扫描 + 尾部）还是 `full`（整份读）。
+- 观测：设置 `KEEL_LOAD_TIMING=1` 后，`repair` 阶段就是这一步的耗时；`sdk-open` 仍是 SDK 解析。`PreparedTranscript.path` 直接告诉你这次走了 `fast`（扫描 + 尾部）还是 `full`（整份读）。
 
 测试：`tests/unit/transcript-scan.test.ts`（400 个随机转录「判定无操作 ⇒ 修复确实不动文件」永不误判；300 个真实形态单链转录必须走快路径；pending / 重复 id / 环 / 分支重排 / 中途 session 头 / 超长行 id 落在行首窗口之外 / 尾部探针与整份算法同结果、窗口放大、空文件与缺文件回退；`PreparedTranscript.path` 证明健康会话走 `fast`、需重排的分支走 `full`）。既有 `transcript-prepare` / `compaction-markers` / `dangling-tools` 单测全绿（语义未变）；111 个本机真实会话文件上，新旧两条路径对「是否改写、追加几条、改写后的字节」完全一致。

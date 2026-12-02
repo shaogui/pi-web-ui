@@ -4,6 +4,7 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	writeFileSync,
 	symlinkSync,
@@ -21,7 +22,7 @@ vi.mock("node:fs/promises", async (importOriginal) => ({
 describe("sandbox repository transactions", () => {
 	let root: string, source: string, data: string;
 	beforeEach(() => {
-		root = mkdtempSync(join(tmpdir(), "sandbox-data-"));
+		root = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-data-")));
 		source = join(root, "source");
 		data = join(root, "data");
 		mkdirSync(source);

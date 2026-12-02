@@ -51,9 +51,9 @@ function setup() {
 		resume: vi.fn(),
 	});
 	const marker = (kind: string) => {
-		const nonce = /PI_WEB_READY_([a-f0-9]{48})/.exec(command)?.[1];
+		const nonce = /KEEL_READY_([a-f0-9]{48})/.exec(command)?.[1];
 		if (!nonce) throw new Error("Missing startup nonce");
-		return `__PI_WEB_${kind}_${nonce}__`;
+		return `__KEEL_${kind}_${nonce}__`;
 	};
 	const output = (text: string) => channel.emit("data", Buffer.from(text));
 	return {
@@ -110,7 +110,7 @@ describe("remote command PTY", () => {
 		const payload = s.channel.write.mock.calls[0][0];
 		expect(payload).toContain("export SECRET=");
 		expect(payload).toContain("touch /tmp/never");
-		expect(payload).toMatch(/\nPI_WEB_END_[a-f0-9]{48}\n$/);
+		expect(payload).toMatch(/\nKEEL_END_[a-f0-9]{48}\n$/);
 		expect(resolved).toBe(false);
 		const start = s.marker("STARTED");
 		s.output(start.slice(0, 17));
@@ -241,7 +241,7 @@ describe("remote command PTY", () => {
 	it("bounds environment/handshake data and validates assignment names before connecting", async () => {
 		const s = setup();
 		await expect(s.launch({ command: { env: { SECRET: "x".repeat(65536) } } })).rejects.toThrow("64 KiB");
-		for (const env of [{ "BAD;id": "x" }, { PI_WEB_BOOTSTRAP_PAYLOAD: "x" }, { SECRET: "x\0" }, { SECRET: "x\r" }])
+		for (const env of [{ "BAD;id": "x" }, { KEEL_BOOTSTRAP_PAYLOAD: "x" }, { SECRET: "x\0" }, { SECRET: "x\r" }])
 			await expect(s.launch({ command: { env } })).rejects.toThrow("Invalid remote environment");
 		await expect(s.launch({ command: { unsetEnv: ["X;id"] } })).rejects.toThrow("environment name");
 		expect(s.client.exec).not.toHaveBeenCalled();

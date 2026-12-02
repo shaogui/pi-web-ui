@@ -76,12 +76,12 @@ describe("plugin-assets 重资产流水线单元测试", () => {
 		expect(candidates).toContain(rawUrls[0]);
 		expect(candidates.some((u) => u.includes("ghfast.top"))).toBe(true);
 
-		process.env.PI_WEB_ASSET_MIRROR = "https://mirror.internal.org";
+		process.env.KEEL_ASSET_MIRROR = "https://mirror.internal.org";
 		const customCandidates = buildAssetCandidateUrls(rawUrls);
 		expect(customCandidates[0]).toBe(
 			"https://mirror.internal.org/https://github.com/foo/bar/releases/download/v1/asset.tar.gz",
 		);
-		delete process.env.PI_WEB_ASSET_MIRROR;
+		delete process.env.KEEL_ASSET_MIRROR;
 	});
 
 	it("getPluginAssetStatus 与 testFile 探测：未就绪为 false，已存在即为 true", () => {

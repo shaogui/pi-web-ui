@@ -1,6 +1,8 @@
 import type { BackgroundPort } from "../../contracts/background.js";
 import { CoreEngineNotReadyError } from "../../contracts/core-engine-errors.js";
 import type { ServerMessage } from "../../protocol.js";
+import { BG_TASK_NOTIFICATION_TYPE } from "../../protocol-background.js";
+import type { NoteStructured } from "../../contracts/session.js";
 import { abortBashCommand } from "./abort-bash.js";
 import type { BashKills } from "./bash-kills.js";
 
@@ -17,7 +19,7 @@ export interface BackgroundHandlersOptions {
 	/** `abortBash` 收尾刷一次快照（老实现两支都刷）。 */
 	flushSnapshot?(): void;
 	/** 中止后把系统说明交回对话：唯一喂轮出口（`TurnRunner` → `feed.ts`）由装配点注入。 */
-	deliverNote?(conversationId: string, text: string): Promise<void>;
+	deliverNote?(conversationId: string, text: string, structured?: NoteStructured): Promise<void>;
 	/** 要中止哪条对话（缺省 = 只有入参能指定）。 */
 	activeConversationId?(): string | undefined;
 }
@@ -32,6 +34,11 @@ export interface BackgroundHandlers {
 	setBackgroundKeep(port: number, keep: boolean): boolean;
 	cleanBackgroundLeftovers(minutesOverride?: number): Promise<number[]>;
 	abortBash(conversationId?: string): Promise<void>;
+	/** 后台任务终态 / 进度：落进原对话的转录（面板从转录派生，notice 帧它看不见）。 */
+	noteStructured(
+		conversationId: string,
+		message: { customType: string; text: string; details?: unknown },
+	): Promise<void>;
 }
 
 /**
@@ -82,6 +89,16 @@ export function createBackgroundHandlers(options: BackgroundHandlersOptions): Ba
 				},
 				conversationId,
 			);
+		},
+
+		// 后台任务状态：正文 + `details.job` 一起落进原对话的转录（与工具回执同一个 customType）。
+		noteStructured: (conversationId, message) => {
+			const deliver = options.deliverNote;
+			if (!deliver) throw new CoreEngineNotReadyError("noteStructured");
+			return deliver(conversationId, message.text, {
+				customType: message.customType || BG_TASK_NOTIFICATION_TYPE,
+				details: message.details,
+			});
 		},
 	};
 }

@@ -1,6 +1,7 @@
 import type { BotToolFace } from "../../packages/keel/src/contracts/bots.js";
 import { getBotExecution, isBotExecutionRegistered } from "./bot-execution.js";
 import { makeDeviceCollabTool } from "./collab-tool.js";
+import { makeBotMemoryTool } from "../bot-memory-tool.js";
 
 /**
  * 设备任务执行的工具面（老实现 `agent-service.ts` 的 `botExecution` 那一支）。
@@ -31,7 +32,16 @@ export function deviceTaskToolFace(input: { clientId: string }): BotToolFace | u
 		},
 		tools() {
 			// 老实现逐字：`...(botExecution ? [makeDeviceCollabTool()] : [])`。
-			return [makeDeviceCollabTool()];
+			// 记忆工具只对**有独立记忆目录**的 Bot 执行注册（普通会话与子代理不共享这份私产）；
+			// 是否真的活跃仍由白名单 `allows()` 裁定（Bot 的 `tools` 里没有 `memory` 就不会被激活）。
+			const memory = capability.memoryRoot
+				? makeBotMemoryTool({
+						root: capability.memoryRoot,
+						botId: capability.bot.id,
+						...(capability.memoryQuota ? { quota: capability.memoryQuota } : {}),
+					})
+				: undefined;
+			return [...(memory ? [memory] : []), makeDeviceCollabTool()];
 		},
 	};
 }

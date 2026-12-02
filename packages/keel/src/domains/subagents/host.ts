@@ -1,6 +1,14 @@
 import type { SettleWakeReason } from "../../subagent-settle.js";
+import type { SubagentEvidenceInput } from "../../subagent-evidence.js";
+import type { LedgerEvent, LedgerRunRecord } from "../../subagent-ledger.js";
 import type { SubagentSpawnExtra } from "../../subagent-security-gate.js";
-import type { SubagentSnapshot, SubagentToolHost } from "../../subagents.js";
+import type {
+	SubagentCompletionRecord,
+	SubagentResumeResult,
+	SubagentSnapshot,
+	SubagentToolHost,
+} from "../../subagents.js";
+import type { QuestionAnswer, UiQuestion } from "../../protocol.js";
 import type { SettleWaitResult, SubagentRegistry } from "./registry.js";
 
 /** 老宿主那串位置参数在这里合成一个对象：漏传任何一项（persist / thinking / isolation / extra）都是静默丢行为。 */
@@ -51,21 +59,47 @@ export interface SubagentHostInput {
 	now: () => number;
 	/** 宿主所绑定的对话：派发缺省父级、`getActiveConversationId` 都只认它。 */
 	selfId?: () => string | undefined;
-}
-
-export class SubagentHostUnsupportedError extends Error {
-	readonly member: string;
-
-	constructor(member: string) {
-		super(`SubagentToolHost member "${member}" is not implemented by the subagents domain host.`);
-		this.name = "SubagentHostUnsupportedError";
-		this.member = member;
-	}
-}
-
-/** 拒绝而不是同步抛：叶子工具在若干回落路径上对返回的 promise 挂 `.catch`，同步抛会绕过它的降级。 */
-function unsupported(member: string): Promise<never> {
-	return Promise.reject(new SubagentHostUnsupportedError(member));
+	/**
+	 * 完成登记（证据对账 + 结算 + 父通知）。**不给就整条成员不存在**：
+	 * 叶子工具的守卫写的是 `if (!host.completeSubagent) throw …`，
+	 * 摆一个会 reject 的桩会让守卫失效、把错误拖到深处才炸（issue #1050）。
+	 */
+	complete?: (
+		convId: string,
+		summary: string,
+		evidence?: SubagentEvidenceInput,
+	) => SubagentCompletionRecord | Promise<SubagentCompletionRecord>;
+	/** 运行账本（只有持久化引擎给得出）；不给 = 工具降级为只看活运行。 */
+	ledger?: {
+		list(opts?: { limit?: number }): Promise<LedgerRunRecord[]>;
+		read(runId: string): Promise<LedgerRunRecord | undefined>;
+		events(runId: string, limit?: number): Promise<LedgerEvent[]>;
+	};
+	/** 运行间交接（走跨对话协作的 send 通道）。 */
+	handoff?: (fromRunId: string, toRunId: string, payload: string) => Promise<void>;
+	/** 续跑（带上下文重派）：只有持久化引擎给得出。 */
+	resume?: (selfId: string, runId: string, message?: string) => Promise<SubagentResumeResult>;
+	/** 移出一行已结束的子代理（状态校验在工具侧，这里只做动作）。 */
+	dismiss?: (
+		convId: string,
+		opts?: { force?: boolean; includePersisted?: boolean },
+	) => Promise<{ ok: boolean; reason?: string }>;
+	/**
+	 * 请示通道（子代理 ⇄ 父对话）：复用跨对话协作的 request/reply/escalate，
+	 * 所以四个成员一起给才有意义——缺一个就等于半条通道。
+	 */
+	consult?: {
+		consultParent(selfId: string, questions: UiQuestion[], signal?: AbortSignal): Promise<unknown>;
+		answerConsult(
+			selfId: string,
+			runId: string,
+			requestId: string,
+			answers?: QuestionAnswer[],
+			message?: string,
+		): unknown;
+		escalateConsult(selfId: string, runId: string, requestId: string): unknown;
+		pending(parentId: string): Array<{ runId: string; requestId: string; questions: UiQuestion[] }>;
+	};
 }
 
 export function createSubagentToolHost(input: SubagentHostInput): SubagentToolHost {
@@ -97,9 +131,11 @@ export function createSubagentToolHost(input: SubagentHostInput): SubagentToolHo
 		};
 	};
 
-	// 观测类成员（pending consults / 请示改投 / 消费标记 / worktree 收尾 / 看门狗 / 语言）刻意留空：
-	// 它们的缺失在叶子工具里都有明确回落（本宿主没有请示通道、不持有 worktree、不算等待预算），
-	// 摆一个会拒绝的桩只会毒化 wait_all 这类已实现的动作；真动作类成员则在下面逐个响亮拒绝。
+	/**
+	 * 没实现的成员**一律不出现**（不是"存在但拒绝"）：叶子工具的守卫都写成
+	 * `if (!host.xxx) throw new Error("… is unavailable.")`，缺席才会走到那条诚实的错误上；
+	 * 桩存在等于把守卫废掉，错误拖到调用深处才炸（issue #1050）。
+	 */
 	return {
 		spawnSubagent: (
 			prompt,
@@ -140,16 +176,41 @@ export function createSubagentToolHost(input: SubagentHostInput): SubagentToolHo
 		listTemplates: () => input.templates(),
 		isTemplateUsable: (name) => input.templates().some((template) => template.name === name),
 		getActiveConversationId: () => input.selfId?.(),
-		completeSubagent: () => unsupported("completeSubagent"),
-		listLedgerRuns: () => unsupported("listLedgerRuns"),
-		getLedgerRun: () => unsupported("getLedgerRun"),
-		getLedgerEvents: () => unsupported("getLedgerEvents"),
-		resumeLedgerRun: () => unsupported("resumeLedgerRun"),
-		consultParent: () => unsupported("consultParent"),
-		answerConsult: () => unsupported("answerConsult"),
-		escalateConsult: () => unsupported("escalateConsult"),
-		handoffSubagent: () => unsupported("handoffSubagent"),
-		dismissSubagent: () => unsupported("dismissSubagent"),
+		...(input.complete
+			? { completeSubagent: (selfId, summary, evidence) => input.complete!(convIdOf(selfId), summary, evidence) }
+			: {}),
+		...(input.ledger
+			? {
+					listLedgerRuns: (opts) => input.ledger!.list(opts),
+					getLedgerRun: (runId) => input.ledger!.read(runId),
+					getLedgerEvents: (runId, limit) => input.ledger!.events(runId, limit),
+				}
+			: {}),
+		...(input.consult
+			? {
+					consultParent: (selfId: string, questions: UiQuestion[], signal?: AbortSignal) =>
+						input.consult!.consultParent(convIdOf(selfId), questions, signal),
+					answerConsult: (
+						selfId: string,
+						runId: string,
+						requestId: string,
+						answers?: QuestionAnswer[],
+						message?: string,
+					) => input.consult!.answerConsult(convIdOf(selfId), runId, requestId, answers, message),
+					escalateConsult: (selfId: string, runId: string, requestId: string) =>
+						input.consult!.escalateConsult(convIdOf(selfId), runId, requestId),
+					getPendingConsults: (parentId: string) => input.consult!.pending(parentId),
+				}
+			: {}),
+		...(input.resume
+			? { resumeLedgerRun: (selfId, runId, message) => input.resume!(convIdOf(selfId), runId, message) }
+			: {}),
+		...(input.dismiss ? { dismissSubagent: (convId, opts) => input.dismiss!(convIdOf(convId), opts) } : {}),
+		handoffSubagent: async (fromRunId, toRunId, payload) => {
+			// 协作通道没接：如实说「不可用」，不假装成功（这是工具契约里的必填成员）。
+			if (!input.handoff) throw new Error("Handoff is unavailable: this host has no collaboration channel.");
+			return input.handoff(fromRunId, toRunId, payload);
+		},
 	};
 }
 

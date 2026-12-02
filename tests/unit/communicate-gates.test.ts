@@ -18,7 +18,7 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 describe("communication catalog", () => {
 	it("has an independent default-on switch and localized help keys", () => {
 		const entry = AGENT_TOOL_CATALOG.find((tool) => tool.name === COMMUNICATE_TOOL_NAME)!;
-		expect(entry).toMatchObject({ group: "subagent", defaultOn: true, dshVisible: false });
+		expect(entry).toMatchObject({ group: "subagent", defaultOn: true });
 		expect(COMMUNICATE_TOOL_NAME).toBe("communicate");
 		expect(entry.descKey).toBe("communicateEnabledDesc");
 		expect(entry.offHintKey).toBe("communicateOffHint");

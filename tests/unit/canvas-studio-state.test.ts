@@ -124,10 +124,10 @@ describe("Studio request and visibility boundaries", () => {
 					status: "idle",
 				},
 				{
-					id: "dsh",
-					title: "DSH",
+					id: "codex",
+					title: "Codex",
 					role: "coder",
-					engine: "dsh",
+					engine: "codex",
 					model: "custom/unlisted",
 					cwd: ".",
 					useWorktree: false,
@@ -144,7 +144,7 @@ describe("Studio request and visibility boundaries", () => {
 			const saved = send.mock.calls.find(([m]) => m.type === "canvas_save")![0];
 			expect(saved.graph.nodes.map((n: CanvasGraph["nodes"][number]) => [n.engine, n.model])).toEqual([
 				["claude", ""],
-				["dsh", "custom/unlisted"],
+				["codex", "custom/unlisted"],
 			]);
 		} finally {
 			vi.useRealTimers();

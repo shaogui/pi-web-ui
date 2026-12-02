@@ -60,15 +60,15 @@ const logs = [];
 const server = spawn(process.execPath, ["--import", "tsx", "server/index.ts"], {
 	env: {
 		...process.env,
-		PI_WEB_PORT: String(port),
-		PI_WEB_DATA_DIR: data,
-		PI_WEB_CWD: work,
+		KEEL_PORT: String(port),
+		KEEL_DATA_DIR: data,
+		KEEL_CWD: work,
 		PI_CODING_AGENT_DIR: agent,
 		PI_CODING_AGENT_SESSION_DIR: join(agent, "sessions"),
-		PI_WEB_TOKEN: "",
-		PI_WEB_LOAD_TIMING: "1",
-		PI_WEB_PLUGIN_CATALOG_URL: "off",
-		PI_WEB_SDK: "bundled",
+		KEEL_TOKEN: "",
+		KEEL_LOAD_TIMING: "1",
+		KEEL_PLUGIN_CATALOG_URL: "off",
+		KEEL_SDK: "bundled",
 	},
 	stdio: ["ignore", "pipe", "pipe"],
 });

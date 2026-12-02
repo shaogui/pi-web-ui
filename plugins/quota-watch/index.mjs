@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { formatBadge, formatHint, providerFromModel, resolveActiveProvider } from "./badge.mjs";
+import { formatBadge, formatHint, providerFromContext, providerFromModel, resolveActiveProvider } from "./badge.mjs";
 import { collectActive, isBalanceSource, toText } from "./providers/index.mjs";
 
 const CACHE_DEFAULT_MINUTES = 5;
@@ -32,6 +32,12 @@ function modelOf(snap) {
 	return String(record.model ?? record.modelId ?? "");
 }
 
+function engineOf(snap) {
+	const record = /** @type {any} */ (snap);
+	if (!record || typeof record !== "object") return "";
+	return String(record.engine ?? "");
+}
+
 /** 空快照：认不出当前供应商时既不出网，也不显示。 */
 function emptySnapshot() {
 	return { providers: [], updatedAt: new Date().toISOString() };
@@ -54,6 +60,7 @@ export default {
 			/** @type {{ id: string, promise: Promise<any> } | null} */
 			inflight: null,
 			model: "",
+			engine: "",
 		};
 
 		const settings = () => host.getSettings?.() ?? {};
@@ -66,21 +73,24 @@ export default {
 			}
 		};
 
-		/** 从宿主读一次当前会话的模型（只在初始 / 切对话时用，别在每个请求里覆写）。 */
-		const readModel = () => {
+		/** 从宿主读一次当前会话的模型和引擎（只在初始 / 切对话时用，别在每个请求里覆写）。 */
+		const readContext = () => {
 			try {
-				return modelOf(host.getActiveConversation?.());
+				const conv = host.getActiveConversation?.();
+				return { model: modelOf(conv), engine: engineOf(conv) };
 			} catch {
-				return "";
+				return { model: "", engine: "" };
 			}
 		};
 
-		/** 当前供应商 id（空 = 这个模型没有对应的额度来源）。 */
+		/** 当前供应商 id（空 = 这个模型/引擎没有对应的额度来源）。 */
 		const activeId = () => {
-			// 只在「还没有模型」时回读宿主：已知的模型以 onClientModelChanged 的广播为准，
-			// 不能用 getActiveConversation() 去覆写它——那个快照可能晚一拍，会把刚切的模型改回去
-			if (!state.model) state.model = readModel();
-			return providerFromModel(state.model);
+			if (!state.model && !state.engine) {
+				const ctx = readContext();
+				state.model = ctx.model;
+				state.engine = ctx.engine;
+			}
+			return providerFromContext(state.model, state.engine);
 		};
 
 		/**
@@ -173,7 +183,8 @@ export default {
 		 * @param {any} snapshot
 		 */
 		function buildPayload(snapshot) {
-			const activeProvider = resolveActiveProvider(state.model, snapshot);
+			const activeProvider =
+				resolveActiveProvider(state.model, snapshot) || providerFromContext(state.model, state.engine);
 			const updatedAt = String(snapshot?.updatedAt ?? "");
 			const parsed = Date.parse(updatedAt);
 			const ttlMs = activeProvider ? ttlMsFor(activeProvider) : BALANCE_TTL_MS;
@@ -209,19 +220,22 @@ export default {
 		const offModel =
 			host.onClientModelChanged?.((snap) => {
 				const model = modelOf(snap);
-				if (!model) return;
+				const engine = engineOf(snap);
+				if (!model && !engine) return;
 				const before = activeId();
-				state.model = model;
-				void refresh(providerFromModel(model) !== before);
+				if (model) state.model = model;
+				if (engine) state.engine = engine;
+				void refresh(providerFromContext(state.model, state.engine) !== before);
 			}) ?? (() => {});
 
 		const offConversation =
 			host.onConversationChanged?.(() => {
 				// 切对话可能换了供应商；这里才是重新读宿主的时机（读到的已是新对话的快照）
-				const before = providerFromModel(state.model);
-				const model = readModel();
-				if (model) state.model = model;
-				if (providerFromModel(state.model) !== before) void refresh(true);
+				const before = providerFromContext(state.model, state.engine);
+				const ctx = readContext();
+				if (ctx.model) state.model = ctx.model;
+				if (ctx.engine) state.engine = ctx.engine;
+				if (providerFromContext(state.model, state.engine) !== before) void refresh(true);
 			}) ?? (() => {});
 
 		const offSettings = host.onSettingsChanged?.(() => {
@@ -238,9 +252,9 @@ export default {
 			label: "订阅额度",
 			description:
 				"Report the remaining quota of the provider serving the user's current model (Claude Code, " +
-				"Codex, DeepSeek or OpenCode): per-window remaining percentage, reset time and account balance, read from local CLI " +
-				"logins. Only that one provider is queried — other subscriptions on this machine are intentionally ignored. " +
-				"Use it before starting long autonomous runs or when the user asks how much quota is left.",
+				"Codex, DeepSeek, OpenCode or Antigravity/agy): per-window remaining percentage, reset time and account balance, " +
+				"read from local CLI logins. Only that one provider is queried — other subscriptions on this machine are " +
+				"intentionally ignored. Use it before starting long autonomous runs or when the user asks how much quota is left.",
 			promptSnippet: "check the remaining quota of the current model's provider",
 			promptGuidelines: [
 				"Call action=status when the user asks about remaining quota, rate limits or reset times",
@@ -264,7 +278,9 @@ export default {
 		});
 
 		// 预热缓存：先拿一次当前模型，再按当前供应商取一次数据（成功则客户端一挂载就能拿到 footer 文本）
-		state.model = readModel();
+		const ctx = readContext();
+		state.model = ctx.model;
+		state.engine = ctx.engine;
 		void refresh(false);
 		host.log?.("info", "[quota-watch] 额度看板已激活（只查当前供应商，底栏走宿主内置槽 host:quota）");
 

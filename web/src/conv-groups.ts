@@ -1,3 +1,4 @@
+import { normalizeSessionPathKey } from "./path-key";
 import type { ConversationSummary } from "./types";
 
 interface ConvGroup {
@@ -45,17 +46,22 @@ export function groupConversations(
 	};
 	const activeConv = list.find((c) => c.id === activeConversationId);
 	const effectiveCwd = activeConv ? groupCwdOf(activeConv) : currentCwd;
+	const effectiveKey = normalizeSessionPathKey(effectiveCwd);
 
-	const byCwd = new Map<string, ConversationSummary[]>();
+	const byCwd = new Map<string, { cwd: string; convs: ConversationSummary[] }>();
 	for (const c of list) {
 		const groupCwd = groupCwdOf(c);
-		const arr = byCwd.get(groupCwd) ?? [];
-		arr.push(c);
-		byCwd.set(groupCwd, arr);
+		const key = normalizeSessionPathKey(groupCwd) || groupCwd;
+		const existing = byCwd.get(key);
+		if (existing) {
+			existing.convs.push(c);
+		} else {
+			byCwd.set(key, { cwd: groupCwd, convs: [c] });
+		}
 	}
-	const groups: ConvGroup[] = [...byCwd.entries()].map(([cwd, convs]) => ({
+	const groups: ConvGroup[] = [...byCwd.entries()].map(([key, { cwd, convs }]) => ({
 		cwd,
-		isCurrent: cwd === effectiveCwd,
+		isCurrent: effectiveKey ? key === effectiveKey : cwd === effectiveCwd,
 		convs,
 	}));
 	groups.sort((a, b) => (a.isCurrent ? -1 : b.isCurrent ? 1 : a.cwd < b.cwd ? -1 : a.cwd > b.cwd ? 1 : 0));

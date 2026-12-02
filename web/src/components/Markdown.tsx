@@ -238,15 +238,31 @@ function PreWithCopy({ children, ...props }: JSX.IntrinsicElements["pre"]) {
 	return <PlainCodeBlock children={children} {...props} />;
 }
 
-function PlainCodeBlock({ children, ...props }: JSX.IntrinsicElements["pre"]) {
+const CODE_LINE_SPLIT_LIMIT = 200;
+
+const PlainCodeBlock = memo(function PlainCodeBlock({ children, ...props }: JSX.IntrinsicElements["pre"]) {
 	const inner =
 		children && typeof children === "object" && "props" in children
 			? (children as { props?: { children?: ReactNode } }).props?.children
 			: children;
+	const rawCode = codeText(children);
+	const lineCount = rawCode ? rawCode.split("\n").length : 1;
+	if (lineCount > CODE_LINE_SPLIT_LIMIT) {
+		return (
+			<div className="codeblock">
+				<div className="codeblock-actions">
+					<RunInTerminalButton code={rawCode} />
+					<CopyButton text={rawCode} />
+				</div>
+				<pre {...props}>
+					<code className="code-line-body code-block-raw">{inner}</code>
+				</pre>
+			</div>
+		);
+	}
 	const lines = splitCodeLines(inner);
 	const multi = lines.length > 1;
 	const numWidth = multi ? `${String(lines.length).length + 1}ch` : undefined;
-	const rawCode = codeText(children);
 	return (
 		<div className="codeblock">
 			<div className="codeblock-actions">
@@ -267,7 +283,7 @@ function PlainCodeBlock({ children, ...props }: JSX.IntrinsicElements["pre"]) {
 			</pre>
 		</div>
 	);
-}
+});
 
 function codeText(children: unknown): string {
 	if (typeof children === "string") return children;

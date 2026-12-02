@@ -191,4 +191,36 @@ describe("searchFiles 目录命中（type=dir）", () => {
 			true,
 		);
 	});
+
+	it('允许工作区内以 ".." 开头的合法文件或目录名', () => {
+		const root = tempRoot();
+		expect(workspacePath(root, "..env")?.rel).toBe("..env");
+		expect(workspacePath(root, "dir/..foo")?.rel).toBe("dir/..foo");
+		expect(workspacePath(root, "..")).toBeNull();
+	});
+
+	it("绝对路径 scope 搜索会遍历该绝对目录并返回带前缀路径", async () => {
+		const cwd = tempRoot();
+		const external = tempRoot();
+		writeFileSync(join(external, "outside-hit.txt"), "ok");
+		const { svc, seen } = makeService(cwd);
+		const wireExternal = external.split(/[\\/]/).join("/");
+		await svc.searchFiles("outside-hit", 203, wireExternal);
+		const res = seen.find((m) => m.type === "search_files_result" && m.reqId === 203) as any;
+		expect(res.ok).toBe(true);
+		expect(res.results.some((r: any) => r.path === `${wireExternal}/outside-hit.txt`)).toBe(true);
+	});
+
+	it("writeFile 无论成功或失败都发出 file_write_result", async () => {
+		const cwd = tempRoot();
+		const { svc, seen } = makeService(cwd);
+		writeFileSync(join(cwd, "ok.txt"), "before");
+		await svc.writeFile("ok.txt", "after");
+		await svc.writeFile("../escape.txt", "nope");
+		const results = seen.filter((m) => m.type === "file_write_result") as any[];
+		expect(results).toEqual([
+			{ type: "file_write_result", path: "ok.txt", ok: true },
+			{ type: "file_write_result", path: "../escape.txt", ok: false, error: expect.any(String) },
+		]);
+	});
 });

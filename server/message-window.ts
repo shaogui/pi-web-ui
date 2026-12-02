@@ -30,7 +30,7 @@ const DEFAULT_CONFIG: MessageWindowConfig = {
 };
 
 export function readMessageWindowConfig(env: NodeJS.ProcessEnv): MessageWindowConfig {
-	const raw = (env.PI_WEB_HISTORY_WINDOW ?? "").trim().toLowerCase();
+	const raw = (env.KEEL_HISTORY_WINDOW ?? "").trim().toLowerCase();
 	if (raw === "0" || raw === "off" || raw === "false" || raw === "no") return OFF_CONFIG;
 	if (raw === "") return DEFAULT_CONFIG;
 	const n = Number(raw);
@@ -61,21 +61,41 @@ export function estimateMessageChars(m: UiMessage): number {
 	return n;
 }
 
+/**
+ * 前端聚类会跳过 `toolResult` / `system`；窗口起点若正好落在这些消息上，
+ * 首屏可能一条可渲染消息都没有（issue #1070 的极端形态：整页都是 toolResult）。
+ * 起点回退到最近的一条可渲染消息，让窗口至少带出它的正文。
+ */
+function alignWindowStart(messages: readonly UiMessage[], start: number): number {
+	if (messages.length === 0) return 0;
+	let i = Math.min(Math.max(0, start), messages.length - 1);
+	while (i > 0) {
+		const role = messages[i]?.role;
+		if (role !== "toolResult" && role !== "system") break;
+		i--;
+	}
+	return i;
+}
+
 export function pickWindowStart(
 	messages: readonly UiMessage[],
 	cfg: Pick<MessageWindowConfig, "windowSize" | "charBudget">,
 ): number {
 	const total = messages.length;
-	if (cfg.windowSize <= 0) return 0;
+	if (cfg.windowSize <= 0 || total === 0) return 0;
 	const byCount = Math.max(0, total - cfg.windowSize);
-	if (cfg.charBudget <= 0) return byCount;
-	let chars = 0;
-	let i = total - 1;
-	for (; i >= byCount; i--) {
-		chars += estimateMessageChars(messages[i]);
-		if (chars > cfg.charBudget) return Math.min(total - 1, i + 1);
+	let start = byCount;
+	if (cfg.charBudget > 0) {
+		let chars = 0;
+		for (let i = total - 1; i >= byCount; i--) {
+			chars += estimateMessageChars(messages[i]);
+			if (chars > cfg.charBudget) {
+				start = Math.min(total - 1, i + 1);
+				break;
+			}
+		}
 	}
-	return byCount;
+	return alignWindowStart(messages, start);
 }
 
 /** 一次基线演进的结果：先算出来，帧真送出去了再落盘（见 `accept`）。 */

@@ -11,13 +11,17 @@ import { createProjectMemory } from "../domains/models/index.js";
 import { withChatModeGates } from "../adapters/sdk/chat-mode.js";
 import { createAskQuestionTool } from "../adapters/tools/ask-question.js";
 import { createGuardedBuiltinTools } from "../adapters/tools/guarded.js";
+import { makeBgTaskTool } from "../adapters/tools/bg-task.js";
 import { makePatchTool } from "../adapters/tools/patch.js";
 import { makeBrowserPageTool } from "../browser-page-tool.js";
-import { wrapPatchToolWithPermission } from "../tool-guards.js";
+import type { PageCallFn } from "../contracts/page.js";
+import { wrapPatchToolWithPermission, type AskApprovalFn, type ToolGuardHook } from "../tool-guards.js";
+import { approvalSuppressionReason } from "../tool-approval.js";
 import { LOAD_TOOLS_TOOL_NAME } from "../tool-names.js";
 import type { BashKills } from "../domains/background/index.js";
 import { gateConversationPreset } from "./preset-handlers.js";
 import { subscribePluginSessionEvents } from "./plugin-engine-hooks.js";
+import { applySessionCompactionEvent } from "./session-compaction.js";
 import { createToolGating } from "./tool-gating.js";
 import { SessionRegistry } from "./session-registry.js";
 import type { OpenedSession } from "../adapters/sdk/session-opener.js";
@@ -27,14 +31,20 @@ import type { TransportPort } from "../contracts/ports.js";
 import type { SettingsStorePort } from "../contracts/settings-store.js";
 import type { ClientSettings } from "../settings-schema.js";
 import type { RemoteSdkOperationsFactory } from "../contracts/remote-ops.js";
-import type { ToolGuardHook } from "../tool-guards.js";
 import type { SubagentRuntime } from "./subagent-runtime.js";
 import type { HostFaces } from "./host-faces.js";
+import { restoreTranscriptTitle } from "./host-frames.js";
 import type { ClientRuntime } from "./client-runtime.js";
 import type { PluginToolsBinder } from "./plugin-tools-binder.js";
 import type { PluginAgentToolFilter } from "../adapters/tools/plugin-agent-tools.js";
 import type { PluginRunEvent, PluginToolEvent } from "../contracts/plugin.js";
 import type { LspPort } from "../contracts/lsp.js";
+import type { HostToolPorts } from "../contracts/host-tools.js";
+import { sessionHostToolsOf } from "./session-tool-mounts.js";
+import { formatPlanSummary } from "../domains/goals/plan-store.js";
+import type { CommunicationHostBundle } from "./communication-host.js";
+import { hostOwnedToolsOf } from "./host-tool-mounts.js";
+import { routePageCall, routePhoneCall } from "./host-call-routing.js";
 
 export interface EngineSessionDeps {
 	agentDir: string;
@@ -51,6 +61,9 @@ export interface EngineSessionDeps {
 	) => ReturnType<typeof import("../domains/interactions/index.js").createAskUserWaiter> | undefined;
 	findRuntime?: (clientId: string) => ClientRuntime | undefined;
 	approvalWaiter: ReturnType<typeof import("../domains/interactions/index.js").createApprovalWaiter>;
+	findApprovalWaiter?: (
+		clientId: string,
+	) => ReturnType<typeof import("../domains/interactions/index.js").createApprovalWaiter> | undefined;
 	transport: TransportPort;
 	pluginTools: PluginToolsBinder;
 	pluginToolFilter(clientId: string, conv: Conversation): PluginAgentToolFilter;
@@ -59,13 +72,29 @@ export interface EngineSessionDeps {
 	langOf(clientId: string): string;
 	/** LSP（宿主叶子 `server/lsp-tool.ts`）：内核只挂载工具定义与转发诊断，不 spawn 语言服务器。 */
 	lsp?: LspPort;
+	/** 定义归宿主的工具（`schedule` / `present_files` / `skill`）：实现全在宿主，内核只挂载定义。 */
+	hostTools?: HostToolPorts;
+	/** 跨对话协作宿主（`communicate`）：投递只走 `runtime.noteConversation`（唯一喂轮出口）。 */
+	communication?: CommunicationHostBundle;
 	mcpProjects?: () => { retain(cwd: string): () => void; prepare(cwd: string): Promise<unknown> } | undefined;
+	/** 压缩 sidecar（宿主 `server/compaction-state.ts`）：落/清「上次压缩被中断」标记（#1042）。 */
+	compactionMarker?: import("./session-compaction.js").CompactionMarkerPort;
 	bots?: () => BotChatPort | undefined;
 	getRuntime(): ClientRuntime;
 	getFaces(): HostFaces;
 	onToolEvent?(ev: PluginToolEvent): void;
 	onRunEvent?(ev: PluginRunEvent): void;
 }
+
+interface RegistryResourceMaps {
+	clientId: string;
+	mcpReleases: Map<string, () => void>;
+	unsubscribers: Map<string, () => void>;
+	jitUnsubscribers: Map<string, () => void>;
+	forgetPluginTools(conversationId: string): void;
+}
+
+const registryResources = new WeakMap<SessionRegistry, RegistryResourceMaps>();
 
 export function createEngineSessionRegistry(deps: EngineSessionDeps): SessionRegistry {
 	const mcpReleases = new Map<string, () => void>();
@@ -87,6 +116,40 @@ export function createEngineSessionRegistry(deps: EngineSessionDeps): SessionReg
 				"questionnaireEnabled",
 			] as const
 		).some((key) => JSON.stringify(before[key]) !== JSON.stringify(after[key]));
+
+	const pluginKeysChanged = (before: Partial<ClientSettings>, after: Partial<ClientSettings>): boolean =>
+		(["disabledPluginTools", "disabledPlugins"] as const).some(
+			(key) => JSON.stringify(before[key]) !== JSON.stringify(after[key]),
+		);
+
+	const compactionKeysChanged = (before: Partial<ClientSettings>, after: Partial<ClientSettings>): boolean =>
+		before.softCapTokens !== after.softCapTokens ||
+		JSON.stringify(before.softCapByModel) !== JSON.stringify(after.softCapByModel);
+
+	const askApprovalFor = (conv: Conversation): AskApprovalFn => {
+		return async (_toolCallId, toolName, params, reason, reasonEn, _conversationId, category) => {
+			if (approvalSuppressionReason(conv.approvalPolicy, true, category?.id, toolName, params) !== null) {
+				return { decision: "approve" };
+			}
+			const currentClientId = conv.meta.clientId;
+			const targetWaiter =
+				(typeof currentClientId === "string" && currentClientId.length > 0
+					? deps.findApprovalWaiter?.(currentClientId)
+					: undefined) ?? deps.approvalWaiter;
+			return targetWaiter.request({
+				conversationId: conv.id,
+				toolName,
+				params,
+				reason: reason ?? reasonEn,
+				...(category?.id ? { category: category.id } : {}),
+			});
+		};
+	};
+
+	const isApprovalEnabled = (): boolean =>
+		deps.stateStore.getSettingsSnapshot(deps.clientId).toolApprovalEnabled !== false;
+
+	const getApprovalRules = () => deps.getFaces().settingsFrame?.approvalRules?.();
 
 	const resumeAgentPreset = (conv: Conversation, opened: OpenedSession): void => {
 		const preset = deps.presets.agentPresetOf(conv.id);
@@ -160,22 +223,40 @@ export function createEngineSessionRegistry(deps: EngineSessionDeps): SessionReg
 		runtime.publisher.request();
 	};
 
-	/**
-	 * `lsp` 工具定义归宿主（`LspPort.tool` 要拉起语言服务器子进程，内核不 spawn），内核只挂载：
-	 * 给了就进同一个模式门控数组，没给（缺省 = 能力未接）就一条也不注册。
-	 * 数组元素本来就走 `unknown`（宿主给的 SDK 工具定义，形状由 SDK 保证），所以这里不需要 cast。
-	 */
-	const lspToolsOf = (conv: Conversation): unknown[] => {
-		const makeTool = deps.lsp?.tool;
-		if (!makeTool) return [];
-		return [makeTool({ cwd: conv.meta.cwd, lang: () => deps.langOf(deps.clientId) })];
-	};
+	/** 页内操作 / 手机操控：跨客户端的运行时优先（后台执行 / 手机侧发起时也找得到那个连接）。 */
+	const routing = { findRuntime: deps.findRuntime, runtime: () => deps.getRuntime() };
+	const pageCallOf = (conv: Conversation): PageCallFn => routePageCall(conv, routing);
+
+	const hostOwnedTools = (conv: Conversation): unknown[] =>
+		hostOwnedToolsOf({
+			conv,
+			lsp: deps.lsp,
+			hostTools: deps.hostTools,
+			agentBotTool: deps.bots?.()?.creationTool,
+			isBotFace: Boolean(botFaceOf(conv)),
+			lang: () => deps.langOf(deps.clientId),
+			pageCall: pageCallOf(conv),
+			phoneCall: routePhoneCall(conv, routing),
+			askApproval: askApprovalFor(conv),
+		});
 
 	return createRegistry();
 
 	function createRegistry(): SessionRegistry {
 		/** 门控只需要「按对话取会话」，而会话注册表正是本函数的返回值：先留口子，建好再补上。 */
 		let registry: SessionRegistry | undefined;
+		const sessionTools = (conv: Conversation): unknown[] =>
+			sessionHostToolsOf({
+				conv,
+				isBotFace: Boolean(botFaceOf(conv)),
+				lang: () => deps.langOf(deps.clientId),
+				hostTools: deps.hostTools,
+				communication: deps.communication,
+				messages: () => registry?.get(conv.id)?.session.messages ?? [],
+				updatePlan: (steps, activeStepId) =>
+					deps.getRuntime().handlers().updatePlan?.(steps, activeStepId, conv.id) ?? null,
+				describePlan: formatPlanSummary,
+			});
 		const gating = createToolGating({
 			clientId: deps.clientId,
 			stateStore: deps.stateStore,
@@ -191,17 +272,28 @@ export function createEngineSessionRegistry(deps: EngineSessionDeps): SessionReg
 		 * 不订就会变成「设置里已经打开的工具，已开的会话永远等不到它」。
 		 */
 		const unsubscribeSettings = deps.stateStore.subscribeSettings((change) => {
-			if (!gatingKeysChanged(change.before, change.settings)) return;
 			const opened = registry;
 			if (!opened) return;
+			if (compactionKeysChanged(change.before, change.settings)) {
+				const settingsFrame = deps.getFaces().settingsFrame;
+				for (const conv of deps.getRuntime().registry.list()) {
+					const session = opened.get(conv.id)?.session;
+					if (session) settingsFrame?.applyCompactionOverrides?.(session);
+				}
+			}
+			if (!gatingKeysChanged(change.before, change.settings)) return;
+			const syncPlugins = pluginKeysChanged(change.before, change.settings);
 			for (const conv of deps.getRuntime().registry.list()) {
 				const session = opened.get(conv.id)?.session;
 				if (!session || botFaceOf(conv)) continue;
+				if (syncPlugins) {
+					deps.pluginTools.syncInto(deps.clientId, conv.id, session, deps.pluginToolFilter(deps.clientId, conv));
+				}
 				gating.replay(conv, session);
 			}
 			deps.getRuntime().publisher.request();
 		});
-		return (registry = new SessionRegistry({
+		const created = (registry = new SessionRegistry({
 			agentDir: deps.agentDir,
 			// 扩展的 UI 上下文：子代理用 headless（dialog 立刻 null、不等浏览器），真对话用浏览器那份。
 			uiContextOf: (conv) =>
@@ -233,23 +325,10 @@ export function createEngineSessionRegistry(deps: EngineSessionDeps): SessionReg
 							conversationId: conv.id,
 						}),
 						...(deps.subagents?.() ? [deps.subagents()!.toolFor(() => conv.id)] : []),
-						makeBrowserPageTool(
-							{
-								pageCall: (req, sig) => {
-									const currentClientId = conv.meta.clientId;
-									const targetRt =
-										typeof currentClientId === "string" && currentClientId.length > 0
-											? deps.findRuntime?.(currentClientId)
-											: undefined;
-									const caller = targetRt ?? deps.getRuntime();
-									return (
-										caller.handlers().pageCall?.(req, sig, conv.id) ??
-										Promise.resolve({ ok: false, error: "pageCall not ready" })
-									);
-								},
-							},
-							conv.id,
-						),
+						...sessionTools(conv),
+						// `browser_page` 的定义在内核；`browser_script` / `browser_design` 的定义在宿主，
+						// 三件走同一支 `pageCallOf(conv)`（宿主那两件由 `hostOwnedTools` 挂）。
+						makeBrowserPageTool({ pageCall: pageCallOf(conv) }, conv.id),
 						...(() => {
 							try {
 								const mgr = deps.getFaces().terminalOf?.(conv.id, conv.meta.cwd) as
@@ -263,17 +342,15 @@ export function createEngineSessionRegistry(deps: EngineSessionDeps): SessionReg
 							cwd: deps.cwd,
 							...(deps.remoteOpsOf ? { remoteOpsOf: deps.remoteOpsOf } : {}),
 							getLang: () => deps.langOf(deps.clientId),
+							getRules: getApprovalRules,
+							isApprovalEnabled,
 							conversationId: () => conv.id,
 							bashKills: deps.bashKills,
+							background: () => deps.getFaces().background,
 							guard: deps.toolGuard,
-							askApproval: (_toolCallId, toolName, params, reason, reasonEn) =>
-								deps.approvalWaiter.request({
-									conversationId: conv.id,
-									toolName,
-									params,
-									reason: reason ?? reasonEn,
-								}),
+							askApproval: askApprovalFor(conv),
 						}),
+						makeBgTaskTool({ background: () => deps.getFaces().background }),
 						/**
 						 * `patch` 是宿主工具（SDK 没内置它）：不注册就永远不能在活跃集里出现，
 						 * 而它又是按需加载的典型样例（名单里最常被加载的一个）。
@@ -292,28 +369,33 @@ export function createEngineSessionRegistry(deps: EngineSessionDeps): SessionReg
 								DEFAULT_PERMISSION_PRESET,
 							() => [...deps.getRuntime().roots],
 							() => deps.langOf(deps.clientId),
-							(_toolCallId, toolName, params, reason, reasonEn) =>
-								deps.approvalWaiter.request({
-									conversationId: conv.id,
-									toolName,
-									params,
-									reason: reason ?? reasonEn,
-								}),
+							askApprovalFor(conv),
 							() => conv.id,
+							getApprovalRules,
+							isApprovalEnabled,
 						),
-						// `lsp` 工具本体（定义归宿主）：与 `patch` 同一批门控，缺省（宿主没接）= 不注册。
-						...lspToolsOf(conv),
+						// 宿主工具（`lsp` / `agent_bot` / `schedule`，定义归宿主）：与 `patch` 同一批门控。
+						...hostOwnedTools(conv),
+						...deps.pluginTools.defsFor(deps.clientId, conv.id, deps.pluginToolFilter(deps.clientId, conv)),
 					],
 					{
 						planMode: () => deps.chatModes.planModeOf(conv.id),
 						delegateMode: () => deps.chatModes.delegateModeOf(conv.id),
 						getLang: () => deps.langOf(deps.clientId),
+						readOnlyContext: () => {
+							const s = deps.stateStore.getSettingsSnapshot(deps.clientId);
+							return {
+								trustedReadOnlyTools: s.trustedReadOnlyTools?.length ? new Set(s.trustedReadOnlyTools) : undefined,
+								trustedReadOnlyPlugins: s.trustedReadOnlyPlugins?.length
+									? new Set(s.trustedReadOnlyPlugins)
+									: undefined,
+							};
+						},
 					},
 				),
 				// `load_tools` 只在按需加载真的生效时注册（开关开 + 名单非空）：关着时它连库存都不在，
 				// 活跃集与模型请求的 tools 数组里也永远不会出现。
 				...(gating.lazyOn() ? [gating.loadToolsToolFor(conv)] : []),
-				...deps.pluginTools.defsFor(deps.clientId, conv.id, deps.pluginToolFilter(deps.clientId, conv)),
 				// Bot 执行专属工具（`device_collab`）：老实现 `...(botExecution ? [makeDeviceCollabTool()] : [])`。
 				...(botFaceOf(conv)?.tools() ?? []),
 			],
@@ -385,7 +467,20 @@ export function createEngineSessionRegistry(deps: EngineSessionDeps): SessionReg
 			onOpened: (conv, opened) => {
 				const runtime = deps.getRuntime();
 				const faces = deps.getFaces();
-				runtime.noteSessionFile(opened.sessionFile);
+				const sessionFile = opened.sessionFile ?? conv.meta.sessionFile;
+				restoreTranscriptTitle(conv, opened.title, runtime.options.clock.now());
+				// 上次压缩在进程死掉时没走完（#1042）：打开时提示一句，读完即删（只说一次）。
+				const interrupted = deps.compactionMarker?.consume(sessionFile ?? "");
+				if (interrupted && !deps.transport.isClosed()) {
+					deps.transport.send({
+						type: "notice",
+						level: "warning",
+						text: `上次的上下文压缩被中断（${interrupted.reason}），已重新打开会话`,
+						textEn: `The previous context compaction was interrupted (${interrupted.reason}); the session was reopened`,
+					});
+				}
+				runtime.noteSessionFile(opened.sessionFile, conv.meta.cwd);
+				faces.settingsFrame?.applySessionOverrides?.(opened.session);
 				faces.chatMode?.restore?.(conv.id);
 				deps.presets.setPermission(conv.id, faces.presetTranscript?.readPermission?.(conv.id));
 				resumeAgentPreset(conv, opened);
@@ -411,22 +506,39 @@ export function createEngineSessionRegistry(deps: EngineSessionDeps): SessionReg
 				void restoreProjectMemory(conv, opened);
 				unsubscribers.set(
 					conv.id,
-					subscribePluginSessionEvents({
-						session: opened.session,
-						conv,
-						clientId: deps.clientId,
-						sessionId: opened.sessionId,
-						onChange: () => {
-							const currentClientId = conv.meta.clientId;
-							const targetRt =
-								typeof currentClientId === "string" && currentClientId.length > 0
-									? deps.findRuntime?.(currentClientId)
-									: undefined;
-							(targetRt ?? runtime).publisher.request();
-						},
-						onToolEvent: (ev) => deps.onToolEvent?.(ev),
-						onRunEvent: (ev) => deps.onRunEvent?.(ev),
-					}),
+					(() => {
+						const offPlugin = subscribePluginSessionEvents({
+							session: opened.session,
+							conv,
+							clientId: deps.clientId,
+							sessionId: opened.sessionId,
+							onChange: () => {
+								const currentClientId = conv.meta.clientId;
+								const targetRt =
+									typeof currentClientId === "string" && currentClientId.length > 0
+										? deps.findRuntime?.(currentClientId)
+										: undefined;
+								(targetRt ?? runtime).publisher.request();
+							},
+							onToolEvent: (ev) => deps.onToolEvent?.(ev),
+							onRunEvent: (ev) => deps.onRunEvent?.(ev),
+						});
+						// 压缩门态（#1042）：`compaction_start/end` 是横幅与投递门的唯一写者。
+						const offCompaction = opened.session.subscribe?.((event) => {
+							if (!applySessionCompactionEvent(conv, event)) return;
+							const marker = deps.compactionMarker;
+							if (conv.compaction && marker && sessionFile) {
+								void Promise.resolve(marker.mark(sessionFile, conv.compaction)).catch(() => {});
+							} else if (!conv.compaction && marker && sessionFile) {
+								marker.finish(sessionFile);
+							}
+							runtime.publisher.request();
+						});
+						return () => {
+							offPlugin();
+							offCompaction?.();
+						};
+					})(),
 				);
 			},
 			onClosed: (conversationId) => {
@@ -438,6 +550,42 @@ export function createEngineSessionRegistry(deps: EngineSessionDeps): SessionReg
 				unsubscribers.delete(conversationId);
 				deps.pluginTools.forget(deps.clientId, conversationId);
 			},
+			onTransferred: (other, sourceId, targetId) => {
+				const src = registryResources.get(other);
+				if (!src) return;
+				const moveEntry = (from: Map<string, () => void>, to: Map<string, () => void>) => {
+					const fn = from.get(sourceId);
+					if (!fn) return;
+					from.delete(sourceId);
+					to.set(targetId, fn);
+				};
+				moveEntry(src.mcpReleases, mcpReleases);
+				moveEntry(src.jitUnsubscribers, jitUnsubscribers);
+				moveEntry(src.unsubscribers, unsubscribers);
+				src.forgetPluginTools(sourceId);
+			},
+			onSessionFile: (conv, sessionFile) => {
+				// `bindSessionFile` 返回被顶掉的对话（#1040）：同一份转录换主人时，旧对话的
+				// `sessionFile` 会被摘掉——不复一声，用户看到的就是“一条对话裂成两条”。
+				const displaced = deps.getRuntime().registry.bindSessionFile(conv.id, sessionFile);
+				if (!displaced) return;
+				const previous = deps.getRuntime().registry.get(displaced);
+				if (!previous || deps.transport.isClosed()) return;
+				deps.transport.send({
+					type: "notice",
+					level: "warning",
+					text: `对话「${previous.meta.title}」的转录已交给「${conv.meta.title}」持有（同一份转录只允许一个持有者）`,
+					textEn: `The transcript of "${previous.meta.title}" is now held by "${conv.meta.title}" (one holder per transcript)`,
+				});
+			},
 		}));
+		registryResources.set(created, {
+			clientId: deps.clientId,
+			mcpReleases,
+			unsubscribers,
+			jitUnsubscribers,
+			forgetPluginTools: (conversationId) => deps.pluginTools.forget(deps.clientId, conversationId),
+		});
+		return created;
 	}
 }

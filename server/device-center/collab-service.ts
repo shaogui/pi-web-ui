@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DeviceDeliveryRequest, DeviceReviewRequest } from "../protocol.js";
 import { resolve } from "node:path";
+import { realPathOrNearest } from "../../packages/keel/src/path-boundary.js";
 import type { DeviceCollabContext, DeviceCollabExecutionContext, DeviceCollabService } from "./collab-tool.js";
 import type { createDeviceFileSync } from "./file-sync.js";
 import { transferSummary } from "./transfers.js";
@@ -100,8 +101,10 @@ export function createDeviceCollabService(options: {
 						context,
 						signal,
 					});
-					if (resolve(context.cwd) !== resolve(workspace.root)) throw new Error("Invalid workspace");
-				} else if (!options.workspaceResolver && resolve(context.cwd) !== root) throw new Error("Invalid workspace");
+					if (realPathOrNearest(context.cwd) !== realPathOrNearest(workspace.root))
+						throw new Error("Invalid workspace");
+				} else if (!options.workspaceResolver && (!root || realPathOrNearest(context.cwd) !== realPathOrNearest(root)))
+					throw new Error("Invalid workspace");
 				const config = options.getConfig();
 				if (!config || !config.deviceId || !config.credential) throw new Error("Device unavailable");
 				if (!["list_bots", "list_rooms"].includes(action) && !config.allowExecution)
@@ -133,7 +136,8 @@ export function createDeviceCollabService(options: {
 				}
 				if (action === "create_room" && options.workspaceResolver) {
 					workspace = await options.workspaceResolver({ roomId: "", sourceBotId: args.sourceBotId!, context, signal });
-					if (resolve(context.cwd) !== resolve(workspace.root)) throw new Error("Invalid workspace");
+					if (realPathOrNearest(context.cwd) !== realPathOrNearest(workspace.root))
+						throw new Error("Invalid workspace");
 				}
 				const request = async (
 					path: string,

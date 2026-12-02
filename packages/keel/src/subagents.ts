@@ -21,7 +21,7 @@ import { questionsFromMessage } from "./conversation-communication.js";
 import { Value } from "typebox/value";
 export { CONVERSATION_TOOL_NAME } from "./tool-names.js";
 
-export type SubagentState = "running" | "queued" | "done" | "canceled";
+export type SubagentState = "running" | "queued" | "done" | "canceled" | "unknown";
 
 /** 单次派发的扇出上限：超过就分多次调用，避免一次调用把并发预算挤爆。 */
 export const SUBAGENT_FANOUT_MAX = 16;
@@ -89,11 +89,11 @@ export type SubagentResumeResult =
 	| { ok: false; error: string; runId?: string };
 
 export function computeWaitCapMs(watchdogMs?: number): number {
-	const customSecs = Number(process.env.PI_WEB_SUBAGENT_WAIT_CAP_SECONDS);
+	const customSecs = Number(process.env.KEEL_SUBAGENT_WAIT_CAP_SECONDS);
 	if (Number.isFinite(customSecs) && customSecs > 0) {
 		return Math.max(Math.floor(customSecs * 1000), 5_000);
 	}
-	const envWatchdog = Number(process.env.PI_WEB_TOOL_TIMEOUT_MS);
+	const envWatchdog = Number(process.env.KEEL_TOOL_TIMEOUT_MS);
 	const watchdog =
 		typeof watchdogMs === "number" && Number.isFinite(watchdogMs) && watchdogMs > 0
 			? watchdogMs

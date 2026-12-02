@@ -81,7 +81,7 @@ describe("路径判定（纯函数，不需要 git）", () => {
 		expect(isInsideRoot(ws, join(ws, "a", "b"))).toBe(true);
 		expect(isInsideRoot(ws, join(base, "outside"))).toBe(false);
 		expect(isInsideRoot(ws, join(ws, ".."))).toBe(false);
-		expect(isInsideRoot(ws, ws.toUpperCase())).toBe(process.platform === "win32");
+		expect(isInsideRoot(ws, ws.toUpperCase())).toBe(process.platform === "win32" || process.platform === "darwin");
 	});
 
 	it("resolveInsideRoot：正常相对路径 → 绝对路径；越界/绝对/空 → null", () => {

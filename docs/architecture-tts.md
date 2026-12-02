@@ -9,20 +9,22 @@ flowchart LR
   Center --> Web[网页播报与朗读]
   Center --> QQ[QQ 语音自动回复]
   Center --> Tools[AI 工具与其他插件]
+  Center --> Canvas[画布 speech 节点]
 ```
 
 ## 事实源
 
-| 职责                                       | 文件                                                     |
-| ------------------------------------------ | -------------------------------------------------------- |
-| 引擎唯一注册表、目录、合成队列、校验与取消 | `server/tts-service.ts`                                  |
-| 服务器系统语音音色与 WAV 导出              | `server/tts-system.ts`                                   |
-| 网页引擎、音色和音频 API                   | `server/tts-routes.ts`                                   |
-| 插件服务端 `host.tts` 与卸载清理           | `server/plugins.ts`、`plugin-sdk/index.d.ts`             |
-| 浏览器目录读取与音频播放适配               | `web/src/tts-client.ts`                                  |
-| 播报设置、句子队列与播放状态               | `web/src/tts.ts`、`web/src/components/SoundSettings.tsx` |
-| 豆包、DeepSeek 引擎实现与凭据              | `plugins/tts/index.mjs`                                  |
-| QQ 回复路由与语音编码                      | `plugins/qq/index.mjs`、`plugins/qq/voice.mjs`           |
+| 职责                                       | 文件                                                              |
+| ------------------------------------------ | ----------------------------------------------------------------- |
+| 引擎唯一注册表、目录、合成队列、校验与取消 | `server/tts-service.ts`                                           |
+| 服务器系统语音音色与 WAV 导出              | `server/tts-system.ts`                                            |
+| 网页引擎、音色和音频 API                   | `server/tts-routes.ts`                                            |
+| 插件服务端 `host.tts` 与卸载清理           | `server/plugins.ts`、`plugin-sdk/index.d.ts`                      |
+| 浏览器目录读取与音频播放适配               | `web/src/tts-client.ts`                                           |
+| 播报设置、句子队列与播放状态               | `web/src/tts.ts`、`web/src/components/SoundSettings.tsx`          |
+| 豆包、DeepSeek 引擎实现与凭据              | `plugins/tts/index.mjs`                                           |
+| QQ 回复路由与语音编码                      | `plugins/qq/index.mjs`、`plugins/qq/voice.mjs`                    |
+| 画布语音节点与媒体产物                     | `server/canvas/canvas-speech.ts`、`server/canvas/canvas-media.ts` |
 
 ## 注册与调用
 
@@ -64,11 +66,11 @@ const audio = await host.tts.synthesize({
 
 这些路由位于现有认证与 Origin 校验之后：
 
-| 方法与路径                        | 内容                                                                                                       |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `GET /api/tts/engines`            | `{ engines: [{ id, label, labelEn?, supportsRate? }] }`                                                    |
-| `GET /api/tts/voices?engine=<id>` | `{ voices: [{ id, label, lang? }] }`                                                                       |
-| `POST /api/tts/synthesize`        | 输入 `{ text, engine?, voice?, rate? }`，返回音频二进制；响应包含 `Content-Type`、`X-TTS-Format`，禁止缓存 |
+| 方法与路径                        | 内容                                                                                                               |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `GET /api/tts/engines`            | `{ engines: [{ id, label, labelEn?, supportsRate? }] }`                                                            |
+| `GET /api/tts/voices?engine=<id>` | `{ voices: [{ id, label, lang? }] }`                                                                               |
+| `POST /api/tts/synthesize`        | 输入 `{ text, engine?, model?, voice?, rate? }`，返回音频二进制；响应包含 `Content-Type`、`X-TTS-Format`，禁止缓存 |
 
 浏览器所有请求通过 `appUrl()`，兼容子路径、设备中继及移动端认证。停止播放会取消生成并释放 Blob URL，断开 HTTP 响应也会取消服务端合成。所选引擎不可用时返回错误，不暗中切换音色。设置页读取中心目录；打开设置后目录定期刷新，以反映插件启停。
 
@@ -79,6 +81,10 @@ const audio = await host.tts.synthesize({
 TTS 插件注册 `doubao-tts` 和 `deepseek-tts`，继续保管已有豆包 Cookie / API Key 与 DeepSeek token。其试听、兼容的 `/plugins-api/tts/speak` 接口、以及 AI `tts` 工具都调用中心。AI 工具 `action: "list"` 列出全部引擎，带 `engine` 时列出音色；合成时可以选择 `builtin` 或其他插件注册的引擎。旧 `doubao` / `deepseek` 参数映射到原有引擎 ID。
 
 AI `tts` 工具由 TTS 插件提供；其他插件始终可以通过宿主的 `host.tts` 使用系统引擎，不需要依赖 TTS 插件。
+
+## 画布语音节点
+
+画布 `speech(mode: "tts")` 直接调用同一个 `ttsService`，provider 使用 `builtin` 或插件注册的引擎 ID，可选 model 原样传给引擎；内置系统语音和现有豆包/DeepSeek 引擎忽略该可选字段。`tts` 插件声明 `alwaysOn: true`，使后台画布在没有 WS 客户端时也能注册豆包/DeepSeek 引擎。节点可声明 `format`，但中心不转码；引擎返回格式不一致时明确失败。音频写入画布媒体目录并挂到 `CanvasArtifact.media`，下游通过交接文本中的 `[audio]` 路径引用，下载走认证后的画布媒体路由。完整边界见 [`architecture-canvas.md`](architecture-canvas.md#语音节点与媒体)。
 
 ## QQ 自动语音回复
 

@@ -17,7 +17,7 @@ let root: string;
 function makeFakeCli(body: string): string {
 	const bin = join(root, "bin");
 	mkdirSync(bin, { recursive: true });
-	writeFileSync(join(bin, "pi-web-ui.mjs"), body);
+	writeFileSync(join(bin, "keel.mjs"), body);
 	return root;
 }
 
@@ -236,7 +236,7 @@ describe("PluginInstaller", () => {
 		expect(installer.busyJobId).toBeNull();
 	});
 
-	it("托管实例（PI_WEB_MANAGED）直接拒绝", () => {
+	it("托管实例（KEEL_MANAGED）直接拒绝", () => {
 		const pkgRoot = makeFakeCli(`process.exit(0);`);
 		const installer = new PluginInstaller({ dataDir: join(root, "data"), pkgRoot, managed: true });
 		const res = installer.start(
@@ -244,7 +244,7 @@ describe("PluginInstaller", () => {
 			{ emit: () => {}, done: () => {} },
 		);
 		expect(res.ok).toBe(false);
-		expect(res.error).toContain("PI_WEB_MANAGED");
+		expect(res.error).toContain("KEEL_MANAGED");
 	});
 
 	it("CLI 缺失时明确报错", () => {
@@ -273,15 +273,15 @@ describe("PluginInstaller", () => {
 });
 
 describe("环境隔离", () => {
-	it("fake CLI 会收到 PI_WEB_DATA_DIR（子进程环境）", async () => {
+	it("fake CLI 会收到 KEEL_DATA_DIR（子进程环境）", async () => {
 		const dataDir = join(root, "data");
 		const pkgRoot = makeFakeCli(
-			`import { writeFileSync } from "node:fs";writeFileSync(process.argv[2] ?? "x", String(process.env.PI_WEB_DATA_DIR ?? ""));process.exit(0);`,
+			`import { writeFileSync } from "node:fs";writeFileSync(process.argv[2] ?? "x", String(process.env.KEEL_DATA_DIR ?? ""));process.exit(0);`,
 		);
 		const probe = join(root, "probe.txt");
 		writeFileSync(
-			join(pkgRoot, "bin", "pi-web-ui.mjs"),
-			`import { writeFileSync } from "node:fs";writeFileSync(${JSON.stringify(probe)}, String(process.env.PI_WEB_DATA_DIR ?? ""));process.exit(0);`,
+			join(pkgRoot, "bin", "keel.mjs"),
+			`import { writeFileSync } from "node:fs";writeFileSync(${JSON.stringify(probe)}, String(process.env.KEEL_DATA_DIR ?? ""));process.exit(0);`,
 		);
 		const installer = new PluginInstaller({ dataDir, pkgRoot, managed: false });
 		await installer.run({ jobId: "env", action: "install", id: "webmail", source: "o/r" });

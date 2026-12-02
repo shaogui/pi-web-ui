@@ -144,7 +144,7 @@ keel 只定义端口 `contracts/lsp.ts`（`liveDiagnostics` / `tool`）——内
 
 `agent-service.ts` 删除的前置条件（缺一不可）：
 
-- [x] `PI_WEB_PI_ENGINE=core` 已成为默认（`app/engine-mode.ts`，回滚开关 `legacy` 仍在）；
+- [x] `KEEL_PI_ENGINE=core` 已成为默认（`app/engine-mode.ts`，回滚开关 `legacy` 仍在）；
       `server/index.ts` **已直连 `CoreEngine`**，不再经由 `AgentService` 或 `resolvePiEngineMode()` 分支；
       `npm run smoke` 全量 **96/98**，两条红都与引擎无关（`universal-stream-ui-test` 前端 fixture、
       `native-cli-smoke-test` 用 `legacy` 跑同样红）；

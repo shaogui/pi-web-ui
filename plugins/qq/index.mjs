@@ -474,7 +474,7 @@ export class QqBotBridge {
 			pid: process.pid,
 			instanceId: this.instanceId,
 			appId: this.getConfig()?.appId,
-			port: process.env.PI_WEB_PORT || "",
+			port: process.env.KEEL_PORT || "",
 			at: Date.now(),
 		});
 		try {

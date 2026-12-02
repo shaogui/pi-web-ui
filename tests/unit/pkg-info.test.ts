@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { getAppVersion, getPkgRoot } from "../../server/pkg-info.js";
-import { DshClientSession } from "../../server/dsh/dsh-agent-service.js";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -16,11 +15,5 @@ describe("server/pkg-info", () => {
 		expect(ver).toBe(pkg.version);
 		expect(ver).not.toBe("0.0.0");
 		expect(ver).not.toBe("");
-	});
-
-	it("DshClientSession.currentAppVersion returns real version instead of 0.0.0", () => {
-		const ver = DshClientSession.currentAppVersion();
-		expect(ver).not.toBe("0.0.0");
-		expect(ver).toBe(getAppVersion());
 	});
 });

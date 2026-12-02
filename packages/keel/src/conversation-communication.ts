@@ -110,11 +110,6 @@ function checkOptions(options: unknown): void {
 	if (!Array.isArray(options) || options.length < 2 || options.length > 4) throw new Error("Expected 2-4 options");
 	for (const option of options) {
 		if (!option || !nonempty(option.label)) throw new Error("Invalid question option");
-		for (const key of ["description", "preview"]) {
-			if (option[key] !== undefined && typeof option[key] !== "string") throw new Error("Invalid option text");
-		}
-		if (option.recommended !== undefined && typeof option.recommended !== "boolean")
-			throw new Error("Invalid recommendation");
 	}
 }
 function checkQuestions(questions: unknown): asserts questions is UiQuestion[] {
@@ -124,27 +119,8 @@ function checkQuestions(questions: unknown): asserts questions is UiQuestion[] {
 	for (const q of questions) {
 		if (!q || !nonempty(q.id) || !nonempty(q.question) || seen.has(q.id))
 			throw new Error("Invalid or duplicate question");
-		for (const key of ["detail", "header"]) {
-			if (q[key] !== undefined && typeof q[key] !== "string") throw new Error("Invalid question text");
-		}
 		if (q.multiSelect !== undefined && typeof q.multiSelect !== "boolean") throw new Error("Invalid multiSelect");
 		if (q.options !== undefined) checkOptions(q.options);
-		if (q.dependsOn !== undefined) {
-			const dep = q.dependsOn;
-			if (
-				!dep ||
-				!seen.has(dep.questionId) ||
-				(dep.value !== undefined &&
-					typeof dep.value !== "string" &&
-					!(Array.isArray(dep.value) && dep.value.every((v: unknown) => typeof v === "string")))
-			)
-				throw new Error("Invalid question dependency");
-		}
-		if (q.optionsMap !== undefined) {
-			if (!q.dependsOn || !q.optionsMap || typeof q.optionsMap !== "object" || Array.isArray(q.optionsMap))
-				throw new Error("Invalid optionsMap");
-			for (const options of Object.values(q.optionsMap)) checkOptions(options);
-		}
 		seen.add(q.id);
 	}
 }
@@ -163,17 +139,12 @@ function checkAnswers(answers: unknown, questions: UiQuestion[]): asserts answer
 		)
 			throw new Error("Invalid answer");
 		if (!q.multiSelect && answer.selected.length > 1) throw new Error("Multiple answers are not allowed");
-		const options = q.optionsMap ? Object.values(q.optionsMap).flat() : q.options;
-		if (options && answer.selected.some((v: string) => !options.some((o) => o.label === v)))
+		if (q.options && answer.selected.some((v: string) => !q.options!.some((o) => o.label === v)))
 			throw new Error("Unknown option");
 		seen.add(answer.id);
 	}
 	for (const q of questions) {
-		const dep = q.dependsOn;
-		const prior = dep && answers.find((a) => a.id === dep.questionId);
-		const values = dep?.value === undefined ? undefined : [dep.value].flat();
-		const active = !dep || (!!prior && (!values || prior.selected.some((v: string) => values.includes(v))));
-		if (active && !seen.has(q.id)) throw new Error("Missing answer");
+		if (!seen.has(q.id)) throw new Error("Missing answer");
 	}
 }
 

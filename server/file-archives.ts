@@ -3,7 +3,7 @@ import { copyFile, lstat, mkdir, mkdtemp, open, readdir, realpath, rm } from "no
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { pipeline } from "node:stream/promises";
-import { Transform } from "node:stream";
+import { Transform, Writable } from "node:stream";
 import { createGunzip } from "node:zlib";
 import * as tar from "tar";
 import * as yauzl from "yauzl";
@@ -168,27 +168,46 @@ async function unpack(source: string, stage: string): Promise<void> {
 		let bytes = 0;
 		const seen = new Set<string>();
 		const paths = new Set<string>();
-		const parser = tar.t({
-			strict: true,
-			onReadEntry: (entry) => {
+		const parser = new tar.Parser({ strict: true });
+		const drainParser = () => {
+			let event: ReturnType<typeof parser.next>;
+			while ((event = parser.next())) {
+				if (event.type !== "entry") continue;
+				const entry = event.entry;
+				if (entry.type === "Directory" && /^(\.\/)*\.?$/.test(entry.path)) continue;
+				const name = safeEntryPath(entry.path).toLowerCase();
+				trackEntry(paths, name);
+				if (seen.has(name)) throw new Error(`Duplicate archive entry: ${name}`);
+				seen.add(name);
+				if (entry.type !== "File" && entry.type !== "Directory")
+					throw new Error("Archive contains a link or special file");
+				if (++count > MAX_ENTRIES || (bytes += entry.size ?? 0) > MAX_BYTES)
+					throw new Error("Archive limit exceeded (20,000 entries / 1 GiB)");
+			}
+		};
+		const sink = new Writable({
+			write(chunk, _encoding, callback) {
 				try {
-					if (entry.type === "Directory" && /^(\.\/)*\.?$/.test(entry.path)) return;
-					const name = safeEntryPath(entry.path).toLowerCase();
-					trackEntry(paths, name);
-					if (seen.has(name)) throw new Error(`Duplicate archive entry: ${name}`);
-					seen.add(name);
-					if (entry.type !== "File" && entry.type !== "Directory")
-						throw new Error("Archive contains a link or special file");
-					if (++count > MAX_ENTRIES || (bytes += entry.size) > MAX_BYTES)
-						throw new Error("Archive limit exceeded (20,000 entries / 1 GiB)");
+					parser.push(chunk instanceof Uint8Array ? chunk : Buffer.from(chunk));
+					drainParser();
+					callback();
 				} catch (err) {
-					parser.abort(err instanceof Error ? err : new Error(String(err)));
+					callback(err instanceof Error ? err : new Error(String(err)));
+				}
+			},
+			final(callback) {
+				try {
+					parser.end();
+					drainParser();
+					callback();
+				} catch (err) {
+					callback(err instanceof Error ? err : new Error(String(err)));
 				}
 			},
 		});
 		const input = createReadStream(source);
-		if (/\.(tgz|gz)$/i.test(source)) await pipeline(input, createGunzip(), byteLimit(), parser);
-		else await pipeline(input, byteLimit(), parser);
+		if (/\.(tgz|gz)$/i.test(source)) await pipeline(input, createGunzip(), byteLimit(), sink);
+		else await pipeline(input, byteLimit(), sink);
 		await tar.x({ file: source, cwd: stage, strict: true, preservePaths: false, noChmod: true, noMtime: true });
 		return;
 	}

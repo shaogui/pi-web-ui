@@ -28,7 +28,7 @@ const OWNED: Partial<Record<Tab, readonly string[]>> = {
 };
 
 export function parseTabs(env: NodeJS.ProcessEnv = process.env): Set<string> | null {
-	const raw = (env.PI_WEB_TABS ?? "").trim();
+	const raw = (env.KEEL_TABS ?? "").trim();
 	if (!raw) return null;
 	const tabs = new Set(
 		raw
@@ -52,7 +52,7 @@ export function tabsRefusal(type: string, tabs: Set<string> | null): string | nu
 	for (const [tab, messages] of Object.entries(OWNED) as [Tab, readonly string[]][]) {
 		if (!messages.includes(type)) continue;
 		if (isTabAllowed(tab, tabs)) return null;
-		return `The ${tab} tab is not enabled on this instance (PI_WEB_TABS).`;
+		return `The ${tab} tab is not enabled on this instance (KEEL_TABS).`;
 	}
 	return null;
 }

@@ -60,12 +60,12 @@ describe("readMessageWindowConfig", () => {
 	it("缺省 300 条；off/0/false/no 关闭；非法值回落默认", () => {
 		expect(readMessageWindowConfig({} as NodeJS.ProcessEnv).windowSize).toBe(DEFAULT_HISTORY_WINDOW);
 		for (const off of ["0", "off", "false", "no"]) {
-			expect(readMessageWindowConfig({ PI_WEB_HISTORY_WINDOW: off } as NodeJS.ProcessEnv).windowSize).toBe(0);
+			expect(readMessageWindowConfig({ KEEL_HISTORY_WINDOW: off } as NodeJS.ProcessEnv).windowSize).toBe(0);
 		}
-		expect(readMessageWindowConfig({ PI_WEB_HISTORY_WINDOW: "abc" } as NodeJS.ProcessEnv).windowSize).toBe(
+		expect(readMessageWindowConfig({ KEEL_HISTORY_WINDOW: "abc" } as NodeJS.ProcessEnv).windowSize).toBe(
 			DEFAULT_HISTORY_WINDOW,
 		);
-		expect(readMessageWindowConfig({ PI_WEB_HISTORY_WINDOW: "50" } as NodeJS.ProcessEnv).windowSize).toBe(50);
+		expect(readMessageWindowConfig({ KEEL_HISTORY_WINDOW: "50" } as NodeJS.ProcessEnv).windowSize).toBe(50);
 	});
 });
 
@@ -91,6 +91,58 @@ describe("pickWindowStart（条数 + 字符预算取更严者）", () => {
 
 	it("窗口化关闭时恒为 0", () => {
 		expect(pickWindowStart(messages, { windowSize: 0, charBudget: 100 })).toBe(0);
+	});
+
+	function roleMsg(id: string, role: UiMessage["role"]): UiMessage {
+		return { id, role, content: [] } as unknown as UiMessage;
+	}
+
+	it("窗口起点落在 toolResult 上时回退到所属 assistant", () => {
+		const msgs = [
+			roleMsg("u", "user"),
+			roleMsg("a", "assistant"),
+			roleMsg("t1", "toolResult"),
+			roleMsg("t2", "toolResult"),
+			roleMsg("t3", "toolResult"),
+			roleMsg("t4", "toolResult"),
+		];
+		expect(pickWindowStart(msgs, { windowSize: 3, charBudget: 0 })).toBe(1);
+	});
+
+	it("窗口起点已可渲染时不回退", () => {
+		const msgs = [
+			roleMsg("u", "user"),
+			roleMsg("a1", "assistant"),
+			roleMsg("a2", "assistant"),
+			roleMsg("a3", "assistant"),
+		];
+		expect(pickWindowStart(msgs, { windowSize: 2, charBudget: 0 })).toBe(2);
+	});
+
+	it("system 同样跳过，回退到最近的可渲染消息", () => {
+		const msgs = [
+			roleMsg("u", "user"),
+			roleMsg("a", "assistant"),
+			roleMsg("s", "system"),
+			roleMsg("t1", "toolResult"),
+			roleMsg("t2", "toolResult"),
+		];
+		expect(pickWindowStart(msgs, { windowSize: 2, charBudget: 0 })).toBe(1);
+	});
+
+	it("整段没有可渲染消息时回退到 0（交给客户端兜底续载）", () => {
+		const msgs = Array.from({ length: 5 }, (_, i) => roleMsg(`t${i}`, "toolResult"));
+		expect(pickWindowStart(msgs, { windowSize: 3, charBudget: 0 })).toBe(0);
+	});
+
+	it("字符预算把起点推到 toolResult 时也回退到 assistant", () => {
+		const msgs = [
+			roleMsg("u", "user"),
+			roleMsg("a", "assistant"),
+			{ ...roleMsg("t1", "toolResult"), content: [{ type: "text", text: "x".repeat(1000) }] } as UiMessage,
+			roleMsg("t2", "toolResult"),
+		];
+		expect(pickWindowStart(msgs, { windowSize: 10, charBudget: 500 })).toBe(1);
 	});
 
 	it("estimateMessageChars 只累加文本类字段（含图片 dataUrl）", () => {
@@ -144,6 +196,25 @@ describe("MessageWindowTap", () => {
 		expect(s.state.messages[0]).toBe(full[700]);
 		expect(s.state.historyStart).toBe(700);
 		expect(s.state.historyTotal).toBe(1000);
+	});
+
+	it("单回合工具结果超过窗口时，快照从所属 assistant 开始（issue #1070）", () => {
+		const full = [
+			{ id: "u", role: "user", content: [{ type: "text", text: "q" }] },
+			{ id: "a", role: "assistant", content: [{ type: "text", text: "working" }] },
+			...Array.from({ length: 400 }, (_, i) => ({ id: `t${i}`, role: "toolResult", content: [] })),
+		] as UiMessage[];
+		const out: ServerMessage[] = [];
+		const tap = new MessageWindowTap((m) => void out.push(m), {
+			windowSize: 300,
+			charBudget: 0,
+			pageSize: 30,
+		});
+		tap.accept(snapshot("c1", full));
+		const s = out[0] as Extract<ServerMessage, { type: "snapshot" }>;
+		expect(s.state.historyStart).toBe(1);
+		expect(s.state.messages[0]).toBe(full[1]);
+		expect(s.state.historyTotal).toBe(402);
 	});
 
 	it("短对话不做裁剪", () => {

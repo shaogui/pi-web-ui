@@ -120,9 +120,9 @@ export function resolvePortablePaths(execPath: string, env: NodeJS.ProcessEnv = 
 		? resolve(env.PI_PORTABLE_DATA_DIR.trim())
 		: join(portableRoot, "data");
 	const electronDataDir = join(dataRoot, "electron");
-	const webDataDir = env.PI_WEB_DATA_DIR?.trim() ? resolve(env.PI_WEB_DATA_DIR.trim()) : join(dataRoot, "web");
+	const webDataDir = env.KEEL_DATA_DIR?.trim() ? resolve(env.KEEL_DATA_DIR.trim()) : join(dataRoot, "web");
 	const agentDir = env.PI_CODING_AGENT_DIR?.trim() ? resolve(env.PI_CODING_AGENT_DIR.trim()) : join(dataRoot, "agent");
-	const workspaceDir = env.PI_WEB_CWD?.trim() ? resolve(env.PI_WEB_CWD.trim()) : join(dataRoot, "workspace");
+	const workspaceDir = join(dataRoot, "workspace");
 	const gitDir = findPortableGit(portableRoot, exeDir);
 	const nodeDir = findPortableNode(portableRoot, exeDir);
 	const npmGlobalDir = env.NPM_CONFIG_PREFIX?.trim()
@@ -192,9 +192,8 @@ export function applyPortableEnvironment(
 
 	env.PI_PORTABLE = "1";
 	env.PI_PORTABLE_ROOT = paths.portableRoot;
-	env.PI_WEB_DATA_DIR = paths.webDataDir;
+	env.KEEL_DATA_DIR = paths.webDataDir;
 	env.PI_CODING_AGENT_DIR = paths.agentDir;
-	env.PI_WEB_CWD = paths.workspaceDir;
 	env.GIT_CONFIG_GLOBAL = paths.gitConfigGlobal;
 	env.HOME = paths.userHome;
 	env.USERPROFILE = paths.userHome;
@@ -229,7 +228,7 @@ export function applyPortableEnvironment(
 		for (const cand of bashCandidates) {
 			if (existsSync(cand)) {
 				env.SHELL = cand;
-				env.PI_WEB_SHELL = cand;
+				env.KEEL_SHELL = cand;
 				break;
 			}
 		}

@@ -13,6 +13,7 @@ import type { PluginRunEvent, PluginToolEvent } from "../contracts/plugin.js";
 import { ChatModeState, PresetState } from "../domains/tools/index.js";
 import { NativeCliConversations } from "../domains/native-cli/index.js";
 import { conversationPresetViewOf } from "./preset-handlers.js";
+import { createPlanStoreFor } from "./goal-handlers.js";
 import {
 	InteractionInbox,
 	createApprovalWaiter,
@@ -28,6 +29,8 @@ import type { MobileNotificationEvent } from "../mobile-notification-events.js";
 import { ClientRuntime } from "./client-runtime.js";
 import type { SessionRegistry } from "./session-registry.js";
 import { createEngineSessionRegistry } from "./engine-sessions.js";
+import { createCommunicationHost } from "./communication-host.js";
+import { takeManualCompaction } from "./manual-compaction.js";
 import type { Conversation } from "../kernel/conversation/index.js";
 import { CoreEngineNotReadyError } from "../contracts/core-engine-errors.js";
 import type { ServerLang } from "../i18n.js";
@@ -58,6 +61,7 @@ export interface ClientAssemblyContext {
 	runtimes: Map<string, ClientRuntime>;
 	sockets: ReadonlyMap<string, Set<FrameSender>>;
 	askWaiters: Map<string, AskUserWaiter>;
+	approvalWaiters?: Map<string, ReturnType<typeof createApprovalWaiter>>;
 	modelAdminPort: () => ModelAdminPort | undefined;
 	langOf: (clientId: string) => ServerLang;
 	setLang: (clientId: string, lang: ServerLang) => void;
@@ -110,7 +114,8 @@ export function assembleClient(ctx: ClientAssemblyContext): {
 
 	const terminalHost = createTerminalHost({
 		transport,
-		cwdOf: (conversationId) => runtime.registry.get(conversationId)?.meta.cwd ?? cwd,
+		// 对话尚未登记时返回空串，让 managerFor(conversationId, cliCwd ?? cwd) 的显式 cwd 生效
+		cwdOf: (conversationId) => runtime.registry.get(conversationId)?.meta.cwd ?? "",
 		lang: () => ctx.langOf(clientId),
 		createManager: (input) => {
 			const factory = options.terminalManager;
@@ -120,6 +125,8 @@ export function assembleClient(ctx: ClientAssemblyContext): {
 	});
 
 	const chatModes = new ChatModeState();
+	// 计划缓存：写（`plan_update` handler）与读（快照投影）共用这一份，否则看板只活在帧里。
+	const planStore = createPlanStoreFor(stateStore.dataDir);
 	const cliConversations = new NativeCliConversations();
 	const presets = new PresetState();
 	const bashKills = new BashKills();
@@ -139,6 +146,41 @@ export function assembleClient(ctx: ClientAssemblyContext): {
 		},
 	});
 	ctx.askWaiters.set(clientId, askWaiter);
+	ctx.approvalWaiters?.set(clientId, approvalWaiter);
+
+	/**
+	 * 跨对话协作宿主：`communicate` 工具与子代理的 `handoff` 共用同一支（同一份地址表）。
+	 * 投递只走 `runtime.noteConversation`（唯一喂轮出口），`escalate` 走 ask 问卷。
+	 */
+	const communication = createCommunicationHost({
+		runtime: () => runtime,
+		askUser: (conversationId, questions, signal) => askWaiter.askUser(questions, signal, conversationId),
+	});
+
+	/**
+	 * 执行排队的模型主动压缩：指令文本是宿主在工具调用时拼好的（压缩保留规范在宿主叶子），
+	 * 这里只负责「开闸 → 压 → 失败也要开闸」。失败必须把门清掉，否则对话永久卡在压缩态。
+	 */
+	const runManualCompaction = async (conversationId: string): Promise<void> => {
+		const conv = runtime.registry.get(conversationId);
+		if (!conv) return;
+		const request = takeManualCompaction(conv);
+		if (!request) return;
+		try {
+			const opened = await sessions.ensure(conv);
+			if (!opened.session.compact) throw new Error("this session does not support manual compaction");
+			await opened.session.compact(request.instructions);
+		} catch (error) {
+			conv.setCompaction(null);
+			const message = error instanceof Error ? error.message : String(error);
+			runtime.options.transport.send({
+				type: "notice",
+				level: "warning",
+				text: `上下文压缩失败：${message}`,
+				textEn: `Context compaction failed: ${message}`,
+			});
+		}
+	};
 
 	const sessions = createEngineSessionRegistry({
 		agentDir: options.agentDir ?? cwd,
@@ -151,6 +193,7 @@ export function assembleClient(ctx: ClientAssemblyContext): {
 		subagents: () => subagents,
 		askWaiter,
 		findAskWaiter: (cid) => ctx.askWaiters.get(cid),
+		findApprovalWaiter: (cid) => ctx.approvalWaiters?.get(cid),
 		findRuntime: (cid) => ctx.runtimes.get(cid),
 		approvalWaiter,
 		transport,
@@ -161,10 +204,16 @@ export function assembleClient(ctx: ClientAssemblyContext): {
 		langOf: (cid) => ctx.langOf(cid),
 		// LSP：诊断查询与 `lsp` 工具定义都从宿主叶子进来（内核不 spawn 语言服务器）。
 		lsp: options.lsp,
+		// 定义归宿主的工具（schedule / present_files / skill）：实现全在宿主，内核只挂定义。
+		hostTools: options.hostTools,
+		// 跨对话协作（communicate）：投递走 runtime.noteConversation（唯一喂轮出口），
+		// escalate 走 ask 问卷；队列/限额/环检测都在内核单例里。
+		communication,
 		mcpProjects: options.mcpProjects,
 		bots: options.bots,
 		getRuntime: () => runtime,
 		getFaces: () => faces,
+		...(options.compactionMarker ? { compactionMarker: options.compactionMarker } : {}),
 		onToolEvent: (ev) => ctx.onToolEvent?.(ev),
 		onRunEvent: (ev) => ctx.onRunEvent?.(ev),
 	});
@@ -172,7 +221,7 @@ export function assembleClient(ctx: ClientAssemblyContext): {
 	runtime = new ClientRuntime({
 		clientId,
 		cwd,
-		workspaceRoots: stateStore.getWorkspaceRoots(clientId, cwd),
+		workspaceRoots: cwd ? stateStore.getWorkspaceRoots(clientId, cwd) : [],
 		clock: systemClock,
 		transport,
 		sessions,
@@ -185,10 +234,17 @@ export function assembleClient(ctx: ClientAssemblyContext): {
 				subagents?.settle(conversationId, outcome === "done" ? "done" : outcome === "aborted" ? "stopped" : "failed");
 				goalPort?.onTurnSettled?.(conversationId, outcome);
 				runtime.pushConversations();
+				const settledCwd = runtime.registry.get(conversationId)?.meta.cwd;
+				const frames = runtime.optionalFrames();
+				if (settledCwd && frames?.refreshSessionsFor) void frames.refreshSessionsFor(settledCwd);
+				else runtime.refreshSessions();
 				ctx.notifyExternalRunning(runtime.clientId);
 				if ((ctx.sockets.get(runtime.clientId)?.size ?? 0) === 0) {
 					ctx.onTurnSettledOffline?.(runtime.clientId, runtime);
 				}
+				// `compact_context` 排队的那次压缩在这里落地：工具在回合中间只能登记，
+				// 真压必须等这一轮收口（否则会把当前轮 abort 掉）。
+				void runManualCompaction(conversationId);
 			},
 		},
 		goalRun: options.goalRun
@@ -199,20 +255,20 @@ export function assembleClient(ctx: ClientAssemblyContext): {
 							sessions,
 							resolveModel: (provider, id) => faces.resolveModel(provider, id),
 							emit: deliver,
-							isDisposed: () => ctx.runtimes.get(clientId) !== runtime,
-							getLang: () => ctx.langOf(clientId),
+							isDisposed: () => ctx.runtimes.get(runtime.clientId) !== runtime,
+							getLang: () => ctx.langOf(runtime.clientId),
 							...(hooks?.setPlan ? { setPlan: hooks.setPlan } : {}),
 						}),
 					))
 			: undefined,
-		getLang: () => ctx.langOf(clientId),
+		getLang: () => ctx.langOf(runtime.clientId),
 		resolveToolApproval: (id, decision, editedParams, reason) =>
 			approvalWaiter.resolve(id, decision, editedParams, reason),
 		resolveQuestion: (id, answers, cancelled, cancelReason) => askWaiter.answer(id, answers, cancelled, cancelReason),
 		answerQuestion: async (id, answers, cancelled, cancelReason) => {
 			askWaiter.answer(id, answers, cancelled, cancelReason);
 		},
-		persistSessionTitle: (sessionFile, title) => void renameSessionFile({ sessionFile, title }),
+		persistSessionTitle: (sessionFile, title) => renameSessionFile({ sessionFile, title }),
 		settingsFrame: () => faces.settingsFrame,
 		slashCommands: () => faces.slashCommands,
 		attachments: () => faces.attachments,
@@ -227,7 +283,6 @@ export function assembleClient(ctx: ClientAssemblyContext): {
 		toolInfo: () => faces.toolInfo,
 		quickAskConversation: () => faces.quickAsk,
 		uiBridge: () => faces.uiBridge,
-		dshPatches: () => faces.dshPatches,
 		enginePermissionMode: () => faces.enginePermissionMode,
 		plugins: () => faces.plugins,
 		background: () => faces.background,
@@ -235,6 +290,8 @@ export function assembleClient(ctx: ClientAssemblyContext): {
 		scmCommitMessage: () => faces.scmCommitMessage,
 		sandbox: () => faces.sandbox,
 		stateStore: () => stateStore,
+		// 计划缓存：`plan_update` 写它、快照投影读它，必须是同一实例（见 `conversationView`）。
+		plans: () => planStore,
 		workspaceHost: () => faces.workspaceHost,
 		worktree: () => options.worktree?.(),
 		commandCwd: () => runtime.registry.activeConv()?.meta.cwd ?? cwd,
@@ -257,6 +314,8 @@ export function assembleClient(ctx: ClientAssemblyContext): {
 		},
 		onConversationChanged: () => ctx.onConversationChanged?.(),
 		onSessionModelChanged: (conversationId) => {
+			const sess = sessions.get(conversationId)?.session;
+			if (sess) faces.settingsFrame?.applyCompactionOverrides?.(sess);
 			options.onSessionModelChanged?.(clientId, conversationId);
 			ctx.notifyPluginModelChange(clientId, conversationId);
 		},
@@ -323,9 +382,9 @@ export function assembleClient(ctx: ClientAssemblyContext): {
 		toolInfo: options.toolInfo,
 		quickAsk: options.quickAsk,
 		uiBridge: options.uiBridge,
-		dshPatches: options.dshPatches,
 		enginePermissionMode: options.enginePermissionMode,
 		subagentsRegistry: ctx.subagentsRegistry,
+		communication,
 		getRuntimes: () => ctx.runtimes.values(),
 		findRuntime: (cid: string) => ctx.runtimes.get(cid),
 		clientId,

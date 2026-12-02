@@ -19,6 +19,7 @@ import voiceInput, {
 	resampleLinear,
 	resolveInitialPrompt,
 	resolveLocalModel,
+	STT_ENGINE_IDS,
 	whisperFullLang,
 	whisperLang,
 } from "../../plugins/voice-input/index.mjs";
@@ -39,6 +40,8 @@ const manifest = JSON.parse(readFileSync(join(pluginDir, "manifest.json"), "utf8
 describe("voice-input manifest", () => {
 	it("无独立视图 + 严格模式能力声明齐全", () => {
 		expect(manifest.id).toBe("voice-input");
+		expect(manifest.version).toBe("0.5.0");
+		expect(manifest.alwaysOn).toBe(true);
 		expect(manifest.view).toBe(false);
 		expect(manifest.apiVersion).toBe(2);
 		expect(manifest.permissions).toContain("ui");
@@ -509,7 +512,11 @@ afterEach(() => {
 
 const makeWav = (samples = 16000) => encodeWavPCM(new Float32Array(samples), 16000);
 
-function boot(settings: Record<string, unknown> = {}, files: Record<string, Uint8Array> = {}) {
+function boot(
+	settings: Record<string, unknown> = {},
+	files: Record<string, Uint8Array> = {},
+	overrides: Record<string, unknown> = {},
+) {
 	const host = createMockHost({
 		settings,
 		fs: {
@@ -524,11 +531,12 @@ function boot(settings: Record<string, unknown> = {}, files: Record<string, Uint
 				return f;
 			},
 		},
+		...overrides,
 	});
 	const off = voiceInput.activate(host);
 	cleanups.push(() => off());
 	const tool = () => host.mock.agentTools.find((t: { name: string }) => t.name === "transcribe_audio");
-	return { host, tool };
+	return { host, tool, off };
 }
 
 const REMOTE_CFG = { transcribeUrl: "https://example.test/v1", transcribeKey: "sk-test", engine: "remote" };
@@ -639,6 +647,151 @@ describe("transcribe_audio 执行路径", () => {
 		const out = String(await tool().execute("id", { path: "empty.wav" }));
 		expect(out).toContain("空文件");
 		expect(fetchSpy).not.toHaveBeenCalled();
+	});
+});
+
+describe("宿主 STT 引擎", () => {
+	it("注册命名空间引擎并在停用时清理", async () => {
+		const { host, off } = boot(REMOTE_CFG);
+		expect(host.stt.listEngines()).toEqual([
+			{ id: STT_ENGINE_IDS.local, label: "本地 Whisper", labelEn: "Local Whisper" },
+			{ id: STT_ENGINE_IDS.remote, label: "远端转写接口", labelEn: "Remote transcription" },
+		]);
+		expect(await host.stt.listModels(STT_ENGINE_IDS.local)).toEqual([
+			{ id: "tiny", label: "Whisper tiny", labelEn: "Whisper tiny" },
+			{ id: "base", label: "Whisper base", labelEn: "Whisper base" },
+			{ id: "small", label: "Whisper small", labelEn: "Whisper small" },
+		]);
+		off();
+		expect(host.stt.listEngines()).toEqual([]);
+	});
+
+	it("远端引擎透传 speech 节点模型与语言，沿用接口凭据", async () => {
+		const fetchSpy = stubRemote("远端转写成功");
+		const { host } = boot(REMOTE_CFG);
+		const result = await host.stt.transcribe({
+			engine: STT_ENGINE_IDS.remote,
+			audio: Buffer.from("audio"),
+			mime: "audio/m4a",
+			model: "openrouter/whisper-custom",
+			lang: "ja-JP",
+		});
+		expect(result).toEqual({
+			text: "远端转写成功",
+			engine: STT_ENGINE_IDS.remote,
+			model: "openrouter/whisper-custom",
+		});
+		expect(fetchSpy).toHaveBeenCalledTimes(1);
+		const [url, init] = fetchSpy.mock.calls[0] as unknown as [
+			string,
+			{ body: FormData; headers: Record<string, string> },
+		];
+		expect(url).toBe("https://example.test/v1/audio/transcriptions");
+		expect(init.headers.Authorization).toBe("Bearer sk-test");
+		expect(init.body.get("model")).toBe("openrouter/whisper-custom");
+		expect(init.body.get("language")).toBe("ja");
+		expect((init.body.get("file") as File).name).toBe("voice.m4a");
+	});
+
+	it("Canvas 默认不安装：模型未就绪时明确引导到插件设置", async () => {
+		const ensureDeps = vi.fn(async () => true);
+		const { host } = boot({ engine: "local" }, {}, { ensureDeps });
+		await expect(
+			host.stt.transcribe({
+				engine: STT_ENGINE_IDS.local,
+				audio: makeWav(),
+				mime: "audio/wav",
+			}),
+		).rejects.toThrow("设置 → 界面插件 → 语音输入");
+		expect(ensureDeps).not.toHaveBeenCalled();
+	});
+
+	it("Canvas 默认不安装：依赖未就绪时也不后台调用 ensureDeps", async () => {
+		const tmp = mkdtempSync(join(tmpdir(), "voice-stt-deps-"));
+		cleanups.push(() => rmSync(tmp, { recursive: true, force: true }));
+		const ensureDeps = vi.fn(async () => true);
+		const { host } = boot({ engine: "local" }, {}, { dir: tmp, ensureDeps });
+		host.storage.set("whisperModels", { [LOCAL_MODELS.base]: true });
+		await expect(
+			host.stt.transcribe({
+				engine: STT_ENGINE_IDS.local,
+				audio: makeWav(),
+				mime: "audio/wav",
+				allowInstall: false,
+			}),
+		).rejects.toThrow("安装本地语音运行时与模型");
+		expect(ensureDeps).not.toHaveBeenCalled();
+	});
+
+	it("Canvas 本地加载强制 local_files_only，模型缺文件时明确失败且不联网", async () => {
+		const tmp = mkdtempSync(join(tmpdir(), "voice-stt-local-only-"));
+		cleanups.push(() => rmSync(tmp, { recursive: true, force: true }));
+		const pkgDir = join(tmp, "node_modules", "@xenova", "transformers");
+		mkdirSync(pkgDir, { recursive: true });
+		writeFileSync(
+			join(pkgDir, "package.json"),
+			JSON.stringify({ name: "@xenova/transformers", main: "index.mjs", exports: "./index.mjs" }),
+		);
+		writeFileSync(
+			join(pkgDir, "index.mjs"),
+			`export const env = {};
+export function pipeline(...args) { return globalThis.__voicePipeline(...args); }
+`,
+		);
+		const pipeline = vi.fn(async () => {
+			throw new Error("model file missing locally");
+		});
+		(globalThis as Record<string, unknown>).__voicePipeline = pipeline;
+		cleanups.push(() => delete (globalThis as Record<string, unknown>).__voicePipeline);
+		const ensureDeps = vi.fn(async () => true);
+		const { host } = boot({ engine: "local" }, {}, { dir: tmp, ensureDeps });
+		host.storage.set("whisperModels", { [LOCAL_MODELS.base]: true });
+		await expect(
+			host.stt.transcribe({
+				engine: STT_ENGINE_IDS.local,
+				audio: makeWav(),
+				mime: "audio/wav",
+				allowInstall: false,
+			}),
+		).rejects.toThrow("安装本地语音运行时与模型");
+		expect(pipeline).toHaveBeenCalledWith("automatic-speech-recognition", LOCAL_MODELS.base, {
+			local_files_only: true,
+		});
+		expect(ensureDeps).not.toHaveBeenCalled();
+	});
+
+	it("浏览器原 /transcribe 的 auto 本地失败降级远端行为保持", async () => {
+		const fetchSpy = stubRemote("自动降级成功");
+		const ensureDeps = vi.fn(async () => false);
+		const { host } = boot({ ...REMOTE_CFG, engine: "auto" }, {}, { ensureDeps });
+		host.storage.set("whisperModels", { [LOCAL_MODELS.base]: true });
+		const route = host.mock.routes.find(
+			(entry: { method: string; path: string }) => entry.method === "POST" && entry.path === "/transcribe",
+		)!;
+		const res = {
+			statusCode: 200,
+			headersSent: false,
+			body: null as unknown,
+			status(code: number) {
+				this.statusCode = code;
+				return this;
+			},
+			json(payload: unknown) {
+				this.body = payload;
+				return this;
+			},
+			end() {
+				return this;
+			},
+		};
+		await route.handler(
+			{ body: Buffer.from(makeWav()), headers: { "content-type": "audio/wav" }, query: { lang: "en-US" } },
+			res,
+		);
+		expect(res.statusCode).toBe(200);
+		expect(res.body).toEqual({ text: "自动降级成功", engine: "remote" });
+		expect(ensureDeps).toHaveBeenCalledTimes(1);
+		expect(fetchSpy).toHaveBeenCalledTimes(1);
 	});
 });
 

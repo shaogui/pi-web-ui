@@ -31,8 +31,6 @@ export interface UseChatScrollOptions {
 	urlJumpMessageId?: string | null;
 	hasEarlier: boolean;
 	loadEarlier: () => void;
-	scheduleActiveFromScroll: () => void;
-	scheduleSweep: () => void;
 	userPromptNonce?: number;
 	scrollRef?: React.RefObject<HTMLDivElement | null>;
 	stickRef?: React.MutableRefObject<boolean>;
@@ -71,8 +69,6 @@ export function useChatScroll(opts: UseChatScrollOptions): UseChatScrollReturn {
 		urlJumpMessageId,
 		hasEarlier,
 		loadEarlier,
-		scheduleActiveFromScroll,
-		scheduleSweep,
 		userPromptNonce,
 	} = opts;
 
@@ -339,9 +335,7 @@ export function useChatScroll(opts: UseChatScrollOptions): UseChatScrollReturn {
 		const isMovingUp = dSt < 0 || Date.now() - userUpwardGestureTimeRef.current < 800;
 		maybePreloadEarlier(isMovingUp);
 		setStickBottom((prev) => (prev !== stickRef.current ? stickRef.current : prev));
-		scheduleActiveFromScroll();
-		scheduleSweep();
-	}, [scheduleActiveFromScroll, scheduleSweep, pinToBottom, disengageStick, maybePreloadEarlier, scrollRef]);
+	}, [pinToBottom, disengageStick, maybePreloadEarlier, scrollRef]);
 
 	const wasStreamingRef = useRef(!!isStreaming);
 	useEffect(() => {
@@ -465,7 +459,7 @@ export function useChatScroll(opts: UseChatScrollOptions): UseChatScrollReturn {
 				}
 			});
 		});
-		mo.observe(el, { childList: true, subtree: true, characterData: true });
+		mo.observe(el, { childList: true, subtree: true });
 		return () => mo.disconnect();
 	}, [pinToBottom, scrollRef]);
 

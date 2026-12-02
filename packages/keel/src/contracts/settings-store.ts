@@ -44,10 +44,12 @@ export interface SettingsStorePort {
 
 	/** 项目最近列表的写回（扫盘发现的项目灌进 store，墓碑与排序规则在 store 里）。 */
 	mergeDiscoveredProjects(projects: { path: string; lastUsed: number }[]): void;
-	getRecentProjects(clientId: string): Promise<{ path: string; lastUsed: number }[]>;
+	getRecentProjects(clientId: string): Promise<{ path: string; lastUsed: number; name?: string }[]>;
 	/** 用户明确移除过的路径（墓碑）。 */
 	getRemovedProjects(clientId: string): string[];
 	removeProject(clientId: string, cwd: string): void;
+	saveProjectName?(cwd: string, name: string): void;
+	getProjectName?(cwd: string): string | undefined;
 
 	getProjectModel(clientId: string, cwd: string, engine?: string): string | undefined;
 	saveProjectModel(clientId: string, cwd: string, modelId: string, engine?: string): void;
@@ -61,6 +63,7 @@ export interface SettingsStorePort {
 	/** 会话钉住（历史行 📌）：按会话自己 header 的 cwd 记账，跨项目不串台。 */
 	setSessionPinned(cwd: string, sessionPath: string, pinned: boolean): void;
 	isSessionPinned(cwd: string, sessionPath: string): boolean;
+	getPinnedSessions?(cwd: string): string[];
 	/**
 	 * 会话文件没了之后清掉它的钉子（按文件路径清，不需要知道它归属哪个项目）：
 	 * 可选——没实现就不清，代价只是磁盘里留一条指向不存在文件的钉住。

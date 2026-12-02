@@ -63,10 +63,10 @@ pi 的默认引擎**已是 keel（`CoreEngine`）**；**分发面 185/185、P1~P
 
 ## 1. 开关（legacy 回滚已移除）
 
-| 变量                      | 默认       | 作用                                                                                             |
-| ------------------------- | ---------- | ------------------------------------------------------------------------------------------------ |
-| `PI_WEB_PI_ENGINE`        | ~~`core`~~ | **不再生效**：`server/index.ts` 恒建 `CoreEngine`，legacy 分支已删除。环境变量注册保留仅供审计。 |
-| `PI_WEB_PI_ENGINE_ATTACH` | 开         | 设 `0` 只建引擎、不接连接（隔离排查用）                                                          |
+| 变量                    | 默认       | 作用                                                                                             |
+| ----------------------- | ---------- | ------------------------------------------------------------------------------------------------ |
+| `KEEL_PI_ENGINE`        | ~~`core`~~ | **不再生效**：`server/index.ts` 恒建 `CoreEngine`，legacy 分支已删除。环境变量注册保留仅供审计。 |
+| `KEEL_PI_ENGINE_ATTACH` | 开         | 设 `0` 只建引擎、不接连接（隔离排查用）                                                          |
 
 实现：`packages/keel/src/app/engine-mode.ts`。
 
@@ -78,7 +78,7 @@ npx vitest run tests/unit                           # 16018 用例 / 0 ✗（并
 rm -rf dist/packages dist/server && npm run build    # 干净产物（并行构建会互相踩）
 node tests/run-smoke.mjs --no-build                  # 当前 96/98（余 2 条与 keel 无关）
 node tests/run-smoke.mjs --no-build <test-name>      # 单跑（--no-build 复用已有 dist）
-PI_WEB_PI_ENGINE=legacy node tests/run-smoke.mjs --no-build   # 对照
+KEEL_PI_ENGINE=legacy node tests/run-smoke.mjs --no-build   # 对照
 node .scratch/app-deps.mjs                          # keel 对宿主模块依赖：必须是 0
 node scripts/gen-core-dispatch-surface.mjs --check  # 185 成员
 node scripts/gen-core-ownership.mjs --check
@@ -148,7 +148,7 @@ npm run lint
 
 全量冒烟 **96/98**，剩下两条都与 keel 无关（见 §0）。功能对等层面**已无已知缺口**，剩下的是收尾：
 
-1. 发布收尾：`MIGRATION-PLAN.md` §P5/§P6 的清单按现状勾选；**是否下线 `PI_WEB_PI_ENGINE=legacy`
+1. 发布收尾：`MIGRATION-PLAN.md` §P5/§P6 的清单按现状勾选；**是否下线 `KEEL_PI_ENGINE=legacy`
    回滚开关需要用户拍板**（下线 = 删 `server/agent-service.ts` 与 `tests/helpers/fake-session.ts`，
    约 1.6 万行；不下线也能跑，只是留着一份会漂移的第二实现）。
 2. 剩下的「省事但没验证」项：`lsp` 工具在真实语言服务器下的端到端行为（本机没装

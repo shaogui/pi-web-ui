@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir, homedir } from "node:os";
 import path from "node:path";
 import activate, { TelegramBotBridge } from "../../plugins/telegram/index.mjs";
@@ -35,7 +35,7 @@ const sent = (): any[] =>
 		.filter(([url]: any[]) => url.endsWith("/sendMessage"))
 		.map(([, init]: any[]) => JSON.parse(init.body));
 beforeEach(async () => {
-	workspace = await mkdtemp(path.join(tmpdir(), "telegram-behavior-"));
+	workspace = await realpath(await mkdtemp(path.join(tmpdir(), "telegram-behavior-")));
 	fetchMock = vi.fn(async (url: string) =>
 		url.includes("/file/bot")
 			? new Response(Buffer.from("media"))

@@ -242,13 +242,15 @@ export async function snapshotTree(
 			checkSignal(signal);
 			if ((error as { code?: unknown }).code !== 1) throw error;
 		}
+		const canonicalCwd = await canonicalPath(cwd);
 		const entries: string[] = [];
 		const rawFiles: { path: string; absolute: string; mode: string }[] = [];
 		for (const [path, original] of files) {
 			checkSignal(signal);
 			const absolute = join(cwd, path);
 			const parent = resolve(absolute, "..");
-			if ((await canonicalPath(parent)) !== parent) throw new Error(`Snapshot path is redirected: ${path}`);
+			const expectedParent = resolve(canonicalCwd, path, "..");
+			if ((await canonicalPath(parent)) !== expectedParent) throw new Error(`Snapshot path is redirected: ${path}`);
 			const stat = await lstat(absolute).catch((error: NodeJS.ErrnoException) => {
 				if (error.code === "ENOENT") return undefined;
 				throw error;

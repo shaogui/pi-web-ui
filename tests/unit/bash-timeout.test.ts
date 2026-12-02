@@ -51,11 +51,11 @@ describe("bash 默认超时归一（server/bash-timeout.ts）", () => {
 	});
 
 	it("环境变量覆盖默认值并受同一上限约束", () => {
-		vi.stubEnv("PI_WEB_BASH_TIMEOUT_SEC", "45");
+		vi.stubEnv("KEEL_BASH_TIMEOUT_SEC", "45");
 		expect(defaultBashTimeoutSec()).toBe(45);
-		vi.stubEnv("PI_WEB_BASH_TIMEOUT_SEC", "999999");
+		vi.stubEnv("KEEL_BASH_TIMEOUT_SEC", "999999");
 		expect(defaultBashTimeoutSec()).toBe(MAX_BASH_TIMEOUT_SEC);
-		vi.stubEnv("PI_WEB_BASH_TIMEOUT_SEC", "not-a-number");
+		vi.stubEnv("KEEL_BASH_TIMEOUT_SEC", "not-a-number");
 		expect(defaultBashTimeoutSec()).toBe(DEFAULT_BASH_TIMEOUT_SEC);
 		vi.unstubAllEnvs();
 	});
@@ -87,7 +87,7 @@ describe("bash 默认超时归一（server/bash-timeout.ts）", () => {
 
 describe("bash 工具真的用到默认超时", () => {
 	it("模型漏传 timeout 时 1s 默认值生效，而不是等到命令自己结束", async () => {
-		vi.stubEnv("PI_WEB_BASH_TIMEOUT_SEC", "1");
+		vi.stubEnv("KEEL_BASH_TIMEOUT_SEC", "1");
 		const tool = makeKillableBashTool(process.cwd(), new Set<AbortController>());
 		const startedAt = Date.now();
 		let failure = "";

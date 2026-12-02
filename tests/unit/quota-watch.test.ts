@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import * as agy from "../../plugins/quota-watch/providers/agy.mjs";
 import * as claude from "../../plugins/quota-watch/providers/claude.mjs";
 import * as codex from "../../plugins/quota-watch/providers/codex.mjs";
 import * as deepseek from "../../plugins/quota-watch/providers/deepseek.mjs";
@@ -11,12 +12,14 @@ import * as opencode from "../../plugins/quota-watch/providers/opencode.mjs";
 import {
 	formatBadge,
 	formatHint,
+	providerFromContext,
 	providerFromModel,
 	resolveActiveProvider,
 	tightestWindow,
 } from "../../plugins/quota-watch/badge.mjs";
 import { isNetworkError, needsReauth } from "../../plugins/quota-watch/providers/util.mjs";
 import { collectActive, toText } from "../../plugins/quota-watch/providers/index.mjs";
+import { requestJson } from "../../plugins/quota-watch/providers/util.mjs";
 import plugin from "../../plugins/quota-watch/index.mjs";
 
 const pluginDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "plugins", "quota-watch");
@@ -54,6 +57,10 @@ function fakeHost(routes: Record<string, Route>, secrets: Record<string, string>
 				if (!key) return { ok: false, status: 404, text: "not found" };
 				const value = routes[key](init);
 				if (value instanceof Error) throw value;
+				// 直接给回包（{ok,status,text}）= 模拟真实宿主的 HTTP 语义（它对 4xx 也回 ok:true）
+				if (value && typeof value === "object" && typeof (value as any).status === "number" && "ok" in value) {
+					return value;
+				}
 				return { ok: true, status: 200, text: JSON.stringify(value) };
 			}),
 		},
@@ -74,7 +81,14 @@ describe("quota-watch manifest", () => {
 		// view:false 也需要客户端 bundle：preload 是它被加载的唯一理由
 		expect(manifest.preload).toBe(true);
 		for (const need of ["ui", "http", "net"]) expect(manifest.permissions).toContain(need);
-		for (const hostname of ["api.anthropic.com", "chatgpt.com", "api.deepseek.com"]) {
+		for (const hostname of [
+			"api.anthropic.com",
+			"chatgpt.com",
+			"api.deepseek.com",
+			// Antigravity：登录态续期 + Cloud Code 额度
+			"oauth2.googleapis.com",
+			"cloudcode-pa.googleapis.com",
+		]) {
 			expect(manifest.netAllowlist).toContain(hostname);
 		}
 		expect(manifest.settings.map((s: { key: string }) => s.key)).toEqual([
@@ -84,6 +98,7 @@ describe("quota-watch manifest", () => {
 			"deepseekKey",
 			"opencodeEnabled",
 			"opencodeKey",
+			"agyEnabled",
 			"refreshMinutes",
 		]);
 		// 只查当前供应商 → 不再提供「全部来源并排」这类模式开关
@@ -228,7 +243,7 @@ describe("deepseek provider", () => {
 });
 
 describe("opencode provider", () => {
-	it("go/status 的三档用量计换算成剩余百分比 + 重置时间", async () => {
+	it("inference/go/v1/usage 的三档已用百分比换算成剩余百分比 + 重置时间", async () => {
 		const home = makeHome();
 		writeJson(join(home, ".pi", "agent", "provider-keys.json"), {
 			"opencode-go": { activeKeyName: "pi", keys: [{ name: "pi", apiKey: "oc_sk_test" }] },
@@ -236,43 +251,70 @@ describe("opencode provider", () => {
 		writeJson(join(home, ".local", "share", "opencode", "auth.json"), {
 			"opencode-go": { type: "api", key: "sk-local" },
 		});
-		const { host } = fakeHost({
-			"opencode.ai/console/api/go/status": () => ({
-				product: "go",
-				access: {
-					endsAt: "2026-12-02T09:23:11.000Z",
-					meters: {
-						fiveHour: {
-							startsAt: "2026-11-09T06:45:28.000Z",
-							resetsAt: "2026-11-09T11:45:28.000Z",
-							limitMicroCents: "1200000000",
-							usedMicroCents: "10122818",
-						},
-						week: {
-							startsAt: "2026-11-09T00:00:00.000Z",
-							resetsAt: "2026-11-16T00:00:00.000Z",
-							limitMicroCents: "3000000000",
-							usedMicroCents: "10122818",
-						},
-						month: {
-							resetsAt: "2026-12-02T09:23:11.000Z",
-							limitMicroCents: "6000000000",
-							usedMicroCents: "71660699",
-						},
-					},
+		const { host, calls } = fakeHost({
+			"opencode.ai/inference/go/v1/usage": () => ({
+				usage: {
+					rolling: { status: "ok", percent: 2, resetsAt: "2026-11-29T20:31:45.000Z" },
+					weekly: { status: "ok", percent: 52, resetsAt: "2026-11-30T00:00:00.000Z" },
+					monthly: { status: "ok", percent: 97, resetsAt: "2026-12-02T09:23:11.000Z" },
 				},
 			}),
 		});
 		const result = await opencode.collect({ host, settings: {}, home });
 		expect(result.status).toBe("ok");
-		expect(result.plan).toContain("Go");
+		expect(result.plan).toBe("Go · 12-02 续期");
 		expect(result.windows.map((w: any) => w.id)).toEqual(["five-hour", "weekly", "monthly"]);
-		// 1 - 10122818/1200000000 ≈ 99.16%，1 - 71660699/6000000000 ≈ 98.81%
-		expect(result.windows[0].remainingPercent).toBeCloseTo(99.16, 1);
-		expect(result.windows[2].remainingPercent).toBeCloseTo(98.81, 1);
-		expect(result.windows[0].resetAt).toBe("2026-11-09T11:45:28.000Z");
+		expect(result.windows.map((w: any) => w.remainingPercent)).toEqual([98, 48, 3]);
+		expect(result.windows[0].usedPercent).toBe(2);
+		expect(result.windows[0].resetAt).toBe("2026-11-29T20:31:45.000Z");
+		expect(calls[0].url).toBe("https://opencode.ai/inference/go/v1/usage");
+		expect(calls[0].init.headers.Authorization).toBe("Bearer oc_sk_test");
 		// 本机登录态列表照样附上
 		expect(result.extra.map((e: any) => e.label)).toContain("opencode-go");
+	});
+
+	it("遵循 PI_CODING_AGENT_DIR，便携版不会漏掉自定义目录里的 Key", async () => {
+		const home = makeHome();
+		const agentDir = join(home, "portable-agent");
+		writeJson(join(agentDir, "auth.json"), { "opencode-go": { type: "api_key", key: "oc_sk_portable" } });
+		vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+		try {
+			const { host, calls } = fakeHost({
+				"opencode.ai/inference/go/v1/usage": () => ({
+					usage: { rolling: { status: "ok", percent: 10, resetsAt: "2099-01-01T00:00:00.000Z" } },
+				}),
+			});
+			const result = await opencode.collect({ host, settings: {}, home });
+			expect(result.status).toBe("ok");
+			expect(result.windows[0].remainingPercent).toBe(90);
+			expect(calls[0].init.headers.Authorization).toBe("Bearer oc_sk_portable");
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
+	it("403 明确提示没有 Go 订阅权限，不误报成 Key 过期", async () => {
+		const { host } = fakeHost({
+			"opencode.ai/inference/go/v1/usage": () => ({
+				ok: true,
+				status: 403,
+				text: JSON.stringify({
+					type: "error",
+					error: { type: "EntitlementError", message: "Go subscription required." },
+				}),
+			}),
+		});
+		const result = await opencode.collect({ host, settings: { opencodeKey: "oc_sk_test" }, home: makeHome() });
+		expect(result.status).toBe("unsupported");
+		expect(result.error).toBe("Go subscription required.");
+		expect(result.hint).toContain("没有 Go 订阅权限");
+	});
+
+	it("成功回包但没有额度窗口时明确报错，不伪装成免费账号", async () => {
+		const { host } = fakeHost({ "opencode.ai/inference/go/v1/usage": () => ({ usage: {} }) });
+		const result = await opencode.collect({ host, settings: { opencodeKey: "oc_sk_test" }, home: makeHome() });
+		expect(result.status).toBe("error");
+		expect(result.error).toContain("usage");
 	});
 
 	it("没有 Key 也没有本机登录态时 signed-out，有登录态无 Key 时只读本地", async () => {
@@ -289,6 +331,198 @@ describe("opencode provider", () => {
 		expect(local.status).toBe("ok");
 		expect(local.windows).toEqual([]);
 		expect(local.extra.length).toBe(1);
+	});
+});
+
+describe("agy provider（Antigravity：Cloud Code 额度）", () => {
+	/** 假 id_token：只用来取出 email，不验签。 */
+	function idToken(payload: Record<string, unknown>): string {
+		const enc = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+		return `${enc({ alg: "none" })}.${enc(payload)}.sig`;
+	}
+
+	const CLOUD_CODE = "cloudcode-pa.googleapis.com/v1internal:";
+
+	it("读 agy 登录态，把同一份额度的多个型号聚成一条额度池", async () => {
+		const home = makeHome();
+		writeJson(join(home, ".gemini", "oauth_creds.json"), {
+			access_token: "ya29.test",
+			refresh_token: "1//refresh",
+			expiry_date: Date.now() + 3_600_000,
+			id_token: idToken({ email: "me@example.com" }),
+		});
+		const { host, calls } = fakeHost({
+			[`${CLOUD_CODE}loadCodeAssist`]: () => ({
+				currentTier: { id: "free-tier", name: "Antigravity" },
+				cloudaicompanionProject: "aicode-consumers",
+			}),
+			[`${CLOUD_CODE}fetchAvailableModels`]: () => ({
+				tabModelIds: ["chat_20706"],
+				models: {
+					"claude-sonnet-4-6": {
+						displayName: "Claude Sonnet 4.6",
+						quotaInfo: { remainingFraction: 0.5, resetTime: "2099-01-01T00:00:00Z" },
+					},
+					"gemini-3-flash": {
+						displayName: "Gemini 3 Flash",
+						quotaInfo: { remainingFraction: 1, resetTime: "2099-01-02T00:00:00Z" },
+					},
+					// 同一个额度池里的另两个型号：数字与重置时间完全一样，不该单开一行
+					"gemini-2.5-pro": {
+						displayName: "Gemini 2.5 Pro",
+						quotaInfo: { remainingFraction: 1, resetTime: "2099-01-02T00:00:00Z" },
+					},
+					// 补全端点与没有额度的型号：都不上卡片
+					chat_20706: { quotaInfo: { remainingFraction: 1 } },
+					"gemini-3-flash-image": { displayName: "Gemini 3 Flash Image" },
+				},
+			}),
+		});
+
+		const result = await agy.collect({ host, home });
+		expect(result.status).toBe("ok");
+		expect(result.account).toBe("me@example.com");
+		// 免费档的档位名就是 provider 名，不占卡片的档位位
+		expect(result.plan).toBe("");
+		// 最紧的排前面；两个同池的 Gemini 合成一行，用家族名
+		expect(result.windows.map((w: any) => [w.label, w.remainingPercent])).toEqual([
+			["Claude Sonnet 4.6", 50],
+			["Gemini", 100],
+		]);
+		expect(result.windows[0].resetAt).toBe("2099-01-01T00:00:00.000Z");
+
+		const [assist, models] = calls;
+		expect(assist.url).toBe(`https://${CLOUD_CODE}loadCodeAssist`);
+		expect(assist.init.headers.authorization).toBe("Bearer ya29.test");
+		// 后端按 UA 认客户端形态
+		expect(assist.init.headers["user-agent"]).toBe("antigravity");
+		expect(JSON.parse(assist.init.body).metadata.ideType).toBe("ANTIGRAVITY");
+		expect(JSON.parse(models.init.body)).toEqual({ project: "aicode-consumers" });
+	});
+
+	it("access token 过期时用 refresh_token 续期，且不回写凭据文件", async () => {
+		vi.stubEnv("ANTIGRAVITY_OAUTH_CLIENT_ID", "test-client.apps.googleusercontent.com");
+		vi.stubEnv("ANTIGRAVITY_OAUTH_CLIENT_SECRET", "test-client-secret");
+		try {
+			const home = makeHome();
+			const file = join(home, ".gemini", "oauth_creds.json");
+			writeJson(file, { access_token: "stale", refresh_token: "1//refresh", expiry_date: Date.now() - 60_000 });
+			const before = readFileSync(file, "utf8");
+			const { host, calls } = fakeHost({
+				"oauth2.googleapis.com/token": () => ({ access_token: "fresh", expires_in: 3600 }),
+				[`${CLOUD_CODE}loadCodeAssist`]: () => ({ currentTier: { id: "free-tier", name: "Antigravity" } }),
+				[`${CLOUD_CODE}fetchAvailableModels`]: () => ({
+					models: {
+						"gpt-oss-120b-medium": {
+							displayName: "GPT-OSS 120B (Medium)",
+							quotaInfo: { remainingFraction: 0.25, resetTime: "2099-01-03T00:00:00Z" },
+						},
+					},
+				}),
+			});
+
+			const result = await agy.collect({ host, home });
+			expect(result.status).toBe("ok");
+			expect(result.windows[0].remainingPercent).toBe(25);
+			expect(calls[0].url).toBe("https://oauth2.googleapis.com/token");
+			const body = new URLSearchParams(calls[0].init.body);
+			expect(body.get("grant_type")).toBe("refresh_token");
+			expect(body.get("refresh_token")).toBe("1//refresh");
+			expect(body.get("client_id")).toContain(".apps.googleusercontent.com");
+			expect(calls[1].init.headers.authorization).toBe("Bearer fresh");
+			// 凭据文件归 agy 自己：只读不写
+			expect(readFileSync(file, "utf8")).toBe(before);
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
+	it("refresh_token 失效归为 expired（让用户重跑 agy 登录）", async () => {
+		vi.stubEnv("ANTIGRAVITY_OAUTH_CLIENT_ID", "test-client.apps.googleusercontent.com");
+		vi.stubEnv("ANTIGRAVITY_OAUTH_CLIENT_SECRET", "test-client-secret");
+		try {
+			const home = makeHome();
+			writeJson(join(home, ".gemini", "oauth_creds.json"), {
+				access_token: "stale",
+				refresh_token: "revoked",
+				expiry_date: 0,
+			});
+			// 真实宿主的形状：传输成功，但 HTTP 状态是 400
+			const { host } = fakeHost({
+				"oauth2.googleapis.com/token": () => ({
+					ok: true,
+					status: 400,
+					text: JSON.stringify({ error: "invalid_grant", error_description: "Token has been expired or revoked." }),
+				}),
+			});
+
+			const result = await agy.collect({ host, home });
+			expect(result.status).toBe("expired");
+			expect(result.hint).toContain("agy");
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
+	it("没有登录态时 signed-out，不出网", async () => {
+		const { host, calls } = fakeHost({});
+		const result = await agy.collect({ host, home: makeHome() });
+		expect(result.status).toBe("signed-out");
+		expect(result.hint).toContain("oauth_creds.json");
+		expect(calls).toHaveLength(0);
+	});
+
+	it("付费档带上 prompt 额度；型号表读不到时仍给出档位与这批额度", async () => {
+		const home = makeHome();
+		writeJson(join(home, ".gemini", "oauth_creds.json"), {
+			access_token: "ya29.pro",
+			refresh_token: "1//refresh",
+			expiry_date: Date.now() + 3_600_000,
+		});
+		const { host } = fakeHost({
+			[`${CLOUD_CODE}loadCodeAssist`]: () => ({
+				currentTier: { id: "free-tier", name: "Antigravity" },
+				paidTier: { id: "standard-tier", name: "Google AI Pro" },
+				planInfo: { monthlyPromptCredits: 300 },
+				availablePromptCredits: 60,
+				cloudaicompanionProject: { id: "proj-1" },
+			}),
+			[`${CLOUD_CODE}fetchAvailableModels`]: () => ({
+				ok: true,
+				status: 403,
+				text: JSON.stringify({ error: { code: 403, message: "Permission denied" } }),
+			}),
+		});
+
+		const result = await agy.collect({ host, home });
+		expect(result.status).toBe("ok");
+		expect(result.plan).toBe("Google AI Pro");
+		expect(result.windows.map((w: any) => [w.label, w.remainingPercent])).toEqual([["Prompt 额度 60/300", 20]]);
+	});
+});
+
+describe("宿主 net.fetch 的 HTTP 语义", () => {
+	it("宿主对 4xx 也回 ok:true 时，requestJson 仍按 HTTP 状态抛错并带 status / 厂商 code", async () => {
+		const host = {
+			net: {
+				fetch: async () => ({
+					ok: true,
+					status: 400,
+					text: JSON.stringify({ error: "invalid_grant", error_description: "Token has been expired or revoked." }),
+				}),
+			},
+		};
+		// 只看 ok 的话，厂商的错误 JSON 会被当成正常数据 —— 续期 / 登录失效分支就静默失效了
+		await expect(
+			requestJson(host as any, "https://oauth2.googleapis.com/token", { method: "POST" }),
+		).rejects.toMatchObject({ status: 400, code: "invalid_grant", message: "Token has been expired or revoked." });
+	});
+
+	it("2xx 正常回 JSON；传输层 error 仍当错误抛出", async () => {
+		const ok = { net: { fetch: async () => ({ ok: true, status: 200, text: JSON.stringify({ a: 1 }) }) } };
+		await expect(requestJson(ok as any, "https://x.test/a")).resolves.toEqual({ a: 1 });
+		const broken = { net: { fetch: async () => ({ ok: false, error: "fetch failed" }) } };
+		await expect(requestJson(broken as any, "https://x.test/a")).rejects.toThrow("fetch failed");
 	});
 });
 
@@ -478,6 +712,22 @@ describe("底栏徽标与当前供应商识别", () => {
 		expect(providerFromModel(model)).toBe(expected);
 	});
 
+	// 原生 CLI 引擎自己就是执行者，花的是它自己的订阅：Antigravity 也会跑 claude 型号
+	const contextCases: Array<[string, string, string]> = [
+		["claude-sonnet-4-6", "agy", "agy"],
+		["gemini-3-flash", "agy", "agy"],
+		["", "agy", "agy"],
+		["claude-sonnet-4-6", "claude", "claude"],
+		["gpt-5.1-codex", "codex", "codex"],
+		["claude-sonnet-4-6", "pi", "claude"],
+		["opencode-go/grok-4.7", "dsh", "opencode"],
+		["magpie/qwen3-coder", "pi", ""],
+	];
+
+	it.each(contextCases)("模型 %s + 引擎 %s → 供应商 %s", (model, engine, expected) => {
+		expect(providerFromContext(model, engine)).toBe(expected);
+	});
+
 	// collectActive() 只返回当前供应商那一条，所以夹具也按「一条」来摆
 	const providers: Record<string, any> = {
 		claude: { id: "claude", name: "Claude Code", status: "signed-out", windows: [] },
@@ -620,12 +870,12 @@ describe("collectActive 只查当前供应商", () => {
 });
 
 /** 插件入口用的假宿主：在 provider 级假 fetch 之上补齐 route / 事件 / 工具注册。 */
-function fakePluginHost(routes: Record<string, Route>, model = "") {
+function fakePluginHost(routes: Record<string, Route>, model = "", engine = "") {
 	const { host, calls } = fakeHost(routes);
 	let summaryHandler: any = null;
 	let emitModel: (snap: any) => void = () => {};
 	Object.assign(host, {
-		getActiveConversation: () => ({ model }),
+		getActiveConversation: () => ({ model, engine }),
 		onClientModelChanged: (fn: (snap: any) => void) => {
 			emitModel = fn;
 			return () => {};
@@ -662,10 +912,44 @@ function fakePluginHost(routes: Record<string, Route>, model = "") {
 describe("plugin 入口：底栏只按当前供应商出网", () => {
 	const env = { ...process.env };
 	afterEach(() => {
-		for (const key of ["DEEPSEEK_API_KEY", "CODEX_HOME"]) {
+		for (const key of ["DEEPSEEK_API_KEY", "CODEX_HOME", "AGY_OAUTH_CREDS"]) {
 			const value = env[key];
 			if (value === undefined) delete process.env[key];
 			else process.env[key] = value;
+		}
+	});
+
+	it("当前引擎是 Antigravity：即使模型名是 claude 的，查的也是 agy 的额度", async () => {
+		const home = makeHome();
+		const creds = join(home, "agy-oauth.json");
+		writeJson(creds, { access_token: "ya29.a", refresh_token: "1//r", expiry_date: Date.now() + 3_600_000 });
+		process.env.AGY_OAUTH_CREDS = creds;
+		const { host, calls, summary } = fakePluginHost(
+			{
+				"cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": () => ({
+					currentTier: { id: "free-tier", name: "Antigravity" },
+				}),
+				"cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels": () => ({
+					models: {
+						"claude-sonnet-4-6": {
+							displayName: "Claude Sonnet 4.6",
+							quotaInfo: { remainingFraction: 0.5, resetTime: "2099-01-01T00:00:00Z" },
+						},
+					},
+				}),
+			},
+			"claude-sonnet-4-6",
+			"agy",
+		);
+		const dispose = plugin.activate(host);
+		try {
+			const body = await summary();
+			expect(body.activeProvider).toBe("agy");
+			expect(body.providers.map((p: any) => p.id)).toEqual(["agy"]);
+			expect(body.footer.text).toBe("AG 50%");
+			expect(calls.every((call) => call.url.includes("googleapis.com"))).toBe(true);
+		} finally {
+			dispose();
 		}
 	});
 

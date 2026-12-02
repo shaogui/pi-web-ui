@@ -1,5 +1,5 @@
 import { CanvasRuntimeError, isCanvasMessage } from "./canvas-runtime-messages.js";
-import type { CanvasGraph } from "../protocol.js";
+import type { CanvasGraph, CanvasRunInput } from "../protocol.js";
 import { isSafeGraphId } from "./canvas-store.js";
 
 const roles = new Set([
@@ -30,10 +30,11 @@ const roles = new Set([
 	"cron",
 	"webhook",
 	"transform",
+	"speech",
 	"pstack",
 	"skill",
 ]);
-const engines = new Set(["pi", "dsh", "codex", "claude", "durable"]);
+const engines = new Set(["pi", "codex", "claude", "durable"]);
 const edges = new Set([
 	"handoff",
 	"review",
@@ -55,6 +56,71 @@ const states = new Set([
 	"skipped",
 	"cancelled",
 ]);
+
+export function assertCanvasRunInput(value: unknown): asserts value is CanvasRunInput {
+	if (!value || typeof value !== "object")
+		throw new CanvasRuntimeError("Invalid canvas run input", "error.invalidRunInput");
+	const input = value as CanvasRunInput;
+	if (!["manual", "schedule", "webhook", "watch", "poll"].includes(input.source) || !Number.isFinite(input.at))
+		throw new CanvasRuntimeError("Invalid canvas run input", "error.invalidRunInput");
+	if (input.text !== undefined && (typeof input.text !== "string" || input.text.length > 8000))
+		throw new CanvasRuntimeError("Canvas trigger text exceeds 8000 characters", "error.invalidRunInput");
+	if (input.data !== undefined) {
+		if (!input.data || typeof input.data !== "object" || Array.isArray(input.data))
+			throw new CanvasRuntimeError("Invalid canvas trigger data", "error.invalidRunInput");
+		const entries = Object.entries(input.data);
+		if (
+			entries.length > 64 ||
+			entries.some(
+				([key, item]) =>
+					key.length > 128 ||
+					!["string", "number", "boolean"].includes(typeof item) ||
+					(typeof item === "string" && item.length > 2000) ||
+					(typeof item === "number" && !Number.isFinite(item)),
+			)
+		)
+			throw new CanvasRuntimeError("Invalid canvas trigger data", "error.invalidRunInput");
+	}
+	if (input.files !== undefined) {
+		if (!Array.isArray(input.files) || input.files.length > 20)
+			throw new CanvasRuntimeError("Canvas trigger accepts at most 20 files", "error.invalidRunInput");
+		for (const file of input.files) {
+			if (
+				!file ||
+				typeof file.path !== "string" ||
+				!file.path.trim() ||
+				file.path.length > 4096 ||
+				(file.bytes !== undefined && (!Number.isFinite(file.bytes) || file.bytes < 0)) ||
+				(file.mime !== undefined && (typeof file.mime !== "string" || file.mime.length > 128))
+			)
+				throw new CanvasRuntimeError("Invalid canvas trigger file", "error.invalidRunInput");
+		}
+	}
+	for (const key of ["triggerId", "dedupeKey", "eventId"] as const) {
+		if (input[key] !== undefined && (typeof input[key] !== "string" || input[key].length > 300))
+			throw new CanvasRuntimeError("Invalid canvas trigger identity", "error.invalidRunInput");
+	}
+}
+
+function assertSpeechConfig(config: CanvasGraph["nodes"][number]["config"]): void {
+	const cfg = config ?? {};
+	const mode = cfg.mode;
+	if (mode !== "stt" && mode !== "tts")
+		throw new CanvasRuntimeError("Speech nodes require mode stt or tts", "error.invalidNodeParams");
+	if (cfg.provider !== undefined && (typeof cfg.provider !== "string" || cfg.provider.length > 128))
+		throw new CanvasRuntimeError("Invalid speech provider", "error.invalidNodeParams");
+	for (const key of ["model", "lang", "voice", "inputPath", "outPath"] as const) {
+		if (cfg[key] !== undefined && (typeof cfg[key] !== "string" || cfg[key].length > 4096))
+			throw new CanvasRuntimeError(`Invalid speech parameter: ${key}`, "error.invalidNodeParams");
+	}
+	if (
+		cfg.rate !== undefined &&
+		(typeof cfg.rate !== "number" || !Number.isFinite(cfg.rate) || cfg.rate < 0.5 || cfg.rate > 2)
+	)
+		throw new CanvasRuntimeError("Speech rate must be between 0.5 and 2", "error.invalidNodeParams");
+	if (cfg.format !== undefined && !["wav", "mp3", "aac", "ogg"].includes(String(cfg.format)))
+		throw new CanvasRuntimeError("Unsupported speech output format", "error.invalidNodeParams");
+}
 
 export function assertCanvasGraph(value: unknown): asserts value is CanvasGraph {
 	if (!value || typeof value !== "object") throw new CanvasRuntimeError("Invalid canvas graph", "error.invalidGraph");
@@ -92,7 +158,9 @@ export function assertCanvasGraph(value: unknown): asserts value is CanvasGraph 
 		for (const key of ["currentActionMessage", "errorMessage"] as const)
 			if (n[key] !== undefined && !isCanvasMessage(n[key]))
 				throw new CanvasRuntimeError(`Invalid node message metadata: ${n.id}`, "error.invalidNodeParams", { id: n.id });
+		if (n.role === "speech") assertSpeechConfig(n.config);
 	}
+	if (g.run?.input !== undefined) assertCanvasRunInput(g.run.input);
 	const edgeIds = new Set<string>();
 	const connections = new Set<string>();
 	const forward = new Map(g.nodes.map((node) => [node.id, [] as string[]]));

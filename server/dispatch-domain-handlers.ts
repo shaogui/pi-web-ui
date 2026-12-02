@@ -7,6 +7,7 @@ import { remoteNativeCliCleanupQueue } from "./native-cli-remote-cleanup.js";
 import { normalizePathKey } from "./client-state.js";
 import { runWorkspaceCommand } from "./workspace-queue.js";
 import { prepareNativeCliPaste, type NativeCliPasteContext } from "./native-cli.js";
+import { pickSetSettingsPayload } from "../packages/keel/src/domains/settings/patch.js";
 
 export function handleFileMessage(msg: ClientMessage, cs: DispatchSession): boolean {
 	switch (msg.type) {
@@ -52,6 +53,8 @@ export function handleFileMessage(msg: ClientMessage, cs: DispatchSession): bool
 				void runWorkspaceCommand(cs, async () => {
 					try {
 						await cs.makeDir(msg.path, true);
+						const customName = msg.name?.trim();
+						if (customName) await cs.renameProject?.(msg.path, customName);
 					} catch (err) {
 						cs.emitNotice(
 							"error",
@@ -67,6 +70,8 @@ export function handleFileMessage(msg: ClientMessage, cs: DispatchSession): bool
 			void runWorkspaceCommand(cs, async () => {
 				try {
 					await cs.setCwd(msg.path);
+					const customName = msg.name?.trim();
+					if (customName) await cs.renameProject?.(msg.path, customName);
 				} catch (err) {
 					cs.emitNotice(
 						"error",
@@ -165,7 +170,7 @@ export function handleScmMessage(msg: ClientMessage, cs: DispatchSession, send: 
 					reqId: msg.reqId,
 					kind: "commitmsg",
 					ok: false,
-					error: "当前引擎不支持 AI 生成提交信息（请用 pi 引擎）/ AI commit messages need the pi engine",
+					error: "当前引擎不支持 AI 生成提交信息 / AI commit messages are unavailable on this engine",
 				});
 			}
 			return true;
@@ -237,9 +242,6 @@ export function handleBgServerMessage(msg: ClientMessage, cs: DispatchSession): 
 
 export function handlePresetAndDshMessage(msg: ClientMessage, cs: DispatchSession): boolean {
 	switch (msg.type) {
-		case "dsh_patches_list":
-			void cs.listDshPatches?.();
-			return true;
 		case "dsh_preset_list":
 			void cs.refreshAgentPresets?.();
 			return true;
@@ -257,21 +259,6 @@ export function handlePresetAndDshMessage(msg: ClientMessage, cs: DispatchSessio
 			return true;
 		case "claude_permission_mode":
 			void cs.setClaudePermissionMode?.(msg.mode);
-			return true;
-		case "dsh_patches_rescan":
-			void cs.rescanDshPatches?.();
-			return true;
-		case "dsh_patch_install":
-			void cs.installDshPatch?.(msg.spec, msg.id);
-			return true;
-		case "dsh_patch_toggle":
-			void cs.toggleDshPatch?.(msg.name, msg.enabled);
-			return true;
-		case "dsh_patch_delete":
-			void cs.deleteDshPatch?.(msg.name);
-			return true;
-		case "dsh_market_fetch":
-			void cs.fetchDshMarket?.(msg.force);
 			return true;
 		case "save_preset":
 			void cs.savePreset(msg.name, msg.groups);
@@ -323,7 +310,7 @@ export function handlePresetAndDshMessage(msg: ClientMessage, cs: DispatchSessio
 export function handleModelAndProviderMessage(msg: ClientMessage, cs: DispatchSession): boolean {
 	switch (msg.type) {
 		case "list_models":
-			void cs.listModels();
+			void cs.listModels(msg.refresh);
 			return true;
 		case "set_model":
 			void cs.setModel(msg.modelId);
@@ -758,8 +745,14 @@ export function handleSessionLifecycleMessage(
 		case "remove_project":
 			void cs.removeProject(msg.path);
 			return true;
+		case "rename_project":
+			void cs.renameProject?.(msg.path, msg.name);
+			return true;
 		case "delete_session":
 			void cs.deleteSession(msg.path);
+			return true;
+		case "delete_project_sessions":
+			void cs.deleteProjectSessions?.(msg.path);
 			return true;
 		case "rename_session":
 			void cs.renameSession(msg.path, msg.name);
@@ -952,90 +945,7 @@ export function handleSettingsMessage(
 			// 同步抛错与 Promise 拒绝都要回告前端；实现可能是同步 mock（返回 undefined）
 			const saving = (
 				cs as unknown as { setSettings: (p: Record<string, unknown>) => Promise<void> | void }
-			).setSettings({
-				promptMode: msg.promptMode,
-				customSystemPrompt: msg.customSystemPrompt,
-				promptTemplate: (msg as { promptTemplate?: string }).promptTemplate,
-				promptOverrides: (msg as { promptOverrides?: Record<string, string> }).promptOverrides,
-				promptDisabled: (msg as { promptDisabled?: string[] }).promptDisabled,
-				toolPromptOverrides: (msg as { toolPromptOverrides?: Record<string, unknown> }).toolPromptOverrides,
-				disabledSkills: msg.disabledSkills,
-				disabledExtensions: msg.disabledExtensions,
-				disabledAgentTools: msg.disabledAgentTools,
-				toolOnDemandTools: (msg as { toolOnDemandTools?: string[] }).toolOnDemandTools,
-				disabledPluginTools: (msg as { disabledPluginTools?: string[] }).disabledPluginTools,
-				disabledPlugins: msg.disabledPlugins,
-				terminalToolsEnabled: msg.terminalToolsEnabled,
-				nativeCliInheritModel: msg.nativeCliInheritModel,
-				terminalBash: msg.terminalBash,
-				terminalBashIdleMs: msg.terminalBashIdleMs,
-				terminalBashMaxForegroundMs: (msg as { terminalBashMaxForegroundMs?: number }).terminalBashMaxForegroundMs,
-				toolWatchdogTimeoutMs: (msg as { toolWatchdogTimeoutMs?: number }).toolWatchdogTimeoutMs,
-				readDirEnabled: (msg as { readDirEnabled?: boolean }).readDirEnabled,
-				bgAutoCleanupMin: (msg as { bgAutoCleanupMin?: number }).bgAutoCleanupMin,
-				toolLazyLoading: (msg as { toolLazyLoading?: boolean }).toolLazyLoading,
-				toolApprovalEnabled: (msg as { toolApprovalEnabled?: boolean }).toolApprovalEnabled,
-				questionnaireEnabled: (msg as { questionnaireEnabled?: boolean }).questionnaireEnabled,
-				questionPresentation: msg.questionPresentation,
-				toolApprovalPresentation: msg.toolApprovalPresentation,
-				questionTimeoutSeconds: msg.questionTimeoutSeconds,
-				parallelReminderEnabled: (msg as { parallelReminderEnabled?: boolean }).parallelReminderEnabled,
-				goalModeEnabled: (msg as { goalModeEnabled?: boolean }).goalModeEnabled,
-				thinkingWrap: msg.thinkingWrap,
-				toolsWrap: msg.toolsWrap,
-				toolImagesEnabled: (msg as { toolImagesEnabled?: boolean }).toolImagesEnabled,
-				keepRecentMessages: (msg as { keepRecentMessages?: number }).keepRecentMessages,
-				reversePagination: (msg as { reversePagination?: boolean }).reversePagination,
-				showForkedParentSessions: (msg as { showForkedParentSessions?: boolean }).showForkedParentSessions,
-				retainFinishedConversations: msg.retainFinishedConversations,
-				openRecentSessionOnProjectSwitch: msg.openRecentSessionOnProjectSwitch,
-				devNoCache: (msg as { devNoCache?: boolean }).devNoCache,
-				autoReload: (msg as { autoReload?: boolean }).autoReload,
-				skillsFullText: (msg as { skillsFullText?: string[] }).skillsFullText,
-				skillsCatalogMaxDesc: msg.skillsCatalogMaxDesc,
-				skillsCatalogShowLocation: msg.skillsCatalogShowLocation,
-				skillsCatalogBudget: msg.skillsCatalogBudget,
-				skillsMaxFileBytes: msg.skillsMaxFileBytes,
-				skillsFullTextMaxBytes: msg.skillsFullTextMaxBytes,
-				codemodeMode: msg.codemodeMode,
-				codemodeInlineBudget: msg.codemodeInlineBudget,
-				visionBridgeEnabled: msg.visionBridgeEnabled,
-				visionBridgeModel: msg.visionBridgeModel,
-				visionBridgePromptMode: msg.visionBridgePromptMode,
-				visionBridgePrompt: msg.visionBridgePrompt,
-				quickAskEnabled: msg.quickAskEnabled,
-				quickAskModel: msg.quickAskModel,
-				quickAskThinking: msg.quickAskThinking,
-				botDraftModel: msg.botDraftModel,
-				botDraftThinking: msg.botDraftThinking,
-				quickAskSystemPrompt: msg.quickAskSystemPrompt,
-				quickAskExplainPrompt: msg.quickAskExplainPrompt,
-				quickAskTranslateModel: msg.quickAskTranslateModel,
-				quickAskTranslateEnabled: msg.quickAskTranslateEnabled,
-				quickAskTranslateTarget: msg.quickAskTranslateTarget,
-				quickAskTranslateStyle: msg.quickAskTranslateStyle,
-				quickAskTranslatePrompt: msg.quickAskTranslatePrompt,
-				quickAskReferenceMenus: msg.quickAskReferenceMenus,
-				quickAskConversationScope: msg.quickAskConversationScope,
-				quickAskFolderScope: msg.quickAskFolderScope,
-				subagentDefaultModel: (msg as { subagentDefaultModel?: string | null }).subagentDefaultModel,
-				subagentMaxDepth: (msg as { subagentMaxDepth?: number }).subagentMaxDepth,
-				subagentAutoWakeMaxTurns: (msg as { subagentAutoWakeMaxTurns?: number }).subagentAutoWakeMaxTurns,
-				retryMaxAttempts: (msg as { retryMaxAttempts?: number }).retryMaxAttempts,
-				softCapTokens: (msg as { softCapTokens?: number }).softCapTokens,
-				softCapByModel: (msg as { softCapByModel?: Record<string, number> }).softCapByModel,
-				autoCompactionInstructions: (msg as { autoCompactionInstructions?: string }).autoCompactionInstructions,
-				reviewPrompt: msg.reviewPrompt,
-				reviewDisabledSkills: msg.reviewDisabledSkills,
-				disabledMarkers: (msg as { disabledMarkers?: string[] }).disabledMarkers,
-				quickPhrases: (msg as { quickPhrases?: string[] }).quickPhrases,
-				quickPhrasesEnabled: (msg as { quickPhrasesEnabled?: boolean }).quickPhrasesEnabled,
-				minimalNewChat: (msg as { minimalNewChat?: boolean }).minimalNewChat,
-				preserveDraftAcrossConversations: (msg as { preserveDraftAcrossConversations?: boolean })
-					.preserveDraftAcrossConversations,
-				quickPhrasesSeeded: (msg as { quickPhrasesSeeded?: boolean }).quickPhrasesSeeded,
-				uiLayout: (msg as { uiLayout?: unknown }).uiLayout,
-			});
+			).setSettings(pickSetSettingsPayload(msg as unknown as Record<string, unknown>));
 			void Promise.resolve(saving).catch((error) => {
 				// 保存失败必须回告前端：否则面板只能靠超时猜，用户永远不知道改没生效
 				send?.({
@@ -1247,12 +1157,13 @@ export function handleRemoteSshMessage(
 			return true;
 		case "remote_ssh_list_profiles":
 			void (async () => {
-				const profiles = await remoteSshSvc.listProfiles();
+				const [profiles, localKeys] = await Promise.all([remoteSshSvc.listProfiles(), remoteSshSvc.listLocalKeys()]);
 				const error = remoteSshSvc.profilesStorageIssue();
 				send({
 					type: "remote_ssh_profiles_result",
 					reqId: msg.reqId,
 					profiles,
+					localKeys,
 					...(error ? { error } : {}),
 				});
 			})();

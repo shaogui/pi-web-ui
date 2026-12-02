@@ -1,11 +1,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { VERSION } from "@earendil-works/pi-coding-agent";
-import { runtimeBaseCandidates } from "./dsh/preset-clones.js";
 import { runProcess } from "./run-process.js";
 import type { EngineStatus } from "./protocol.js";
 import { probeClaudeCode } from "./universal/drivers/claude-code.js";
 import { probeCodex } from "./universal/drivers/codex.js";
+import { probeAgy } from "./universal/drivers/agy.js";
 import {
 	compareVersions,
 	defaultFetcher,
@@ -21,6 +21,7 @@ export interface EnginePackageMeta {
 	id: string;
 	packageName: string;
 	cliPackageName?: string | null;
+	acpPackageName?: string | null;
 	installCommand: string;
 }
 
@@ -42,6 +43,7 @@ const registryCache = new Map<string, RegistryCacheEntry>();
 interface EngineEntry {
 	status: EngineStatus;
 	probedAt: number;
+	installedAt?: number;
 	updating: boolean;
 	uninstalling: boolean;
 }
@@ -109,66 +111,6 @@ export function probePi(): EngineStatus {
 	};
 }
 
-export async function probeDsh(force = false): Promise<EngineStatus> {
-	const pkgName = ENGINE_PACKAGES.dsh.packageName;
-
-	try {
-		const globalProbe = probeGlobalPackage(pkgName, { refresh: force });
-		if (globalProbe.installed) {
-			return { id: "dsh", installed: true, packageName: pkgName, version: globalProbe.version };
-		}
-	} catch {}
-
-	try {
-		for (const root of runtimeBaseCandidates()) {
-			if (!root) continue;
-			const dshPkgJson = join(root, "@deepseek-ai", "dsh", "package.json");
-			if (existsSync(dshPkgJson)) {
-				try {
-					const pkg = JSON.parse(readFileSync(dshPkgJson, "utf8")) as { version?: string };
-					return { id: "dsh", installed: true, packageName: pkgName, version: pkg.version };
-				} catch {
-					return { id: "dsh", installed: true, packageName: pkgName };
-				}
-			}
-
-			const flatBase = join(root, "@deepseek-ai", "dsh-base", "cordis.patch.yml");
-			const flatBoot = join(root, "@deepseek-ai", "dsh-app-boot", "lib", "index.js");
-			if (existsSync(flatBase) && existsSync(flatBoot)) {
-				return { id: "dsh", installed: true, packageName: pkgName };
-			}
-
-			const nestedBase = join(
-				root,
-				"@deepseek-ai",
-				"dsh",
-				"node_modules",
-				"@deepseek-ai",
-				"dsh-base",
-				"cordis.patch.yml",
-			);
-			const nestedBoot = join(
-				root,
-				"@deepseek-ai",
-				"dsh",
-				"node_modules",
-				"@deepseek-ai",
-				"dsh-app-boot",
-				"lib",
-				"index.js",
-			);
-			if (existsSync(nestedBase) && existsSync(nestedBoot)) {
-				return { id: "dsh", installed: true, packageName: pkgName };
-			}
-		}
-	} catch {}
-
-	const cliProbe = await probeEngineCliVersion("dsh");
-	if (cliProbe.available) return { id: "dsh", installed: true, packageName: pkgName, version: cliProbe.version };
-
-	return { id: "dsh", installed: false, packageName: pkgName };
-}
-
 export async function probeClaude(force = false): Promise<EngineStatus> {
 	const pkgName = ENGINE_PACKAGES.claude.packageName;
 	try {
@@ -214,35 +156,68 @@ export async function probeDurable(force = false): Promise<EngineStatus> {
 	return { id: "durable", installed: false, packageName: pkgName };
 }
 
-export async function probeEngine(id: string, force = false): Promise<EngineStatus> {
+export async function probeEngine(
+	id: string,
+	force = false,
+	options?: { skipUpdateCheck?: boolean },
+): Promise<EngineStatus> {
 	const entry = engineRegistry.get(id);
-	if (!force && entry && entry.probedAt > 0 && Date.now() - entry.probedAt < CACHE_TTL_MS) {
-		return toPublicStatus(entry);
+	const now = Date.now();
+	if (!force && entry) {
+		if (options?.skipUpdateCheck) {
+			const freshAt = Math.max(entry.probedAt, entry.installedAt ?? 0);
+			if (freshAt > 0 && now - freshAt < CACHE_TTL_MS) {
+				return toPublicStatus(entry);
+			}
+		} else if (entry.probedAt > 0 && now - entry.probedAt < CACHE_TTL_MS) {
+			return toPublicStatus(entry);
+		}
 	}
 	let result: EngineStatus;
 	if (id === "pi") {
 		result = probePi();
-	} else if (id === "dsh") {
-		result = await probeDsh(force);
 	} else if (id === "claude") {
 		result = await probeClaude(force);
 	} else if (id === "codex") {
-		const probe = await probeCodex();
+		const probe = await probeCodex(undefined, force);
 		result = {
 			id: "codex",
 			installed: probe.available,
 			version: probe.version,
 			packageName: ENGINE_PACKAGES.codex.packageName,
 		};
+	} else if (id === "agy") {
+		const probe = await probeAgy(undefined, force);
+		result = {
+			id: "agy",
+			installed: probe.available,
+			version: probe.version,
+		};
 	} else if (id === "durable") {
 		result = await probeDurable(force);
 	} else {
 		result = { id: id as any, installed: false };
 	}
+	if (options?.skipUpdateCheck) {
+		if (result.installed && entry?.status.latestVersion && result.version === entry.status.version) {
+			result.latestVersion = entry.status.latestVersion;
+			result.hasUpdate = entry.status.hasUpdate;
+		}
+		const updatedEntry: EngineEntry = {
+			status: result,
+			probedAt: entry?.probedAt ?? 0,
+			installedAt: Date.now(),
+			updating: entry?.updating ?? false,
+			uninstalling: entry?.uninstalling ?? false,
+		};
+		engineRegistry.set(id, updatedEntry);
+		return toPublicStatus(updatedEntry);
+	}
 	await enrichWithUpdateInfo(result, force);
 	const updatedEntry: EngineEntry = {
 		status: result,
 		probedAt: Date.now(),
+		installedAt: Date.now(),
 		updating: entry?.updating ?? false,
 		uninstalling: entry?.uninstalling ?? false,
 	};
@@ -257,7 +232,7 @@ export async function probeAllEngines(force = false): Promise<EngineStatus[]> {
 	if (!force && allFresh && entries.length > 0) {
 		return entries.map(toPublicStatus);
 	}
-	await Promise.all(Object.keys(ENGINE_PACKAGES).map((id) => probeEngine(id, force)));
+	await Promise.all([...Object.keys(ENGINE_PACKAGES), "agy"].map((id) => probeEngine(id, force)));
 	return Array.from(engineRegistry.values()).map(toPublicStatus);
 }
 
@@ -312,7 +287,7 @@ export async function uninstallEngineBackground(
 	}
 
 	if (currentEntry) currentEntry.uninstalling = true;
-	const packages = [meta.packageName, meta.cliPackageName].filter((p): p is string => Boolean(p));
+	const packages = [meta.packageName, meta.cliPackageName, meta.acpPackageName].filter((p): p is string => Boolean(p));
 	const timeoutMs = Math.max(10_000, Number(options?.timeoutMs ?? 180_000));
 	try {
 		const res = await runNpmGlobal(["uninstall", "-g", ...packages], timeoutMs, "卸载");
@@ -350,7 +325,7 @@ export async function updateEngineBackground(
 	}
 
 	if (currentEntry) currentEntry.updating = true;
-	const packages = [meta.packageName, meta.cliPackageName].filter((p): p is string => Boolean(p));
+	const packages = [meta.packageName, meta.cliPackageName, meta.acpPackageName].filter((p): p is string => Boolean(p));
 	const timeoutMs = Math.max(10_000, Number(options?.timeoutMs ?? 300_000));
 	const updatePkgs = packages.map((p) => `${p}@latest`);
 

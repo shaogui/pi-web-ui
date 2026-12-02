@@ -99,7 +99,7 @@ JSON Schema 也在共享仓库里：`schema/preset.schema.json`、`schema/index.
 
 ## 4. 社区共享仓库
 
-默认仓库 `xing-shuyin/pi-web-ui-presets`（`PI_WEB_PRESET_REPO` 可换成自己的 fork / 自建仓库）。结构：
+默认仓库 `xing-shuyin/pi-web-ui-presets`（`KEEL_PRESET_REPO` 可换成自己的 fork / 自建仓库）。结构：
 
 ```
 index.json                     # 目录（浏览列表的唯一来源）
@@ -115,8 +115,8 @@ scripts/validate-repo.mjs      # 仓库自检（PR/push 跑）
 
 1. **gh CLI**（装了且已登录）——全自动：
    `gh issue create --repo <repo> --title "[preset] <name>" --body-file <临时文件>`
-   （`PI_WEB_PRESET_GH` 可指定 gh 路径；正文走临时文件，不受命令行长度限制）；
-2. **GitHub API + 令牌**（无 gh 也能全自动）：令牌取 `PI_WEB_PRESET_TOKEN` > `GH_TOKEN` > `GITHUB_TOKEN`，
+   （`KEEL_PRESET_GH` 可指定 gh 路径；正文走临时文件，不受命令行长度限制）；
+2. **GitHub API + 令牌**（无 gh 也能全自动）：令牌取 `KEEL_PRESET_TOKEN` > `GH_TOKEN` > `GITHUB_TOKEN`，
    有令牌就 `POST https://api.github.com/repos/<repo>/issues`（走同一个注入的 Fetcher，因此跟随代理设置）；
    令牌无效/无权时错误体里的 message 会一并回报；
 3. **预填网页**（不需要任何凭据）——前端复制 JSON 后打开建 Issue 页。**大多数情况点一下 Submit 就行**：
@@ -126,7 +126,7 @@ scripts/validate-repo.mjs      # 仓库自检（PR/push 跑）
 回执 `method` 为 `"gh"` / `"api"`（两者都已建好 Issue，前端直接打开 URL）或 `"browser"`（前端复制 JSON + 打开链接）。
 仓库 Action 校验通过后写入 `presets/`、更新 `index.json`、评论并关闭 Issue（失败则评论原因 + 打 `needs-fix`，改完正文自动重试）。
 
-**浏览列表**（`preset_catalog`）：拉 `PI_WEB_PRESET_CATALOG_URL`（默认
+**浏览列表**（`preset_catalog`）：拉 `KEEL_PRESET_CATALOG_URL`（默认
 `https://raw.githubusercontent.com/<repo>/main/index.json`），解析 `index.json` →
 逐条过滤（`id`/`name`/`file` 必填、`file` 必须是仓库内相对路径、挡 `..` 与绝对地址、`id` 去重、
 ≤500 条）→ 按 `updatedAt` 倒序 → 回执。**5 分钟进程内缓存**（`refresh: true` 绕过）；
@@ -135,12 +135,12 @@ scripts/validate-repo.mjs      # 仓库自检（PR/push 跑）
 
 ## 5. 环境变量
 
-| 变量                        | 默认                                                       | 作用                                                                                                                               |
-| --------------------------- | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `PI_WEB_PRESET_REPO`        | `xing-shuyin/pi-web-ui-presets`                            | 共享仓库 `owner/name`（也接受 `https://github.com/owner/name(.git)`）；`off`/`0`/`false`/`no` = 关闭分享（导入/导出仍可用）        |
-| `PI_WEB_PRESET_CATALOG_URL` | `https://raw.githubusercontent.com/<repo>/main/index.json` | 目录文档地址；空串或 `off` = 关闭「浏览分享」                                                                                      |
-| `PI_WEB_PRESET_GH`          | `gh`                                                       | 一键分享调用的 GitHub CLI 路径                                                                                                     |
-| `PI_WEB_PRESET_TOKEN`       | 空                                                         | 无 gh 时的直连 API 令牌（回落顺序：`PI_WEB_PRESET_TOKEN` > `GH_TOKEN` > `GITHUB_TOKEN`）；未设就走「预填网页」路径，不需要任何凭据 |
+| 变量                      | 默认                                                       | 作用                                                                                                                             |
+| ------------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `KEEL_PRESET_REPO`        | `xing-shuyin/pi-web-ui-presets`                            | 共享仓库 `owner/name`（也接受 `https://github.com/owner/name(.git)`）；`off`/`0`/`false`/`no` = 关闭分享（导入/导出仍可用）      |
+| `KEEL_PRESET_CATALOG_URL` | `https://raw.githubusercontent.com/<repo>/main/index.json` | 目录文档地址；空串或 `off` = 关闭「浏览分享」                                                                                    |
+| `KEEL_PRESET_GH`          | `gh`                                                       | 一键分享调用的 GitHub CLI 路径                                                                                                   |
+| `KEEL_PRESET_TOKEN`       | 空                                                         | 无 gh 时的直连 API 令牌（回落顺序：`KEEL_PRESET_TOKEN` > `GH_TOKEN` > `GITHUB_TOKEN`）；未设就走「预填网页」路径，不需要任何凭据 |
 
 完整表见 `docs/env-vars.md`。
 

@@ -1,14 +1,28 @@
 import { existsSync } from "node:fs";
 import type { EngineService, DispatchSession } from "../engine-service.js";
-import type { ServerMessage, UiServiceInfo, AgentEngineCapabilities } from "../protocol.js";
+import type {
+	ServerMessage,
+	UiMessage,
+	UiServiceInfo,
+	AgentEngineCapabilities,
+	ToolBridgeEngineId,
+} from "../protocol.js";
 import type { ClientStateStore } from "../client-state.js";
-import type { PluginCommandDef } from "../plugins.js";
+import type {
+	PluginCommandDef,
+	PluginConversationQuery,
+	PluginConversationSnapshot,
+	PluginRunEvent,
+} from "../plugins.js";
 import { UniversalSessionStore } from "./session-store.js";
 import { UniversalSession } from "./universal-session.js";
 import type { BaseAgentDriver } from "./driver-base.js";
 import { MockAgentDriver } from "./drivers/mock-driver.js";
 import { DEFAULT_UNIVERSAL_CAPABILITIES } from "../engine-capabilities.js";
 import { getAppVersion } from "../pkg-info.js";
+import type { BackgroundTaskService } from "../background-task-service.js";
+import type { SchedulerStore } from "../scheduler-tasks.js";
+import type { ClaimStore } from "../claim-store.js";
 
 export type DriverFactory = (cwd: string) => BaseAgentDriver;
 
@@ -20,14 +34,26 @@ export class UniversalAgentService implements EngineService {
 	private readonly driverFactory: DriverFactory;
 	private readonly sessions = new Map<string, UniversalSession>();
 	private readonly agentDir?: string;
-	private readonly engine: string;
+	private readonly engine: ToolBridgeEngineId;
+	private readonly backgroundTasks?: BackgroundTaskService;
+	private readonly internalMcpUrl?: () => string | null;
 
 	private quiesced = false;
 	private quiescedSince?: number;
 	private socketCount = 0;
 
+	pluginToolsProvider?: (cwd?: string) => unknown[];
 	pluginCommandsProvider?: () => PluginCommandDef[];
+	/**
+	 * 定时任务调度存储（宿主单源，组合根 `wireEngineHooks` 构造后立刻塞进来）。
+	 * 有它才会给工具桥接装 `schedule`：调度器只有一个，list/cancel 看到的是同一批任务。
+	 */
+	schedulerStore?: SchedulerStore;
+	/** 并行认领表（全局单源，`wireEngineHooks` 构造后立刻塞进来）：工具桥接据此装 `claim_files`。 */
+	claimStore?: ClaimStore;
 	onQuit?: () => boolean;
+	onRunEvent?: (event: PluginRunEvent) => void;
+	onConversationChanged?: () => void;
 
 	constructor(opts: {
 		cwd: string;
@@ -35,12 +61,16 @@ export class UniversalAgentService implements EngineService {
 		agentDir?: string;
 		stateStore?: ClientStateStore;
 		driverFactory?: DriverFactory;
-		engine?: string;
+		engine?: ToolBridgeEngineId;
+		backgroundTasks?: BackgroundTaskService;
+		internalMcpUrl?: () => string | null;
 	}) {
 		this.cwd = opts.cwd;
 		this.dataDir = opts.dataDir;
 		this.agentDir = opts.agentDir;
 		this.engine = opts.engine ?? "claude";
+		this.backgroundTasks = opts.backgroundTasks;
+		this.internalMcpUrl = opts.internalMcpUrl;
 		this.store = new UniversalSessionStore(opts.dataDir, this.engine);
 		this.stateStore = opts.stateStore;
 		this.driverFactory = opts.driverFactory ?? ((cwd: string) => new MockAgentDriver(cwd));
@@ -59,7 +89,7 @@ export class UniversalAgentService implements EngineService {
 				} catch {}
 			}
 			if (typeof this.stateStore?.remember === "function") {
-				this.stateStore.remember(clientId, effectiveCwd, { promote: false });
+				this.stateStore.remember(clientId, effectiveCwd, { promote: false, clearTombstone: false });
 			}
 
 			const driver = this.driverFactory(effectiveCwd);
@@ -74,8 +104,15 @@ export class UniversalAgentService implements EngineService {
 				driver,
 				driverFactory: this.driverFactory,
 				engine: this.engine,
+				backgroundTasks: this.backgroundTasks,
+				internalMcpUrl: this.internalMcpUrl,
+				pluginToolsProvider: (cwd) => this.pluginToolsProvider?.(cwd) ?? [],
 				pluginCommandsProvider: () => this.pluginCommandsProvider?.() ?? [],
 				onQuit: () => this.onQuit?.() ?? false,
+				onRunEvent: (event) => this.onRunEvent?.(event),
+				onConversationChanged: () => this.onConversationChanged?.(),
+				schedulerStore: () => this.schedulerStore,
+				claimStore: () => this.claimStore,
 			});
 			this.sessions.set(clientId, session);
 			session.attachSink(send);
@@ -99,6 +136,17 @@ export class UniversalAgentService implements EngineService {
 
 	get(clientId: string): DispatchSession | undefined {
 		return this.sessions.get(clientId);
+	}
+
+	readConversationForPlugins(opts?: PluginConversationQuery): PluginConversationSnapshot | null {
+		const targetId = opts?.clientId;
+		if (targetId) return this.sessions.get(targetId)?.readConversationForPlugins({ clientId: targetId }) ?? null;
+		let latest: PluginConversationSnapshot | null = null;
+		for (const session of this.sessions.values()) {
+			const snap = session.readConversationForPlugins();
+			if (snap && !snap.isSubagent && (!latest || snap.at > latest.at)) latest = snap;
+		}
+		return latest;
 	}
 
 	async disposeAll(): Promise<void> {
@@ -172,7 +220,9 @@ export class UniversalAgentService implements EngineService {
 		return 0;
 	}
 
-	applyPluginAgentTools(): void {}
+	applyPluginAgentTools(): void {
+		for (const session of this.sessions.values()) session.pushSettings();
+	}
 
 	applyPluginCommandCatalog(): void {}
 
@@ -194,5 +244,15 @@ export class UniversalAgentService implements EngineService {
 	getCapabilities(): AgentEngineCapabilities {
 		const first = this.sessions.values().next().value;
 		return first ? first.getCapabilities() : DEFAULT_UNIVERSAL_CAPABILITIES;
+	}
+
+	getMessagesOfConversation(convId: string): UiMessage[] | undefined {
+		if (!convId) return undefined;
+		for (const session of this.sessions.values()) {
+			const messages = session.getMessagesOfConversation(convId);
+			if (messages !== undefined) return messages;
+		}
+		const conv = this.store.loadConversation(this.cwd, convId);
+		return conv ? [...conv.messages] : undefined;
 	}
 }

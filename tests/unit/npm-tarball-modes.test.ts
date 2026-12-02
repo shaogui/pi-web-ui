@@ -46,7 +46,6 @@ async function listModes(archive: Buffer): Promise<Map<string, number>> {
 		strict: true,
 		onReadEntry: (entry) => {
 			if (entry.type === "File") modes.set(entry.path, entry.mode ?? 0);
-			entry.resume();
 		},
 	});
 	return modes;

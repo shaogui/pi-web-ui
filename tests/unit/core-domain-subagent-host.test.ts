@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSubagentTool } from "../../packages/keel/src/adapters/tools/subagent.js";
 import {
 	createSubagentToolHost,
-	SubagentHostUnsupportedError,
 	type SubagentHostInput,
 	type SubagentSnapshotSource,
 	type SubagentSpawnSpec,
@@ -186,29 +185,99 @@ describe("domains/subagents · 工具宿主", () => {
 		expect(createSubagentToolHost(hostInput({ selfId: undefined }).input).getActiveConversationId?.()).toBeUndefined();
 	});
 
-	it("未实现的动作类成员逐个拒绝，并在错误里点名成员", async () => {
+	it("宿主没给的能力整条成员不存在（不是存在但拒绝）", async () => {
 		const host = createSubagentToolHost(hostInput().input);
-		const members: Array<[string, () => Promise<unknown>]> = [
-			["completeSubagent", async () => host.completeSubagent!("self-1", "done")],
-			["handoffSubagent", async () => host.handoffSubagent("c1", "c2", "payload")],
-			["consultParent", async () => host.consultParent!("self-1", [])],
-			["answerConsult", async () => host.answerConsult!("self-1", "c1", "r1")],
-			["escalateConsult", async () => host.escalateConsult!("self-1", "c1", "r1")],
-			["dismissSubagent", async () => host.dismissSubagent!("c1")],
-			["listLedgerRuns", async () => host.listLedgerRuns!()],
-			["getLedgerRun", async () => host.getLedgerRun!("r1")],
-			["getLedgerEvents", async () => host.getLedgerEvents!("r1")],
-			["resumeLedgerRun", async () => host.resumeLedgerRun!("self-1", "r1")],
-		];
-		for (const [member, call] of members) {
-			const error = await call().then(
-				() => undefined,
-				(err: unknown) => err,
-			);
-			expect(error, member).toBeInstanceOf(SubagentHostUnsupportedError);
-			expect((error as SubagentHostUnsupportedError).member).toBe(member);
-			expect((error as Error).message).toContain(member);
-		}
+		// 缺席 = 叶子工具的 `if (!host.xxx) throw "… is unavailable."` 守卫能生效（issue #1050）。
+		expect(host.completeSubagent).toBeUndefined();
+		expect(host.listLedgerRuns).toBeUndefined();
+		expect(host.getLedgerRun).toBeUndefined();
+		expect(host.getLedgerEvents).toBeUndefined();
+		expect(host.consultParent).toBeUndefined();
+		expect(host.answerConsult).toBeUndefined();
+		expect(host.escalateConsult).toBeUndefined();
+		expect(host.getPendingConsults).toBeUndefined();
+		expect(host.dismissSubagent).toBeUndefined();
+		expect(host.resumeLedgerRun).toBeUndefined();
+		// handoff 是接口必填成员：没接协作通道时如实说不可用，不假装成功。
+		await expect(host.handoffSubagent("c1", "c2", "payload")).rejects.toThrow(/unavailable/);
+	});
+
+	it("宿主给了能力就真的走那条实现（不再有中间桩）", async () => {
+		const calls: string[] = [];
+		const input = hostInput().input;
+		const host = createSubagentToolHost({
+			...input,
+			complete: (convId, summary) => {
+				calls.push(`complete:${convId}:${summary}`);
+				return { ok: true };
+			},
+			ledger: {
+				list: async () => {
+					calls.push("list");
+					return [];
+				},
+				read: async (runId) => {
+					calls.push(`read:${runId}`);
+					return undefined;
+				},
+				events: async (runId) => {
+					calls.push(`events:${runId}`);
+					return [];
+				},
+			},
+			handoff: async (from, to, payload) => {
+				calls.push(`handoff:${from}:${to}:${payload}`);
+			},
+			resume: async (selfId, runId) => {
+				calls.push(`resume:${selfId}:${runId}`);
+				return { ok: true, runId: "r9", convId: "c9", mode: "relaunch", previousState: "done" } as never;
+			},
+			dismiss: async (convId) => {
+				calls.push(`dismiss:${convId}`);
+				return { ok: true };
+			},
+			consult: {
+				consultParent: async (selfId) => {
+					calls.push(`consult:${selfId}`);
+					return { requestId: "r1" };
+				},
+				answerConsult: (selfId, _runId, requestId) => {
+					calls.push(`answer:${selfId}:${requestId}`);
+				},
+				escalateConsult: (selfId, _runId, requestId) => {
+					calls.push(`escalate:${selfId}:${requestId}`);
+				},
+				pending: (parentId) => {
+					calls.push(`pending:${parentId}`);
+					return [];
+				},
+			},
+		});
+		await host.completeSubagent!("self-1", "done");
+		await host.listLedgerRuns!();
+		await host.getLedgerRun!("r1");
+		await host.getLedgerEvents!("r1");
+		await host.handoffSubagent("c1", "c2", "p");
+		await host.consultParent!("self-1", []);
+		host.answerConsult!("self-1", "c1", "r1");
+		host.escalateConsult!("self-1", "c1", "r1");
+		host.getPendingConsults!("self-1");
+		await host.resumeLedgerRun!("self-1", "r1");
+		await host.dismissSubagent!("c1");
+		// 工具传下来的可能是执行身份：宿主先归一到对话 id 再交出去。
+		expect(calls).toEqual([
+			"complete:self-1:done",
+			"list",
+			"read:r1",
+			"events:r1",
+			"handoff:c1:c2:p",
+			"consult:self-1",
+			"answer:self-1:r1",
+			"escalate:self-1:r1",
+			"pending:self-1",
+			"resume:self-1:r1",
+			"dismiss:c1",
+		]);
 	});
 
 	it("观测类成员刻意留空，不去毒化 wait_all 这类已实现的动作", () => {

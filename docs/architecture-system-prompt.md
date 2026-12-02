@@ -22,7 +22,7 @@
 ## 二、组合模板与来源 token
 
     token 列表（server/prompt-composer.ts 的 PROMPT_TOKENS，默认顺序即自然拼装顺序）：
-        {{soul}}        角色（agent 人物设定；有 SYSTEM.md 时其内容，否则内置默认 =「六条工程准则」，**纯英文**，所有界面语言同一份）
+        {{soul}}        角色（agent 人物设定；有 SYSTEM.md 时其内容，否则内置默认 =「工程准则 7 条 + 交付纪律 3 条」，**纯英文**，所有界面语言同一份）
         {{context}}     <project_context>（AGENTS.md / CLAUDE.md 收集结果）
         {{tools}}       按需工具列表（Available tools / On-demand tools）+ “In addition…” 句
         {{markers}}     内置标记工具引导（markers 开启时）
@@ -46,7 +46,7 @@
         2. 全局级：<agentDir>/SYSTEM.md
         3. 都没有 → undefined → SDK 默认分支拼出内置模板（persona + tools +
            guidelines + pi_docs）。注意：这段 SDK 自带文本**不是** pi-web-ui 的内置默认，
-           内置默认（六条工程准则 + 上面那套顺序）由组合渲染产出。
+           内置默认（工程准则 + 交付纪律 + 上面那套顺序）由组合渲染产出。
     组合模式下 systemPromptOverride 返回灵魂槽位（= SYSTEM.md 原文，没有就 undefined；
     子代理模板 replace 时是模板 —— 见下一条 soul）
     → 组合模板激活时 before_agent_start 整体换掉提示词（`{{soul}}` 用同一份），
@@ -194,8 +194,8 @@
     1. 任何修改先进 pending overlay（服务端快照 ⊕ 未确认补丁），只有服务端 settings_state
        回执与补丁值一致才移除。UI 因此不会因为一次未确认（或已失败）的保存回退旧值。
     2. promptOverrides / toolPromptOverrides 是 map 语义字段（服务端「子键覆盖、空串删除」）。
-       本地 overlay 用同一语义叠加，绝不把局部 patch 当整值 —— 否则面板会把没动过的 token
-       当成已删除，再把重建结果写回服务端就是真丢配置。
+       服务端统一走 `server/settings-patch.ts`，Core / Universal / DSH 同口径；本地 overlay 用同一语义叠加，
+       绝不把局部 patch 当整值 —— 否则面板会把没动过的 token 当成已删除，再把重建结果写回服务端就是真丢配置。
     3. 草稿重建只刷新未被本地占用的 token（reconcileOverrideDraft）：正在编辑（focus）
        与已改未回执（dirty）的 token 永远保留；服务端回执一致后才释放 dirty。
     4. 顶部胶囊显示真实回执状态：saving / saved / failed（超时未确认或通道断开）。failed
@@ -206,6 +206,33 @@
     不是叠加了 pending 的 settings）。
     「恢复默认模板并清空所有覆盖」必须把现存 token 逐个发空串：空对象补丁在服务端
     是「不删任何子键」，发 {} 等于什么都没清（历史 bug，已有单测守卫）。
+
+## 全局 Agent 指令文件中心
+
+设置 → 系统提示词 →「全局 Agent 指令文件」集中管理各 Agent 的全局指令文件。事实源是
+`server/global-prompt-files.ts` 的注册表与 `web/src/components/GlobalPromptFiles.tsx` 的编辑面板；
+它管理的是**文件本身**，与 `promptOverrides` 的会话级覆盖是两条独立通道，不互相冒充。
+
+内置扫描范围：
+
+- Pi：`<agentDir>/SYSTEM.md`、`APPEND_SYSTEM.md`、`AGENTS.md`、`CLAUDE.md`。
+- Claude Code：`~/.claude/CLAUDE.md` 与 `~/.claude/rules/*.md`。
+- Codex：`$CODEX_HOME/AGENTS.md`（缺省 `~/.codex/AGENTS.md`）。
+- Cursor：`~/.cursor/rules/*.{md,mdc}`（项目根目录的 `AGENTS.md` 不属于全局文件中心）。
+- Windsurf：`~/.codeium/windsurf/memories/global_rules.md`。
+- Gemini CLI：`$GEMINI_CLI_HOME/GEMINI.md`（缺省 `~/.gemini/GEMINI.md`）。
+- OpenCode：`$XDG_CONFIG_HOME/opencode/AGENTS.md`（缺省 `~/.config/opencode/AGENTS.md`）。
+- Qwen Code：`$QWEN_CODE_HOME/QWEN.md`（缺省 `~/.qwen/QWEN.md`）。
+
+未内置适配的 Agent 可在面板登记已存在的 `.md` / `.mdc` / `.txt` 绝对路径；登记清单版本化存储在
+`<dataDir>/global-prompt-files.json`，移除登记不删除文件。扫描不遍历家目录或磁盘，只读取注册表
+列出的精确文件与规则目录。单文件读取上限 512KB、单轮总读取上限 4MB；超限文件只显示状态，
+禁止编辑，避免把截断内容写回造成数据丢失。
+
+保存走 `PUT /api/global-prompts`：服务端按注册 id 解析路径，使用 `path-boundary` 的真实路径判据
+拒绝越界/链接穿透，比较 `expectedRevision` 防止覆盖外部修改，再通过 `writeAtomic` 保留原权限
+原子落盘。Pi 文件保存成功后前端发送 `extensions_reload`，沿用现有设置运行时重载与流式延迟
+应用语义；其他 Agent 的文件只落盘，由其自身下次启动时读取。
 
 ## 八、与子代理模板的关系
 

@@ -17,7 +17,6 @@ export interface AgentToolEntry {
 	defaultOn: boolean;
 	platform?: "win32" | "posix";
 	allowAgentToggle?: boolean;
-	dshVisible: boolean;
 	descKey?: string;
 	offHintKey?: string;
 }
@@ -27,19 +26,16 @@ export const AGENT_TOOL_CATALOG: AgentToolEntry[] = [
 		name,
 		group: "terminal",
 		defaultOn: false,
-		dshVisible: true,
 	})),
 	{
 		name: toolNames.CONVERSATION_TOOL_NAME,
 		group: "subagent",
 		defaultOn: true,
-		dshVisible: false,
 	},
 	{
 		name: toolNames.COMMUNICATE_TOOL_NAME,
 		group: "subagent",
 		defaultOn: true,
-		dshVisible: false,
 		descKey: "communicateEnabledDesc",
 		offHintKey: "communicateOffHint",
 	},
@@ -47,7 +43,6 @@ export const AGENT_TOOL_CATALOG: AgentToolEntry[] = [
 		name: toolNames.DELEGATE_TASK_TOOL_NAME,
 		group: "other",
 		defaultOn: false,
-		dshVisible: false,
 		descKey: "delegateTaskEnabledDesc",
 		offHintKey: "delegateTaskOffHint",
 	},
@@ -55,7 +50,6 @@ export const AGENT_TOOL_CATALOG: AgentToolEntry[] = [
 		name: toolNames.ASK_USER_QUESTION_TOOL_NAME,
 		group: "other",
 		defaultOn: true,
-		dshVisible: true,
 		descKey: "questionnaireEnabledDesc",
 		offHintKey: "questionnaireOffHint",
 	},
@@ -63,7 +57,6 @@ export const AGENT_TOOL_CATALOG: AgentToolEntry[] = [
 		name: toolNames.BROWSER_PAGE_TOOL_NAME,
 		group: "other",
 		defaultOn: false,
-		dshVisible: false,
 		descKey: "browserPageEnabledDesc",
 		offHintKey: "browserPageOffHint",
 	},
@@ -71,7 +64,6 @@ export const AGENT_TOOL_CATALOG: AgentToolEntry[] = [
 		name: toolNames.BROWSER_SCRIPT_TOOL_NAME,
 		group: "other",
 		defaultOn: false,
-		dshVisible: false,
 		descKey: "browserScriptEnabledDesc",
 		offHintKey: "browserScriptOffHint",
 	},
@@ -80,7 +72,6 @@ export const AGENT_TOOL_CATALOG: AgentToolEntry[] = [
 		name: toolNames.BROWSER_DESIGN_TOOL_NAME,
 		group: "other",
 		defaultOn: false,
-		dshVisible: false,
 		descKey: "browserDesignEnabledDesc",
 		offHintKey: "browserDesignOffHint",
 	},
@@ -89,7 +80,6 @@ export const AGENT_TOOL_CATALOG: AgentToolEntry[] = [
 		name: toolNames.PHONE_TOOL_NAME,
 		group: "other",
 		defaultOn: false,
-		dshVisible: false,
 		descKey: "phoneEnabledDesc",
 		offHintKey: "phoneOffHint",
 	},
@@ -97,7 +87,6 @@ export const AGENT_TOOL_CATALOG: AgentToolEntry[] = [
 		name: toolNames.CLAIM_FILES_TOOL_NAME,
 		group: "other",
 		defaultOn: true,
-		dshVisible: false,
 		descKey: "claimFilesEnabledDesc",
 		offHintKey: "claimFilesOffHint",
 	},
@@ -105,7 +94,6 @@ export const AGENT_TOOL_CATALOG: AgentToolEntry[] = [
 		name: toolNames.PLAN_UPDATE_TOOL_NAME,
 		group: "other",
 		defaultOn: true,
-		dshVisible: true,
 		descKey: "planUpdateEnabledDesc",
 		offHintKey: "planUpdateOffHint",
 	},
@@ -114,7 +102,6 @@ export const AGENT_TOOL_CATALOG: AgentToolEntry[] = [
 		name: toolNames.AGENT_BOT_TOOL_NAME,
 		group: "other",
 		defaultOn: true,
-		dshVisible: false,
 		descKey: "agentBotToolEnabledDesc",
 		offHintKey: "agentBotToolOffHint",
 	},
@@ -122,7 +109,6 @@ export const AGENT_TOOL_CATALOG: AgentToolEntry[] = [
 		name: toolNames.PATCH_TOOL_NAME,
 		group: "other",
 		defaultOn: false,
-		dshVisible: false,
 		descKey: "patchToolEnabledDesc",
 		offHintKey: "patchToolOffHint",
 	},
@@ -130,7 +116,6 @@ export const AGENT_TOOL_CATALOG: AgentToolEntry[] = [
 		name: toolNames.LSP_TOOL_NAME,
 		group: "other",
 		defaultOn: false,
-		dshVisible: false,
 		descKey: "lspToolEnabledDesc",
 		offHintKey: "lspToolOffHint",
 	},
@@ -138,7 +123,6 @@ export const AGENT_TOOL_CATALOG: AgentToolEntry[] = [
 		name: toolNames.PRESENT_FILES_TOOL_NAME,
 		group: "other",
 		defaultOn: true,
-		dshVisible: false,
 		descKey: "presentFilesEnabledDesc",
 		offHintKey: "presentFilesOffHint",
 	},
@@ -146,7 +130,6 @@ export const AGENT_TOOL_CATALOG: AgentToolEntry[] = [
 		name: toolNames.SKILL_TOOL_NAME,
 		group: "other",
 		defaultOn: true,
-		dshVisible: false,
 		descKey: "skillEnabledDesc",
 		offHintKey: "skillOffHint",
 	},
@@ -154,7 +137,6 @@ export const AGENT_TOOL_CATALOG: AgentToolEntry[] = [
 		name: toolNames.EVAL_TOOL_NAME,
 		group: "other",
 		defaultOn: false,
-		dshVisible: false,
 		descKey: "evalEnabledDesc",
 		offHintKey: "evalOffHint",
 	},
@@ -162,7 +144,6 @@ export const AGENT_TOOL_CATALOG: AgentToolEntry[] = [
 		name: toolNames.CODEMODE_TOOL_NAME,
 		group: "other",
 		defaultOn: false,
-		dshVisible: false,
 		descKey: "codemodeEnabledDesc",
 		offHintKey: "codemodeOffHint",
 	},
@@ -170,7 +151,6 @@ export const AGENT_TOOL_CATALOG: AgentToolEntry[] = [
 		name: toolNames.TOOL_SEARCH_TOOL_NAME,
 		group: "other",
 		defaultOn: false,
-		dshVisible: false,
 		descKey: "toolSearchEnabledDesc",
 		offHintKey: "toolSearchOffHint",
 	},
@@ -178,15 +158,20 @@ export const AGENT_TOOL_CATALOG: AgentToolEntry[] = [
 		name: toolNames.SCHEDULE_TOOL_NAME,
 		group: "other",
 		defaultOn: true,
-		dshVisible: false,
 		descKey: "scheduleTaskEnabledDesc",
 		offHintKey: "scheduleTaskOffHint",
+	},
+	{
+		name: toolNames.BG_TASK_TOOL_NAME,
+		group: "other",
+		defaultOn: true,
+		descKey: "bgTaskEnabledDesc",
+		offHintKey: "bgTaskOffHint",
 	},
 	{
 		name: toolNames.COMPACT_CONTEXT_TOOL_NAME,
 		group: "other",
 		defaultOn: true,
-		dshVisible: false,
 		descKey: "compactContextEnabledDesc",
 		offHintKey: "compactContextOffHint",
 	},
@@ -194,7 +179,6 @@ export const AGENT_TOOL_CATALOG: AgentToolEntry[] = [
 		name: toolNames.MCP_MANAGE_TOOL_NAME,
 		group: "other",
 		defaultOn: false,
-		dshVisible: false,
 		descKey: "mcpManageEnabledDesc",
 		offHintKey: "mcpManageOffHint",
 	},
@@ -202,7 +186,6 @@ export const AGENT_TOOL_CATALOG: AgentToolEntry[] = [
 		name: toolNames.SANDBOX_TOOL_NAME,
 		group: "other",
 		defaultOn: false,
-		dshVisible: false,
 		descKey: "sandboxEnabledDesc",
 		offHintKey: "sandboxOffHint",
 	},
@@ -210,7 +193,6 @@ export const AGENT_TOOL_CATALOG: AgentToolEntry[] = [
 		name: toolNames.WORKTREE_TOOL_NAME,
 		group: "other",
 		defaultOn: false,
-		dshVisible: false,
 		descKey: "toolsWorktreeDesc",
 		offHintKey: "toolsWorktreeOffHint",
 	},
@@ -218,7 +200,6 @@ export const AGENT_TOOL_CATALOG: AgentToolEntry[] = [
 		name: toolNames.CANVAS_TOOL_NAME,
 		group: "other",
 		defaultOn: false,
-		dshVisible: false,
 		descKey: "canvasToolEnabledDesc",
 		offHintKey: "canvasToolOffHint",
 	},
@@ -230,7 +211,6 @@ export const GROUP_BOT_TOOL_CATALOG: readonly AgentToolEntry[] = [
 		group: "other",
 		defaultOn: false,
 		allowAgentToggle: false,
-		dshVisible: false,
 		descKey: "toolsDeviceCollabDesc",
 		offHintKey: "toolsDeviceCollabOffHint",
 	},
@@ -240,7 +220,6 @@ export const GROUP_BOT_TOOL_CATALOG: readonly AgentToolEntry[] = [
 		group: "other",
 		defaultOn: false,
 		allowAgentToggle: false,
-		dshVisible: false,
 	},
 ] as const;
 
@@ -282,7 +261,6 @@ export const ALL_AGENT_TOOL_ENTRIES: readonly AgentToolEntry[] = [
 		defaultOn: c.defaultOn,
 		platform: c.platform,
 		allowAgentToggle: c.allowAgentToggle,
-		dshVisible: false,
 		descKey: c.descKey,
 	})),
 	...AGENT_TOOL_CATALOG,
@@ -418,11 +396,18 @@ export function applyAgentToolsGating(
 		const allNames = session.getAllTools().map((t) => t.name);
 		const initialActiveNames = new Set(session.getActiveToolNames());
 
+		type ExtRunner = { getAllRegisteredTools?: () => Array<{ definition?: { name?: string } }> };
+		const registeredExtensionToolNames = new Set(
+			((session as { extensionRunner?: ExtRunner }).extensionRunner?.getAllRegisteredTools?.() ?? [])
+				.map((tool) => tool?.definition?.name)
+				.filter((name): name is string => typeof name === "string" && name.length > 0),
+		);
+
 		const names = new Set<string>();
 		for (const name of allNames) {
 			if (isHostManagedTool(name)) {
 				names.add(name);
-			} else if (initialActiveNames.has(name) && !off.has(name)) {
+			} else if ((initialActiveNames.has(name) || registeredExtensionToolNames.has(name)) && !off.has(name)) {
 				names.add(name);
 			}
 		}
@@ -430,17 +415,7 @@ export function applyAgentToolsGating(
 		for (const t of AGENT_TOOL_CATALOG) {
 			if (off.has(t.name)) {
 				const isShadowedCustomTool = t.name === toolNames.CONVERSATION_TOOL_NAME;
-				const hasExtensionTool =
-					isShadowedCustomTool &&
-					Boolean(
-						(
-							session as {
-								extensionRunner?: { getAllRegisteredTools?: () => Array<{ definition?: { name?: string } }> };
-							}
-						)?.extensionRunner
-							?.getAllRegisteredTools?.()
-							?.some((tool) => tool.definition?.name === t.name),
-					);
+				const hasExtensionTool = isShadowedCustomTool && registeredExtensionToolNames.has(t.name);
 				if (!hasExtensionTool) {
 					names.delete(t.name);
 				}

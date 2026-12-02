@@ -31,7 +31,7 @@ const UNIVER_ASSET_SPEC = {
 	id: "univer-runtime",
 	targetDir: "artifacts",
 	urls: [
-		process.env.PI_WEB_UNIVER_RUNTIME_URL,
+		process.env.KEEL_UNIVER_RUNTIME_URL,
 		"https://github.com/xing-shuyin/pi-web-ui/releases/download/v0.111.0/univer-artifacts.tar.gz",
 		"https://github.com/xing-shuyin/pi-web-ui/releases/download/v0.110.0/univer-artifacts.tar.gz",
 	].filter(Boolean),
@@ -124,7 +124,7 @@ export default {
 
 		const IDLE_TIMEOUT_MS = Math.max(
 			60_000,
-			Number(process.env.PI_WEB_OFFICE_IDLE_TIMEOUT_MS ?? 15 * 60 * 1000) || 15 * 60 * 1000,
+			Number(process.env.KEEL_OFFICE_IDLE_TIMEOUT_MS ?? 15 * 60 * 1000) || 15 * 60 * 1000,
 		);
 
 		function touchActivity() {

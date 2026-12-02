@@ -524,7 +524,6 @@ export class BgServerTracker {
 				} else failed.push(port);
 			}
 		}
-		if (killed.length > 0) this.push();
 		// 调用方（「全部关闭」按钮）不看返回值：失败只能靠这里告知，否则面板剩几行、用户以为按钮坏了。
 		if (failed.length > 0) {
 			this.opts.emit({
@@ -534,6 +533,10 @@ export class BgServerTracker {
 				textEn: `Failed to stop: port ${failed.join(", ")} is still running; kept in the background task list`,
 			});
 		}
+		// 一个都没停成 / 本来就没运行中的行也要推一帧：面板点完得拿到权威列表，
+		// 静默返回（老行为）会让「全部关闭」看起来毫无反应。
+		this.push();
+		this.opts.flushSnapshot();
 		return killed;
 	}
 }

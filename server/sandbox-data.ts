@@ -32,11 +32,17 @@ async function atomic(path: string, value: unknown) {
 	// 沙盒元数据是真相（注册表 / 基线 / 恢复日志）：落盘用异步原语，但要 await 到它真写完再改内存投影。
 	await writeAtomic(path, JSON.stringify(value), { fsync: true });
 }
+function isMacSystemSymlink(p: string): boolean {
+	return process.platform === "darwin" && (p === "/var" || p === "/tmp" || p === "/etc");
+}
+
 function safeRoot(path: string) {
 	const abs = resolve(path);
 	let cur = abs;
 	while (true) {
-		if (existsSync(cur) && lstatSync(cur).isSymbolicLink()) throw new Error(`Linked directory refused: ${cur}`);
+		if (existsSync(cur) && lstatSync(cur).isSymbolicLink() && !isMacSystemSymlink(cur)) {
+			throw new Error(`Linked directory refused: ${cur}`);
+		}
 		const parent = dirname(cur);
 		if (parent === cur) break;
 		cur = parent;

@@ -132,11 +132,16 @@ describe("dispatch-adapter", () => {
 		}
 	});
 
-	it("每个未实现的函数成员都 fail-closed，且报错各自带自己的名字", () => {
+	it("每个未实现的必需函数成员都 fail-closed，且报错各自带自己的名字；可选成员保持 undefined", () => {
 		const adapter = createDispatchSurfaceAdapter({ cwd: workspace });
+		const optionalSet = new Set<string>(DISPATCH_OPTIONAL_MEMBERS);
 		const members = functionMembers();
 		expect(members.length).toBe(DISPATCH_SURFACE.length - DISPATCH_VALUE_MEMBERS.length);
 		for (const member of members) {
+			if (optionalSet.has(member)) {
+				expect(adapter[member]).toBeUndefined();
+				continue;
+			}
 			const fn = callable(adapter, member);
 			expect(typeof fn).toBe("function");
 			const thrown = catchThrown(() => fn());
@@ -173,11 +178,19 @@ describe("dispatch-adapter", () => {
 		expect(bare.workspaceRoots).toBeUndefined();
 	});
 
-	it("适配器不是 Proxy，函数成员都是静态可枚举的普通函数", () => {
-		const adapter = createDispatchSurfaceAdapter({ cwd: workspace });
+	it("适配器不是 Proxy，已挂载的函数成员都是静态可枚举的普通函数", () => {
+		const optionalSet = new Set<string>(DISPATCH_OPTIONAL_MEMBERS);
+		const adapter = createDispatchSurfaceAdapter({ cwd: workspace, setEngineActive: () => {} });
 		expect(isProxy(adapter)).toBe(false);
+		expect(typeof adapter.setEngineActive).toBe("function");
 		const keys = new Set(Object.keys(adapter));
-		for (const member of functionMembers()) expect(keys.has(member)).toBe(true);
+		for (const member of functionMembers()) {
+			if (optionalSet.has(member) && member !== "setEngineActive") {
+				expect(keys.has(member)).toBe(false);
+			} else {
+				expect(keys.has(member)).toBe(true);
+			}
+		}
 	});
 
 	it("wire barrel 导出同一份 surface 与同一个工厂", () => {

@@ -1,0 +1,275 @@
+.icon-editor-backdrop {
+	position: fixed;
+	inset: 0;
+	z-index: 305;
+	background: rgba(0, 0, 0, 0.45);
+}
+
+.icon-editor {
+	position: fixed;
+	left: 50%;
+	top: 50%;
+	transform: translate(-50%, -50%);
+	z-index: 306;
+	display: flex;
+	flex-direction: column;
+	width: min(880px, calc(100vw - 24px));
+	max-height: min(84vh, 760px);
+	background: var(--bg-elev);
+	border: 1px solid var(--border);
+	border-radius: 12px;
+	box-shadow: 0 18px 60px rgba(0, 0, 0, 0.5);
+	overflow: hidden;
+
+	user-select: none;
+	-webkit-user-select: none;
+}
+
+.icon-editor-head {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 10px 12px;
+	border-bottom: 1px solid var(--border-soft);
+	flex-shrink: 0;
+}
+
+.icon-editor-title {
+	font-size: 13px;
+	font-weight: 700;
+	color: var(--text);
+	white-space: nowrap;
+}
+
+.icon-editor-hint {
+	flex: 1;
+	min-width: 0;
+	font-size: 11px;
+	color: var(--text-faint);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.icon-editor-close {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 26px;
+	height: 26px;
+	border: 1px solid var(--border);
+	border-radius: 7px;
+	background: var(--bg-elev2);
+	color: var(--text-dim);
+	cursor: pointer;
+}
+
+.icon-editor-close:hover {
+	color: var(--text);
+	border-color: var(--accent);
+}
+
+.icon-editor-body {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	padding: 10px 12px 16px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.icon-editor-zone {
+	display: flex;
+	flex-direction: column;
+	gap: 5px;
+}
+
+.icon-editor-zone-title {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 11px;
+	font-weight: 700;
+	letter-spacing: 0.6px;
+	color: var(--text-faint);
+}
+
+.icon-editor-zone-count {
+	font-size: 10px;
+	font-weight: 600;
+	color: var(--text-dim);
+	background: var(--bg-elev2);
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	padding: 0 5px;
+}
+
+.icon-editor-strip {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 10px 8px;
+	min-height: 42px;
+	padding: 7px 8px;
+	border: 1px dashed var(--border);
+	border-radius: 8px;
+	background: var(--bg-elev2);
+	transition:
+		border-color 0.15s ease,
+		background-color 0.15s ease;
+}
+
+.icon-editor-strip.drop-over {
+	border-color: var(--accent);
+	background: var(--accent-soft);
+}
+
+.icon-editor-strip-label {
+	width: 100%;
+	font-size: 10px;
+	color: var(--text-faint);
+	letter-spacing: 0.5px;
+	text-transform: uppercase;
+}
+
+.icon-editor-chip-wrap {
+	position: relative;
+	display: inline-flex;
+	max-width: 100%;
+}
+
+.icon-editor-chip-wrap.dragging {
+	opacity: 0.4;
+}
+
+.icon-editor-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	max-width: 100%;
+	padding: 4px 8px;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--card-bg, var(--bg-elev));
+	color: var(--text);
+	font: inherit;
+	font-size: 12px;
+	cursor: grab;
+
+	touch-action: none;
+	user-select: none;
+	-webkit-user-select: none;
+}
+
+.icon-editor-chip:hover {
+	border-color: var(--accent);
+}
+
+.icon-editor-chip-wrap.dragging .icon-editor-chip {
+	cursor: grabbing;
+}
+
+/* 右上角一键隐藏：拖到最下面的隐藏区不再必需。 */
+.icon-editor-chip-hide {
+	position: absolute;
+	top: -5px;
+	right: -5px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 16px;
+	height: 16px;
+	padding: 0;
+	border: 1px solid var(--border);
+	border-radius: 50%;
+	background: var(--bg-elev2);
+	color: var(--text-faint);
+	font-size: 11px;
+	line-height: 1;
+	cursor: pointer;
+	opacity: 0.8;
+	z-index: 2;
+}
+
+.icon-editor-chip-hide:hover,
+.icon-editor-chip-wrap:hover .icon-editor-chip-hide {
+	opacity: 1;
+}
+
+.icon-editor-chip-hide:hover {
+	border-color: var(--accent);
+	background: var(--accent);
+	color: var(--accent-contrast);
+}
+
+.icon-editor-chip-icon {
+	display: inline-flex;
+	align-items: center;
+	flex: none;
+	font-size: 13px;
+}
+
+.icon-editor-chip-label {
+	min-width: 0;
+	max-width: 170px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.icon-editor-caret {
+	flex: none;
+	align-self: stretch;
+	width: 2px;
+	min-height: 22px;
+	background: var(--accent);
+	border-radius: 1px;
+}
+
+.icon-editor-empty {
+	font-size: 11px;
+	color: var(--text-faint);
+}
+
+/* 隐藏区：常驻面板底部，不跟滚动区一起滚。 */
+.icon-editor-tray {
+	flex: none;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 8px 12px 10px;
+	border-top: 1px solid var(--border-soft);
+	background: var(--bg-elev);
+	box-shadow: 0 -8px 18px rgba(0, 0, 0, 0.16);
+}
+
+.icon-editor-tray-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.icon-editor-tray-hint {
+	flex: 1;
+	min-width: 0;
+	font-size: 11px;
+	color: var(--text-faint);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.icon-editor-tray .icon-editor-strip {
+	max-height: 116px;
+	overflow-y: auto;
+	overflow-x: hidden;
+	overscroll-behavior: contain;
+	opacity: 0.95;
+}
+
+.icon-editor-tray .icon-editor-chip {
+	border-style: dashed;
+}

@@ -1,4 +1,5 @@
 import type { ClientId, ConversationId } from "../contracts/ids.js";
+import { applyPromptAutoTitle, flushConversationAndPeer } from "./host-frames.js";
 import type { ModelAdminPort, ModelMemoryPort } from "../contracts/model-admin.js";
 import type { SettingsFramePort } from "../contracts/settings.js";
 import type { SlashCommandsPort } from "../contracts/commands.js";
@@ -27,18 +28,23 @@ import { ComposerDraftsStore } from "../composer-drafts.js";
 import { Conversation, ConversationRegistry, type ConversationInit } from "../kernel/conversation/index.js";
 import { createSnapshotBuilders, SnapshotPublisher, type SnapshotBuilders } from "../domains/snapshots/index.js";
 import { statsOfSession } from "../adapters/sdk/session-stats.js";
-import { sessionDirOfBase } from "../adapters/sdk/session-persist.js";
-import { piSessionsRoot } from "../session-search.js";
-import { resolveWorkspaceSessionDir } from "../remote-workspace.js";
 import { TurnRunner, type TurnRunnerDeps } from "../domains/turns/index.js";
 import type { SessionListScanState } from "../session-list-scan.js";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { CoreEngineNotReadyError } from "../contracts/core-engine-errors.js";
 import type { SessionRegistry } from "./session-registry.js";
 import type { BashKills } from "../domains/background/index.js";
 import type { ScmCommitMessagePort } from "../contracts/scm.js";
+import { ClientTurnLifecycle } from "./turn-lifecycle.js";
+import { HistoryRoots } from "./history-roots.js";
+import { projectConversationView } from "./conversation-view.js";
+import { deliverStructuredNote, type NoteStructured } from "./note-delivery.js";
+export type { NoteStructured };
 
 export type ClientEnvView = Omit<SnapshotEnvView, "clientId" | "cwd" | "workspaceRoots">;
+
+/** `persistSessionTitle` 的回执：SDK 最终落盘的标题（没写回时 void）。 */
+type SessionTitleResult = { title: string } | void;
 
 /** 连接期帧：由组合根装配（适配器/域都在 app 层之外），运行时不自己认识它们。 */
 export interface ClientFrames {
@@ -71,8 +77,8 @@ export interface ClientRuntimeOptions extends GoalHostPorts {
 	/** 宿主侧的会话级权限条目读写（`server/core-preset-adapter.ts`）；缺省 = `setPermissionPreset` 同步抛。 */
 	presetTranscript?: () => PresetTranscriptPort | undefined;
 	/** 删会话文件前的路径谓词（缺省 fail-closed：一律拒绝）。 */ isAllowedPath?(path: string): boolean;
-	/** 把归一后的标题落进会话文件头（缺省只改内存）。 */
-	persistSessionTitle?(sessionFile: string, title: string): Promise<void> | void;
+	/** 把归一后的标题追加进对话转录（缺省只改内存）；返回 SDK 最终落盘的标题。 */
+	persistSessionTitle?(sessionFile: string, title: string): Promise<SessionTitleResult> | SessionTitleResult;
 	/** 终端管理器来源（缺省 = 终端能力未接）。 */ terminalManagerFor?(conversationId: string): unknown;
 	/** 当前语言（notice/工具文案用）。 */ getLang?(): string;
 	/** 前端回包：审批。返回 true = 真的结算了这一条。 */
@@ -109,12 +115,9 @@ export interface ClientRuntimeOptions extends GoalHostPorts {
 	drafts?: ComposerDraftsStore;
 	/** 自定义命令文件落哪（远程工作区落会话目录是宿主知识）；缺省 = `<cwd>/.pi/commands.json`。 */
 	commandsPathOf?: (workspaceRoot: string) => string;
-	/** 后台任务面（宿主 `bg-servers` + `job-runner`）；缺省 = 该能力未接。 */
+	/** 后台任务面（宿主 `bg-servers` + `bg-tasks`）；缺省 = 该能力未接。 */
 	background?: () => BackgroundPort | undefined;
-	/**
-	 * 对话级 bash 中止表（内核 `BashKills`）：由 `CoreEngine` 建一份（与工具执行的登记同一份），
-	 * `abortBash` 靠它真中止。缺省 = 未接（`abortBash` 同步抛）。
-	 */
+	/** 对话级 bash 中止表（内核 `BashKills`，与工具登记同一份）；缺省 = 未接（`abortBash` 同步抛）。 */
 	bashKills?: BashKills;
 	/** SCM 提交信息生成面（宿主 `server/core-scm-adapter.ts`）；缺省 = `scmGenCommitMessage` 同步抛。 */
 	scmCommitMessage?: () => ScmCommitMessagePort | undefined;
@@ -148,8 +151,6 @@ export interface ClientRuntimeOptions extends GoalHostPorts {
 	quickAskConversation?: () => import("../contracts/quick-ask.js").QuickAskConversationReadPort | undefined;
 	/** UI 桥（宿主 `core-ui-bridge-adapter`：dialog/overlay 表 + 装 CLI + 探针）；缺省 = 未接。 */
 	uiBridge?: () => import("../contracts/ui-bridge.js").UiBridgePort | undefined;
-	/** DSH 补丁管理面（宿主 `core-engine-extras-adapter`，包 `DshClientSession` 那六个方法）；缺省 = 未接，六个 handler 同步抛。 */
-	dshPatches?: () => import("../contracts/engine-extras.js").DshPatchPort | undefined;
 	/** 引擎自带权限模式（同一个适配器，包 `universal-session` 的入口）；缺省 = 未接，`setClaudePermissionMode` 同步抛。 */
 	enginePermissionMode?: () => import("../contracts/engine-extras.js").EnginePermissionModePort | undefined;
 	/** `listCommands` / `saveCommands` 读写的目录（跟随当前对话的 cwd）。 */
@@ -190,7 +191,7 @@ export class ClientRuntime {
 	private adapter: DispatchSession | undefined;
 	private assembly: DispatchAssembly | undefined;
 	private frames: ClientFrames | undefined;
-	private historyRootPath: string | undefined;
+	private readonly historyRoots: HistoryRoots;
 	private scanState: Map<string, SessionListScanState> | undefined;
 	private sessionSurface: SessionSurface | undefined;
 	private workspaceCwd: string; // 当前工作区与额外根：换工作区会就地改它们（快照 / 目录类 handler 都现取）。
@@ -198,7 +199,8 @@ export class ClientRuntime {
 	private worktreeInfo: WorktreeInfo | null = null; // 工作树全貌：工作树域的发布口写它，刷新/删除都从这里读「当前是哪个」。
 	/** 沙盒全貌：`null` = 不是沙盒（宿主写）。 */ private sandboxInfo: SandboxInfo | null = null;
 	/** 会话列表条数：`sessions` 帧与 `setSessionListLimit` 共读。 */ readonly sessionLimits = new Map<string, number>();
-	/** 输入框草稿：不传就按 `dataDir/composer-drafts.json` 建（构造不读盘，首次访问才读）。 */ readonly drafts: ComposerDraftsStore;
+	private readonly turnLifecycle: ClientTurnLifecycle;
+	/** 输入框草稿：不传就按 `dataDir/composer-drafts.json` 建（拿不到 dataDir 才退回 workspace；构造不读盘，首次访问才读）。 */ readonly drafts: ComposerDraftsStore;
 	/**
 	 * 「消息已受理、这一轮还没真正开始」（老 `conv.promptInFlight`）：`feedTurn` 的 `ensure` 窗口。
 	 * 保留判据（`domains/sessions/retain.ts`）与腾位时的 info notice 都读它。
@@ -207,6 +209,7 @@ export class ClientRuntime {
 	/** `conversations` 帧出口。 */ readonly pushConversations = () => {
 		this.surface().conversations().push();
 		this.options.onConversationChanged?.();
+		this.options.uiBridge?.()?.refresh?.();
 	};
 	/** `question_queue` 帧出口。 */ readonly pushQuestionQueue = () => {
 		if (this.disposed || !this.options.getQueuedQuestions) return;
@@ -217,13 +220,26 @@ export class ClientRuntime {
 	constructor(readonly options: ClientRuntimeOptions) {
 		this.workspaceCwd = options.cwd;
 		this.workspaceRoots = options.workspaceRoots ?? [];
-		this.drafts = options.drafts ?? new ComposerDraftsStore(join(options.cwd, "composer-drafts.json"));
+		this.historyRoots = new HistoryRoots(
+			() => options.stateStore?.()?.dataDir,
+			() => this.workspaceCwd,
+		);
+		this.drafts =
+			options.drafts ??
+			new ComposerDraftsStore(join(options.stateStore?.()?.dataDir ?? options.cwd, "composer-drafts.json"));
 		this.publisher = new SnapshotPublisher({
 			transport: options.transport,
 			clock: options.clock,
 			build: options.builders ?? createSnapshotBuilders(() => this.snapshotView()),
 		});
-		this.turns = new TurnRunner({ clock: options.clock, events: options.turnEvents });
+		this.turnLifecycle = new ClientTurnLifecycle({
+			clock: options.clock,
+			registry: this.registry,
+			events: options.turnEvents,
+			isDisposed: () => this.disposed,
+			refreshSessions: (cwd) => this.frames?.refreshSessionsFor?.(cwd) ?? Promise.resolve(),
+		});
+		this.turns = this.turnLifecycle.runner;
 	}
 
 	get clientId(): ClientId {
@@ -257,6 +273,8 @@ export class ClientRuntime {
 	attachFrames(frames: ClientFrames): void {
 		this.frames = frames;
 	}
+	/** 某个项目的历史列表已被客户端请求过（连接期首推也算），之后回合收尾才自动补推。 */
+	readonly noteSessionsRequested = (cwd: string): void => this.turnLifecycle.noteSessionsRequested(cwd);
 	/** 连接是否已被换掉 / 卸掉（宿主面据此停止出帧）。 */
 	isDisposed(): boolean {
 		return this.disposed;
@@ -301,7 +319,8 @@ export class ClientRuntime {
 				this.publisher.switchConversation(id);
 				this.options.onConversationChanged?.();
 			},
-			noteSessionFile: (file) => this.noteSessionFile(file),
+			noteSessionFile: (file, cwd) => this.noteSessionFile(file, cwd),
+			hasSentHistoryRow: (file) => this.historyRoots.hasSentHistoryFile(file),
 			...(this.options.retainEvidence ? { retainEvidence: (conv) => this.options.retainEvidence?.(conv) ?? {} } : {}),
 			turnInFlight: (conversationId) => this.turnInFlight.has(conversationId),
 			...(this.options.nativeCliState
@@ -352,19 +371,17 @@ export class ClientRuntime {
 		};
 	}
 
-	/** 会话文件落在哪个目录，只有真正开过会话才知道（不猜 SDK 的目录布局）。 */
-	noteSessionFile(file: string | undefined): void {
-		if (file) this.historyRootPath = dirname(file);
-	}
+	noteSessionFile = (file: string | undefined, cwd?: string): void => this.historyRoots.noteSessionFile(file, cwd);
+	noteSentHistoryFiles = (cwd: string, files: readonly string[]): boolean => {
+		const openFiles = this.registry.list().map((c) => c.meta.sessionFile);
+		return this.historyRoots.noteSentHistoryFiles(cwd, files, openFiles);
+	};
 	/** 历史列表重扫：CLI 转录这种「不是本运行时开出来的会话」也得进列表。 */
 	refreshSessions(): void {
 		if (!this.disposed) void this.frames?.refreshSessions();
 	}
 
-	/**
-	 * 一条对话的 CLI 投影（运行列表帧用）：登记在 CLI 账上且有宿主端口才给。
-	 * 两件事分别由域（归属 / 配置 / 标题）与端口（状态）回答，这里只把两边合起来。
-	 */
+	/** 一条对话的 CLI 投影（运行列表帧用）：登记在 CLI 账上且有宿主端口才给。 */
 	nativeCliOf(conversationId: ConversationId): NativeCliConversation | undefined {
 		const state = this.options.nativeCliState;
 		const port = this.options.nativeCli?.();
@@ -383,27 +400,13 @@ export class ClientRuntime {
 			return undefined;
 		}
 	}
-	/**
-	 * 会话文件落在哪个目录（历史列表 / 检索的根）：**不靠**「本进程开过会话」才知道。
-	 *
-	 * 老实现每次扫列表都现算一次：`resolveWorkspaceSessionDir(dataDir, cwd)` →
-	 * `SessionManager.create(base).getSessionDir()`（`loadSessionInfos` 同一条公式）。
-	 * 以前只有 `noteSessionFile` 一个写点 ⇒ 连接期拿不到 root，历史列表恒空。
-	 * `noteSessionFile` 学到的目录仍作兼底（CLI 转录这种不按 cwd 落盘的会话）。
-	 */
+	/** 当前项目的历史目录；CLI 转录等非本运行时来源也能由此列出。 */
 	historyRoot(): string | undefined {
-		// 学到的目录优先（`noteSessionFile` = 本进程真开过会话，换 cwd 时会跟着更新），
-		// 否则再按老公式现算——两者都拿不到才算「不知道」。
-		if (this.historyRootPath) return this.historyRootPath;
-		const extra = piSessionsRoot();
-		if (extra) return extra;
-		try {
-			const base = resolveWorkspaceSessionDir(this.options.stateStore?.()?.dataDir, this.workspaceCwd);
-			return sessionDirOfBase(base) ?? undefined;
-		} catch {
-			// 算不出来（宿主没给 dataDir / SDK 目录推不出来）就用学到的那个。
-			return this.historyRootPath;
-		}
+		return this.historyRoots.root();
+	}
+	/** 任意目标项目的历史目录（侧栏展开非当前项目时也要能扫历史列表）。 */
+	historyRootFor(targetCwd: string): string | undefined {
+		return this.historyRoots.rootFor(targetCwd);
 	}
 	historyState(): Map<string, SessionListScanState> {
 		return (this.scanState ??= new Map());
@@ -437,6 +440,15 @@ export class ClientRuntime {
 		const conv = this.newConversation(init ?? {});
 		this.registry.activate(conv.id);
 		this.publisher.switchConversation(conv.id);
+		return conv;
+	}
+
+	/** 预开钉住的会话（连接期恢复运行列表用）：建对话并入列，但不抢走当前激活对话的焦点。 */
+	openBackgroundConversation(init: Partial<ConversationInit>): Conversation {
+		const conv = this.newConversation(init);
+		const convs = this.surface().conversations();
+		convs.markListed(conv.id);
+		convs.markPrompted(conv.id);
 		return conv;
 	}
 
@@ -482,28 +494,25 @@ export class ClientRuntime {
 	}
 
 	/**
-	 * 快照里的对话面 = 域/宿主给的投影 + 内核自己就能答的两项：
-	 * `isEphemeral`（聚合根是唯一所有者）与 `stats`（会话自己的统计）。宿主投影里带了 `stats`
-	 * （它能算分类与软上限）就以它为准，不拿内核这份半熟的覆盖回去。
+	 * 快照里的对话面 = 域/宿主给的投影 + 内核自己就能答的三项：
+	 * `isEphemeral`（聚合根是唯一所有者）、`stats`（会话自己的统计）与 `plan`（计划缓存的投影）。
+	 * 合成规则在 `conversation-view.ts`（纯函数，与取料分开）；这里只负责取料。
 	 */
 	private conversationView(conv: Conversation): SnapshotConversationView {
-		const view = this.options.viewOf?.(conv) ?? emptyView(conv);
-		const stats = view.stats ?? this.sessionStatsOf(conv);
-		const bot =
-			view.bot ?? (conv.meta.botId ? { id: conv.meta.botId, name: conv.meta.botName ?? conv.meta.botId } : null);
-		const nativeCli = view.nativeCli ?? this.nativeCliOf(conv.id);
-		return {
-			...view,
-			isEphemeral: conv.ephemeral,
-			bot,
-			...(stats ? { stats } : {}),
-			...(nativeCli ? { nativeCli } : {}),
-		};
+		return projectConversationView({
+			conv,
+			hostView: this.options.viewOf?.(conv) ?? emptyView(conv),
+			kernelStats: this.sessionStatsOf(conv),
+			kernelNativeCli: this.nativeCliOf(conv.id),
+			plan: this.options.plans?.()?.getPlan(conv.id, this.options.sessions?.get(conv.id)?.session.sessionId) ?? null,
+		});
 	}
 
 	private sessionStatsOf(conv: Conversation): SnapshotConversationView["stats"] {
 		const opened = this.options.sessions?.get(conv.id);
-		return opened ? statsOfSession(opened.session) : undefined;
+		return opened
+			? statsOfSession(opened.session, this.options.stateStore?.()?.getSettingsSnapshot(this.clientId))
+			: undefined;
 	}
 
 	handlers(): DispatchSession {
@@ -527,21 +536,16 @@ export class ClientRuntime {
 		const conv = this.registry.activeConv() ?? this.createConversation();
 		// 从「受理」到「会话真的开起来」之间有一整段 await（ensure）：老 `conv.promptInFlight` 就是这一段。
 		this.turnInFlight.add(conv.id);
-		if ((conv.meta.title === "新对话" || conv.meta.title === "New Chat") && text.trim()) {
-			const first = text.trim().split("\n")[0].trim();
-			const clean = first.length > 30 ? `${first.slice(0, 30)}…` : first;
-			if (clean) conv.rename(clean, Date.now());
-		}
+		applyPromptAutoTitle(conv, text);
+		this.pushConversations();
 		try {
 			const sessions = this.options.sessions;
 			if (!sessions) throw new Error("core: session registry is not wired");
 			const opened = await sessions.ensure(conv);
 			if (conv.phase === "running") {
-				if (queue) {
-					await this.turns.start(conv, opened.session, text, { deliverAs: "followUp" });
-				} else {
-					await this.turns.steer(conv, opened.session, text);
-				}
+				await (queue
+					? this.turns.start(conv, opened.session, text, { deliverAs: "followUp" })
+					: this.turns.steer(conv, opened.session, text));
 			} else {
 				await this.turns.start(conv, opened.session, text);
 			}
@@ -550,31 +554,25 @@ export class ClientRuntime {
 			else console.error("[core] turn failed:", error);
 		} finally {
 			this.turnInFlight.delete(conv.id);
-			this.publisher.flush({ forceFull: true });
-			this.pushConversations();
-			const currentClientId = conv.meta.clientId;
-			if (currentClientId && currentClientId !== this.clientId) {
-				const target = this.options.findRuntime?.(currentClientId);
-				if (target) {
-					target.publisher.flush({ forceFull: true });
-					target.pushConversations();
-				}
-			}
+			flushConversationAndPeer(this, conv, this.options.findRuntime);
 		}
 	}
 
 	/**
-	 * 把一句系统说明投回指定对话（老实现 `deliverFromOutside`）：轮次在跑就 steer 进去，否则单起一轮。
-	 * 两条分支都只走唯一喂轮出口（`TurnRunner` → `feed.ts` → `session-turns.ts`），不直连 `sendUserMessage`。
-	 * 调用方（`abortBash`）自己吞投递失败：对话已换代 / 轮次已收尾时不该把「命令已停」的结论顶掉。
+	 * 把一句系统说明投回指定对话（老实现 `deliverFromOutside`）：带 `structured` 就落一条 custom 消息
+	 * （`triggerTurn: false`，不改相位、不烧 token；面板从转录派生，纯文本它读不出来），否则走喂轮出口。
+	 * 调用方自己吞投递失败：对话已换代 / 轮次已收尾时不该把「命令已停」的结论顶掉。
 	 */
-	async noteConversation(conversationId: string, text: string): Promise<void> {
+	async noteConversation(conversationId: string, text: string, structured?: NoteStructured): Promise<void> {
 		if (this.disposed) return;
 		const conv = this.registry.get(conversationId);
 		if (!conv) throw new Error(`core: conversation ${conversationId} is no longer available`);
+		// 不可接输入的对话显式说出来（#1043）：否则会被调用方的 .catch(() => {}) 吞掉。
+		if (!conv.acceptsTurns) throw new Error(`core: note rejected: ${conversationId} is ${conv.phase}`);
 		const sessions = this.options.sessions;
 		if (!sessions) throw new Error("core: session registry is not wired");
 		const opened = await sessions.ensure(conv);
+		if (structured) return await deliverStructuredNote(opened.session, text, structured);
 		if (conv.phase === "running") await this.turns.steer(conv, opened.session, text);
 		else await this.turns.start(conv, opened.session, text);
 	}
@@ -582,6 +580,7 @@ export class ClientRuntime {
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
+		this.turnLifecycle.dispose();
 		this.publisher.dispose();
 		// bash 中止表：连接断开时把所有在跑的命令真拉死（不留孤儿进程，也不留表项）。
 		this.options.bashKills?.abortAll();

@@ -48,7 +48,7 @@ action=uninstall                 # 解除安裝 pm2 本體（先 pm2 kill，再 
 
 pm2 是 npm 全域性包，**Windows / macOS / Linux 都能跑**，本外掛在三個平臺上都走同一條呼叫鏈：
 
-1. 先按 `設定.pm2Bin` → 環境變數 `PI_WEB_PM2` → node 字首（`dirname(process.execPath)/node_modules/pm2/bin/pm2`）
+1. 先按 `設定.pm2Bin` → 環境變數 `KEEL_PM2` → node 字首（`dirname(process.execPath)/node_modules/pm2/bin/pm2`）
    找 pm2 的 **JS 入口**；
 2. 都沒命中才去問 `npm root -g`（這一步才起子程序，且只在按需路徑上）；
 3. 呼叫一律 `node <pm2 的 JS 入口> <args>` —— **不走 PATH、不碰 `.cmd` 墊片**，繞開

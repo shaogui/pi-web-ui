@@ -120,3 +120,32 @@ describe("后台任务 handler（B5）· 7 个按位转发", () => {
 		await expect(handlers.cleanBackgroundLeftovers(5)).rejects.toThrow("cleanup failed");
 	});
 });
+
+describe("后台任务状态送进转录（noteStructured）", () => {
+	it("正文 + details 一起转给投递口（面板从转录派生，不再只靠 notice）", async () => {
+		const seen: Array<[string, string, unknown]> = [];
+		const handlers = createBackgroundHandlers({
+			background: () => fakeBackground().port,
+			deliverNote: async (id, text, structured) => {
+				seen.push([id, text, structured]);
+			},
+		});
+		await handlers.noteStructured("conv-9", {
+			customType: "background-task-notification",
+			text: "[Background job j1 exited with code 0]",
+			details: { job: { id: "j1", status: "completed" } },
+		});
+		expect(seen).toEqual([
+			[
+				"conv-9",
+				"[Background job j1 exited with code 0]",
+				{ customType: "background-task-notification", details: { job: { id: "j1", status: "completed" } } },
+			],
+		]);
+	});
+
+	it("投递口没接时同步抛（不假装写入成功）", () => {
+		const handlers = createBackgroundHandlers({ background: () => fakeBackground().port });
+		expect(() => handlers.noteStructured("conv-9", { customType: "x", text: "t" })).toThrow(CoreEngineNotReadyError);
+	});
+});

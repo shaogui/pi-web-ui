@@ -2,15 +2,16 @@ import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { readStylesCss } from "./helpers/styles-css.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const CSS = readFileSync(join(ROOT, "web/src/styles.css"), "utf8").replace(/^\t/gm, "");
+const CSS = readStylesCss(join(ROOT, "web/src/styles.css")).replace(/^\t/gm, "");
 
 function bodyOf(selector: string): string {
-	const re = new RegExp(`(?:^|\\})\\s*${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`, "m");
-	const hit = re.exec(CSS)?.[1];
-	expect(hit, `styles.css 里没有规则：${selector}`).toBeDefined();
-	return hit!;
+	const re = new RegExp(`(?:^|\\})\\s*${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`, "gm");
+	const hits = [...CSS.matchAll(re)].map((m) => m[1]);
+	expect(hits.length, `styles.css 里没有规则：${selector}`).toBeGreaterThan(0);
+	return hits.join("\n");
 }
 
 describe("输入框上方的带子里是消息正文", () => {
@@ -117,20 +118,5 @@ describe("输入框上方的带子里是消息正文", () => {
 				}
 			}
 		}
-	});
-});
-
-describe("目标撰写态的用法提示行（issue #962 收尾）", () => {
-	it("是流内的一行，不是绝对定位的浮层", () => {
-		const row = bodyOf(".goal-composer-hint");
-		expect(row).toMatch(/margin:\s*0 0 6px/);
-		expect(row).not.toMatch(/position:\s*absolute/);
-	});
-
-	it("高度计进 --quick-row-h（输入框上方的带子只有一个单源）", () => {
-		const src = readFileSync(join(ROOT, "web/src/components/ChatInput.tsx"), "utf8");
-		const at = src.indexOf('"--quick-row-h"');
-		expect(at, "找不到实测带子高度的地方").toBeGreaterThan(0);
-		expect(src.slice(Math.max(0, at - 1400), at)).toContain("goalHintRef.current");
 	});
 });

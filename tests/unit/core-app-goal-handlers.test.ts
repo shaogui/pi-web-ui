@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { ClientRuntime } from "../../packages/keel/src/app/client-runtime.js";
+import { buildSnapshotState } from "../../packages/keel/src/domains/snapshots/index.js";
+import { PlanStore } from "../../packages/keel/src/domains/goals/index.js";
 import { CoreEngineNotReadyError } from "../../packages/keel/src/contracts/core-engine-errors.js";
 import type { ChatModePort } from "../../packages/keel/src/contracts/goals.js";
 import type { TransportPort } from "../../packages/keel/src/contracts/ports.js";
 import type { ServerMessage } from "../../packages/keel/src/protocol.js";
 import { createFakeSettingsStore, type FakeSettingsStore } from "../helpers/fake-settings-store.js";
 
-function makeRuntime(): {
+function makeRuntime(plans?: () => PlanStore | undefined): {
 	runtime: ClientRuntime;
 	sent: ServerMessage[];
 	store: FakeSettingsStore;
@@ -24,6 +28,7 @@ function makeRuntime(): {
 		clock: { now: () => 1, after: () => () => {} },
 		transport,
 		stateStore: () => store,
+		...(plans ? { plans } : {}),
 		// 没有会话注册表：喂轮那条会走「会话没接」的失败分支（正好用来证明交接确实过喂轮出口）。
 		onTurnError: (_conversationId, error) => void feeds.push(error),
 	});
@@ -44,6 +49,35 @@ describe("目标 / 计划 / 委派 handler 的接线（B7）", () => {
 		runtime.handlers().updatePlan?.([{ id: "a", title: "A", status: "pending" }], "a");
 		const frame = sent.find((msg) => msg.type === "plan_updated");
 		expect(frame).toMatchObject({ type: "plan_updated", plan: { activeStepId: "a" } });
+	});
+
+	it("计划写进 handler、读进快照：同一份 PlanStore，看板不会被下一帧抹掉", () => {
+		const plans = new PlanStore();
+		const { runtime } = makeRuntime(() => plans);
+		runtime.createConversation({ kind: "user" });
+		runtime.handlers().updatePlan?.(
+			[
+				{ id: "a", title: "A", status: "done" },
+				{ id: "b", title: "B", status: "in_progress" },
+			],
+			"b",
+		);
+		const view = runtime.snapshotView().conversation;
+		expect(view?.plan).toMatchObject({ activeStepId: "b" });
+		// 组帧之后仍在：客户端拿快照整体替换 `state`，这里没计划就等于看板被抹掉。
+		const state = buildSnapshotState(
+			1,
+			{ clientId: "c1", cwd: "/work", settingsVersion: 1, piConfigured: true, piAgentInstalled: true },
+			view,
+		);
+		expect(state.plan).toMatchObject({ activeStepId: "b" });
+		expect(state.plan?.steps).toHaveLength(2);
+	});
+
+	it("装配处把同一份 PlanStore 交给运行时（漏接 = 生产里快照永远没有计划）", () => {
+		const assembly = readFileSync(join(__dirname, "../..", "packages/keel/src/app/client-assembly.ts"), "utf8");
+		expect(assembly).toContain("const planStore = createPlanStoreFor(stateStore.dataDir)");
+		expect(assembly).toContain("plans: () => planStore");
 	});
 
 	it("目标偏好落到设置存储（`client-state.json` 的唯一写者）", async () => {

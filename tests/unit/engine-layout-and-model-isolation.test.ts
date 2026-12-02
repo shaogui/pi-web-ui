@@ -165,4 +165,125 @@ describe("engine layout sharing, history transition and model isolation", () => 
 			session.dispose();
 		});
 	});
+
+	describe("incompatible model auto-detection and default_model isolation", () => {
+		it("auto-switches away from an incompatible saved model to the engine default model", async () => {
+			const clientId = "client-compat-test";
+			const cwd = join(testDir, "workspace-compat");
+			// Save an incompatible model for codex (e.g. from another engine/provider)
+			stateStore.saveProjectModel(clientId, cwd, "deepseek/deepseek-v4-flash", "codex");
+			stateStore.saveDefaultModel("codex/gpt-5.3-codex", "codex");
+
+			class FakeCodexDriver extends MockAgentDriver {
+				override readonly id = "codex" as any;
+				override async listModels() {
+					return [
+						{ id: "default", name: "Codex config default" },
+						{ id: "gpt-5.3-codex", name: "GPT-5.3 Codex" },
+					];
+				}
+			}
+
+			const messages: ServerMessage[] = [];
+			const session = new UniversalSession({
+				clientId,
+				cwd,
+				dataDir: testDir,
+				send: (msg) => messages.push(msg),
+				store: universalStore,
+				stateStore,
+				driver: new FakeCodexDriver(cwd),
+				engine: "codex",
+			});
+
+			await session.listModels();
+
+			const snapshots = messages.filter((m) => m.type === "snapshot") as Array<
+				Extract<ServerMessage, { type: "snapshot" }>
+			>;
+			const lastSnap = snapshots[snapshots.length - 1];
+			expect(lastSnap?.state.model?.id).toBe("gpt-5.3-codex");
+			expect(lastSnap?.state.model?.provider).toBe("codex");
+
+			const notice = messages.find(
+				(m) => m.type === "notice" && m.text.includes("不兼容") && m.text.includes("GPT-5.3 Codex"),
+			);
+			expect(notice).toBeDefined();
+
+			session.dispose();
+		});
+
+		it("auto-switches durable from placeholder 'default' to first available model", async () => {
+			const clientId = "client-durable-compat";
+			const cwd = join(testDir, "workspace-durable");
+
+			class FakeDurableDriver extends MockAgentDriver {
+				override readonly id = "durable" as any;
+				override async listModels() {
+					return [
+						{ id: "openai/gpt-4o", name: "GPT-4o", provider: "openai" },
+						{ id: "anthropic/claude-3-7-sonnet", name: "Claude 3.7 Sonnet", provider: "anthropic" },
+					];
+				}
+			}
+
+			const messages: ServerMessage[] = [];
+			const session = new UniversalSession({
+				clientId,
+				cwd,
+				dataDir: testDir,
+				send: (msg) => messages.push(msg),
+				store: universalStore,
+				stateStore,
+				driver: new FakeDurableDriver(cwd),
+				engine: "durable",
+			});
+
+			await session.listModels();
+
+			const snapshots = messages.filter((m) => m.type === "snapshot") as Array<
+				Extract<ServerMessage, { type: "snapshot" }>
+			>;
+			const lastSnap = snapshots[snapshots.length - 1];
+			expect(lastSnap?.state.model?.id).toBe("gpt-4o");
+			expect(lastSnap?.state.model?.provider).toBe("openai");
+
+			session.dispose();
+		});
+
+		it("attachSink and pushDefaultModel emit null default_model when engine has no default", () => {
+			const clientId = "client-default-null";
+			const cwd = join(testDir, "workspace-default-null");
+			// Set a default model on pi, leave codex unset
+			stateStore.saveDefaultModel("anthropic/claude-sonnet-4", "pi");
+
+			const messages: ServerMessage[] = [];
+			const session = new UniversalSession({
+				clientId,
+				cwd,
+				dataDir: testDir,
+				send: (msg) => messages.push(msg),
+				store: universalStore,
+				stateStore,
+				driver: new MockAgentDriver(cwd),
+				engine: "codex",
+			});
+
+			const sinkMsgs: ServerMessage[] = [];
+			session.attachSink((msg) => sinkMsgs.push(msg));
+			expect(sinkMsgs.find((m) => m.type === "default_model")).toEqual({
+				type: "default_model",
+				modelId: null,
+			});
+
+			messages.length = 0;
+			session.pushDefaultModel();
+			expect(messages.find((m) => m.type === "default_model")).toEqual({
+				type: "default_model",
+				modelId: null,
+			});
+
+			session.dispose();
+		});
+	});
 });

@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { readThemeCss } from "../../server/themes.js";
+import { readStylesCss } from "./helpers/styles-css.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const STYLES_PATH = join(ROOT, "web", "src", "styles.css");
@@ -10,8 +11,9 @@ const SPINNER_PATH = join(ROOT, "web", "src", "components", "HalfRingSpinner.tsx
 const THINKING_PATH = join(ROOT, "web", "src", "components", "ThinkingBlock.tsx");
 const TOOLCALL_PATH = join(ROOT, "web", "src", "components", "ToolCallBlock.tsx");
 const LEFT_PANEL_PATH = join(ROOT, "web", "src", "components", "LeftPanel.tsx");
-const THEME_FLOW_PATH = join(ROOT, "themes", "flow.css");
-const THEME_WALLPAPER_FLOW_PATH = join(ROOT, "themes", "wallpaper-flow.css");
+const PROJECTS_SECTION_PATH = join(ROOT, "web", "src", "features", "sidebar", "components", "ProjectsSection.tsx");
+const HISTORY_ROWS_PATH = join(ROOT, "web", "src", "features", "sidebar", "components", "HistoryRows.tsx");
+const THEME_FLOW_ZURICH_PATH = join(ROOT, "themes", "flow-zurich.css");
 const WP_ENGINE_STYLES_PATH = join(ROOT, "plugins", "wallpaper-engine", "client", "styles.mjs");
 
 describe("半圆环转动等待指示器 (HalfRingSpinner)", () => {
@@ -27,14 +29,14 @@ describe("半圆环转动等待指示器 (HalfRingSpinner)", () => {
 	});
 
 	it("styles.css 包含 .half-ring-spin 旋转动画与保底 1em 宽高规则", () => {
-		const css = readFileSync(STYLES_PATH, "utf8");
+		const css = readStylesCss(STYLES_PATH);
 		expect(css).toMatch(/\.half-ring-spin\s*\{[^}]*animation:\s*spin/);
 		expect(css).toMatch(/\.half-ring-spin\s*\{[^}]*width:\s*1em/);
 		expect(css).toMatch(/\.half-ring-spin\s*\{[^}]*height:\s*1em/);
 	});
 
 	it("styles.css 中 .project-icon 与 .session-icon 具备固定宽高限制防膨胀", () => {
-		const css = readFileSync(STYLES_PATH, "utf8");
+		const css = readStylesCss(STYLES_PATH);
 		expect(css).toMatch(/\.project-icon\s*\{[^}]*width:\s*14px/);
 		expect(css).toMatch(/\.project-icon\s*\{[^}]*height:\s*14px/);
 		expect(css).toMatch(/\.session-icon\s*\{[^}]*width:\s*14px/);
@@ -42,7 +44,7 @@ describe("半圆环转动等待指示器 (HalfRingSpinner)", () => {
 	});
 
 	it("底栏 working-spin 与工作区 transition-spinner 均为半圆环转动结构", () => {
-		const css = readFileSync(STYLES_PATH, "utf8");
+		const css = readStylesCss(STYLES_PATH);
 		expect(css).toMatch(
 			/\.working-spin\s*\{[^}]*border:\s*2px solid transparent[^}]*border-top-color:[^}]*border-right-color:/,
 		);
@@ -65,18 +67,19 @@ describe("半圆环转动等待指示器 (HalfRingSpinner)", () => {
 
 	it("LeftPanel 切换加载接入 HalfRingSpinner", () => {
 		const leftPanelSrc = readFileSync(LEFT_PANEL_PATH, "utf8");
-		expect(leftPanelSrc).toContain("HalfRingSpinner");
+		const projectsSrc = readFileSync(PROJECTS_SECTION_PATH, "utf8");
+		const historySrc = readFileSync(HISTORY_ROWS_PATH, "utf8");
+		expect(projectsSrc).toContain("HalfRingSpinner");
+		expect(historySrc).toContain("HalfRingSpinner");
 		expect(leftPanelSrc).not.toContain("FiLoader");
+		expect(projectsSrc).not.toContain("FiLoader");
+		expect(historySrc).not.toContain("FiLoader");
 	});
 
-	it("极简行文 (flow / wallpaper-flow) 与壁纸插件主题动画引用有效关键帧且支持旋转", () => {
-		const flowCss = readThemeCss(THEME_FLOW_PATH);
+	it("极简行文 (flow-zurich) 与壁纸插件主题动画引用有效关键帧且支持旋转", () => {
+		const flowCss = readThemeCss(THEME_FLOW_ZURICH_PATH);
 		expect(flowCss).not.toContain("conv-spin");
 		expect(flowCss).toContain("animation: spin 0.85s linear infinite");
-
-		const wpFlowCss = readThemeCss(THEME_WALLPAPER_FLOW_PATH);
-		expect(wpFlowCss).not.toContain("conv-spin");
-		expect(wpFlowCss).toContain("animation: spin 0.85s linear infinite");
 
 		const wpEngineStyles = readFileSync(WP_ENGINE_STYLES_PATH, "utf8");
 		expect(wpEngineStyles).not.toContain("conv-spin");

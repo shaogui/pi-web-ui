@@ -15,6 +15,7 @@ import {
 	visibleRoleFields,
 	roleCapabilityNotice,
 	isRoleImplemented,
+	speechProviderForMode,
 } from "./CanvasTypes";
 import { useT, useLocale } from "../../i18n";
 import { formatCanvasMessage, getEdgeTypeLabels } from "./canvas-i18n";
@@ -37,13 +38,19 @@ import {
 	FiCheck,
 	FiFileText,
 	FiSliders,
+	FiClock,
+	FiZap,
 } from "react-icons/fi";
 import { Message } from "../Message";
 import { getPstackSkillsMap } from "./pstack-skills-data";
+import { useOverlayZIndex } from "../../overlay-stack";
+import { appResourceUrl } from "../../base-url";
+import { canvasMediaDownloadPath } from "./canvas-client";
 
 export type CanvasDrawerTab = "console" | "prompts" | "contracts" | "env";
 
 export interface CanvasNodeDrawerProps {
+	graphId: string;
 	node: CanvasNode | null;
 	edges: CanvasEdge[];
 	allNodes: CanvasNode[];
@@ -61,6 +68,8 @@ export interface CanvasNodeDrawerProps {
 	onStop: (nodeId: string) => void;
 	onSteer: (nodeId: string, message: string) => void;
 	onReview?: (nodeId: string, decision: "approve" | "reject", comment?: string) => void;
+	onManageTriggers?: (node: CanvasNode) => void;
+	onManageSchedule?: (node: CanvasNode) => void;
 	logEntries?: CanvasNodeLogEntry[];
 	logMessages?: UiMessage[];
 	onClearLog?: (nodeId: string) => void;
@@ -68,6 +77,7 @@ export interface CanvasNodeDrawerProps {
 }
 
 export function CanvasNodeDrawer({
+	graphId,
 	node,
 	edges,
 	allNodes,
@@ -85,6 +95,8 @@ export function CanvasNodeDrawer({
 	onStop,
 	onSteer,
 	onReview,
+	onManageTriggers,
+	onManageSchedule,
 	logEntries = [],
 	logMessages = [],
 	onClearLog,
@@ -92,6 +104,7 @@ export function CanvasNodeDrawer({
 }: CanvasNodeDrawerProps) {
 	const t = useT();
 	const locale = useLocale();
+	const overlayZIndex = useOverlayZIndex(Boolean(node));
 	const edgeTypeLabels = getEdgeTypeLabels(t);
 	const ENGINE_METAS = useMemo(() => getEngineMetas(t), [t]);
 	const ROLE_METAS = useMemo(() => getRoleMetas(t), [t]);
@@ -149,7 +162,14 @@ export function CanvasNodeDrawer({
 
 	const renderDrawerField = (f: RoleField) => {
 		const strVal = String(drawerCfg[f.key] ?? f.default ?? "");
-		const setF = (v: string | number | boolean) => onUpdate(node!.id, { config: { ...node!.config, [f.key]: v } });
+		const setF = (v: string | number | boolean) =>
+			onUpdate(node!.id, {
+				config: {
+					...node!.config,
+					...(node!.role === "speech" && f.key === "mode" ? { provider: speechProviderForMode(v) } : {}),
+					[f.key]: v,
+				},
+			});
 		let control: ReactNode = null;
 		if (f.key === "skillName") {
 			control = (
@@ -185,6 +205,7 @@ export function CanvasNodeDrawer({
 					type="number"
 					min={f.min}
 					max={f.max}
+					step={f.step}
 					className="canvas-drawer-input"
 					value={Number(drawerCfg[f.key] ?? f.default ?? 0)}
 					onChange={(e) => {
@@ -290,6 +311,9 @@ export function CanvasNodeDrawer({
 	const incomingEdges = edges.filter((e) => e.targetNodeId === node.id);
 	const outgoingEdges = edges.filter((e) => e.sourceNodeId === node.id);
 	const nodeMap = new Map(allNodes.map((n) => [n.id, n]));
+	const media = node.artifact?.media;
+	const mediaDownloadPath = media ? canvasMediaDownloadPath(graphId, node.artifact?.runId ?? "", media.path) : "";
+	const audioSrc = mediaDownloadPath ? appResourceUrl(mediaDownloadPath) : "";
 
 	const handleSendSteer = () => {
 		if (!steerInput.trim()) return;
@@ -300,6 +324,7 @@ export function CanvasNodeDrawer({
 	return (
 		<div
 			className={`canvas-drawer-overlay ${isMaximized ? "is-maximized" : ""}`}
+			style={{ zIndex: overlayZIndex }}
 			onPointerDown={(e) => {
 				if (e.target === e.currentTarget) {
 					e.stopPropagation();
@@ -427,6 +452,35 @@ export function CanvasNodeDrawer({
 				<div className="canvas-drawer-body">
 					{activeTab === "console" && (
 						<div className="canvas-tab-panel canvas-tab-panel-console">
+							{media && (
+								<div className="canvas-audio-artifact" style={{ display: "grid", gap: 8, padding: "12px 16px" }}>
+									<div className="canvas-audio-artifact-title">
+										<strong>{t("canvas.nodeDrawer.audioArtifact")}</strong>
+										<span>
+											{media.mime} · {Math.ceil(media.bytes / 1024)} KiB
+										</span>
+									</div>
+									{audioSrc ? (
+										<audio
+											controls
+											preload="metadata"
+											src={audioSrc}
+											style={{ width: "100%", maxWidth: 560 }}
+											aria-label={t("canvas.nodeDrawer.audioArtifact")}
+										/>
+									) : (
+										<p className="canvas-trigger-error">{t("canvas.nodeDrawer.audioUnavailable")}</p>
+									)}
+									{media.text && (
+										<p
+											className="canvas-audio-transcript"
+											style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", wordBreak: "break-word" }}
+										>
+											{media.text}
+										</p>
+									)}
+								</div>
+							)}
 							<div className="canvas-log-section">
 								<div className="canvas-log-header">
 									<div className="canvas-log-tabs">
@@ -657,6 +711,24 @@ export function CanvasNodeDrawer({
 									<div className="canvas-role-fields-grid">
 										{visibleRoleFields(node.role, drawerCfg, t).map((f) => renderDrawerField(f))}
 									</div>
+									{(node.role === "cron" || node.role === "webhook") && (
+										<div
+											className="canvas-trigger-anchor-actions"
+											style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 }}
+										>
+											<p className="canvas-muted-note">{t("canvas.triggers.anchorHint")}</p>
+											{node.role === "cron" && onManageSchedule && (
+												<button type="button" className="canvas-btn" onClick={() => onManageSchedule(node)}>
+													<FiClock /> {t("canvas.nodeDrawer.manageSchedule")}
+												</button>
+											)}
+											{onManageTriggers && (
+												<button type="button" className="canvas-btn" onClick={() => onManageTriggers(node)}>
+													<FiZap /> {t("canvas.nodeDrawer.manageTriggers")}
+												</button>
+											)}
+										</div>
+									)}
 								</div>
 							)}
 						</div>

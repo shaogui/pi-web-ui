@@ -5,7 +5,7 @@ import { posix } from "node:path";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 
-const source = readFileSync(new URL("../../bin/pi-web-ui.mjs", import.meta.url), "utf8");
+const source = readFileSync(new URL("../../bin/keel.mjs", import.meta.url), "utf8");
 
 function functionSource(name: string): string {
 	const start = source.indexOf(`function ${name}(`);
@@ -115,7 +115,7 @@ function environment(unit: string): Record<string, string> {
 
 describe("Linux systemd installation", () => {
 	it("prints the actual Linux CLI configuration without running privileged commands", () => {
-		const cliUrl = new URL("../../bin/pi-web-ui.mjs", import.meta.url).href;
+		const cliUrl = new URL("../../bin/keel.mjs", import.meta.url).href;
 		const script = `
 			import cp from 'node:child_process';
 			import { syncBuiltinESMExports } from 'node:module';
@@ -131,21 +131,21 @@ describe("Linux systemd installation", () => {
 				PATH: process.env.PATH,
 				SystemRoot: process.env.SystemRoot,
 				LANG: "C.UTF-8",
-				PI_WEB_PORT: "80",
-				PI_WEB_HOST: "0.0.0.0",
-				PI_WEB_TOKEN: "cli-test-token",
+				KEEL_PORT: "80",
+				KEEL_HOST: "0.0.0.0",
+				KEEL_TOKEN: "cli-test-token",
 			},
 		});
 		expect(unit).toContain("CapabilityBoundingSet=CAP_NET_BIND_SERVICE");
 		expect(unit).toContain("AmbientCapabilities=CAP_NET_BIND_SERVICE");
 		expect(environment(unit)).toMatchObject({
-			PI_WEB_PORT: "80",
-			PI_WEB_HOST: "0.0.0.0",
-			PI_WEB_TOKEN: "cli-test-token",
+			KEEL_PORT: "80",
+			KEEL_HOST: "0.0.0.0",
+			KEEL_TOKEN: "cli-test-token",
 		});
 	});
 	it("ExecStart 带上「优先用全局 pi SDK」钩子（issue #260）", () => {
-		const h = harness({ PI_WEB_PORT: "8787" });
+		const h = harness({ KEEL_PORT: "8787" });
 		h.cli.installSystemd({ print: true });
 		const unit = h.output[0] ?? "";
 		expect(unit).toContain(
@@ -153,31 +153,31 @@ describe("Linux systemd installation", () => {
 		);
 	});
 	it.each(["1", "80", "443", "1023"])("grants only CAP_NET_BIND_SERVICE for port %s", (port) => {
-		const h = harness({ PI_WEB_PORT: port, PI_WEB_HOST: "0.0.0.0", PI_WEB_TOKEN: "test-only-token" });
+		const h = harness({ KEEL_PORT: port, KEEL_HOST: "0.0.0.0", KEEL_TOKEN: "test-only-token" });
 		h.cli.installSystemd({ print: true });
 		const unit = h.output[0];
 		expect(unit).toContain("CapabilityBoundingSet=CAP_NET_BIND_SERVICE\nAmbientCapabilities=CAP_NET_BIND_SERVICE\n");
 		expect(unit).toContain("User=installer\n");
 		expect(environment(unit)).toMatchObject({
-			PI_WEB_PORT: port,
-			PI_WEB_HOST: "0.0.0.0",
-			PI_WEB_TOKEN: "test-only-token",
-			PI_WEB_CWD: "/home/installer/pi-web-ui",
+			KEEL_PORT: port,
+			KEEL_HOST: "0.0.0.0",
+			KEEL_TOKEN: "test-only-token",
 		});
+		expect(unit).toContain("WorkingDirectory=/home/installer");
 		expect(h.calls).toEqual([]);
 	});
 	it.each(["1024", "8787", "65535"])("does not grant capabilities for port %s", (port) => {
-		const h = harness({ PI_WEB_PORT: port });
+		const h = harness({ KEEL_PORT: port });
 		h.cli.installSystemd({ print: true });
 		expect(h.output[0]).not.toContain("Capabilities=");
 		expect(h.output[0]).not.toContain("CapabilityBoundingSet=");
-		expect(environment(h.output[0])).not.toHaveProperty("PI_WEB_TOKEN");
+		expect(environment(h.output[0])).not.toHaveProperty("KEEL_TOKEN");
 	});
-	it("默认工作区为 ~/pi-web-ui 且不存在即建（issue #295）", () => {
-		const h = harness({}, 1000, undefined, ["/home/installer/pi-web-ui"]);
+	it("没给 --cwd 时 WorkingDirectory 落到用户主目录，且不替用户建目录（issue #295）", () => {
+		const h = harness({});
 		h.cli.installSystemd({ print: true });
-		expect(environment(h.output[0])).toMatchObject({ PI_WEB_CWD: "/home/installer/pi-web-ui" });
-		expect(h.mkdirCalls).toEqual([["/home/installer/pi-web-ui", { recursive: true }]]);
+		expect(h.output[0]).toContain("WorkingDirectory=/home/installer");
+		expect(h.mkdirCalls).toEqual([]);
 	});
 	it("显式 --cwd 不存在则报错、不建目录（issue #295）", () => {
 		const h = harness({}, 1000, undefined, ["/srv/nowhere"]);
@@ -187,35 +187,34 @@ describe("Linux systemd installation", () => {
 		expect(h.mkdirCalls).toEqual([]);
 	});
 	it("honors flags over environment values", () => {
-		const h = harness({ PI_WEB_PORT: "80", PI_WEB_HOST: "0.0.0.0" });
+		const h = harness({ KEEL_PORT: "80", KEEL_HOST: "0.0.0.0" });
 		h.cli.installSystemd({ print: true, port: "9000", host: "127.0.0.1", cwd: "/srv/project" });
 		expect(h.output[0]).not.toContain("AmbientCapabilities=");
 		expect(environment(h.output[0])).toMatchObject({
-			PI_WEB_PORT: "9000",
-			PI_WEB_HOST: "127.0.0.1",
-			PI_WEB_CWD: "/srv/project",
+			KEEL_PORT: "9000",
+			KEEL_HOST: "127.0.0.1",
 		});
+		expect(h.output[0]).toContain("WorkingDirectory=/srv/project");
 	});
 	it("escapes whitespace, quotes, backslashes, percent specifiers and line breaks without unit injection", () => {
 		const token = 'test "quoted" \\ %n %% $HOME\t\nRestart=no\r尾';
-		const h = harness({ PI_WEB_TOKEN: token });
+		const h = harness({ KEEL_TOKEN: token });
 		h.cli.installSystemd({ print: true, cwd: "/srv/space and %n" });
 		const unit = h.output[0];
-		expect(environment(unit).PI_WEB_TOKEN).toBe(token);
+		expect(environment(unit).KEEL_TOKEN).toBe(token);
 		expect(unit).toContain("WorkingDirectory=/srv/space and %%n");
 		expect(
-			unit.split("\n").filter((line) => line.startsWith("Environment=") && line.includes("PI_WEB_TOKEN=")),
+			unit.split("\n").filter((line) => line.startsWith("Environment=") && line.includes("KEEL_TOKEN=")),
 		).toHaveLength(1);
 		expect(unit.split("\n")).not.toContain("Restart=no");
 	});
 	it("uses the same captured unit for --print and installation without putting the token in argv or success logs", () => {
 		const env = {
-			PI_WEB_PORT: "80",
-			PI_WEB_HOST: "0.0.0.0",
-			PI_WEB_TOKEN: "test-only-sensitive-value",
-			PI_WEB_CWD: "/home/installer/project",
-			PI_WEB_DATA_DIR: "/home/installer/data",
-			PI_WEB_ENGINE: "dsh",
+			KEEL_PORT: "80",
+			KEEL_HOST: "0.0.0.0",
+			KEEL_TOKEN: "test-only-sensitive-value",
+			KEEL_DATA_DIR: "/home/installer/data",
+			KEEL_ENGINE: "codex",
 			PI_CODING_AGENT_DIR: "/home/installer/agent",
 		};
 		const preview = harness(env);
@@ -245,11 +244,11 @@ describe("Linux systemd installation", () => {
 		expect(preview.output[0]).toBe(`# /etc/systemd/system/pi-web-ui.service\n${unit}`);
 		expect(h.calls[0].options.stdio).toBe("inherit");
 		expect(environment(unit)).toMatchObject({ ...env, PATH: "/home/installer/bin:/usr/bin" });
-		expect(JSON.stringify(h.calls.map((c) => c.args))).not.toContain(env.PI_WEB_TOKEN);
-		expect(h.output.join("\n")).not.toContain(env.PI_WEB_TOKEN);
+		expect(JSON.stringify(h.calls.map((c) => c.args))).not.toContain(env.KEEL_TOKEN);
+		expect(h.output.join("\n")).not.toContain(env.KEEL_TOKEN);
 	});
 	it("runs privileged commands directly as root and retains SUDO_USER", () => {
-		const h = harness({ SUDO_USER: "installer", PI_WEB_TOKEN: "test-only-token" }, 0);
+		const h = harness({ SUDO_USER: "installer", KEEL_TOKEN: "test-only-token" }, 0);
 		h.cli.installSystemd({ name: "custom" });
 		expect(h.calls[0].command).toBe("install");
 		expect(h.calls[0].args.at(-1)).toBe("/etc/systemd/system/custom.service");
@@ -259,9 +258,9 @@ describe("Linux systemd installation", () => {
 		expect(h.calls.at(-1)?.args).toEqual(["restart", "custom.service"]);
 	});
 	it("preserves an explicitly empty token", () => {
-		const h = harness({ PI_WEB_TOKEN: "" });
+		const h = harness({ KEEL_TOKEN: "" });
 		h.cli.installSystemd({ print: true });
-		expect(environment(h.output[0]).PI_WEB_TOKEN).toBe("");
+		expect(environment(h.output[0]).KEEL_TOKEN).toBe("");
 	});
 	it("stops without systemctl side effects when installation fails", () => {
 		const h = harness({}, 1000, { status: 1 });

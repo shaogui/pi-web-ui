@@ -27,7 +27,7 @@
 		"message": "http://127.0.0.1:8787"
 	},
 	"options_tokenLabel": {
-		"message": "Access token PI_WEB_TOKEN"
+		"message": "Access token KEEL_TOKEN"
 	},
 	"options_tokenPlaceholder": {
 		"message": "Leave empty if auth is not enabled"

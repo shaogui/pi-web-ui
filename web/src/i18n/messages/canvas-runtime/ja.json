@@ -90,5 +90,8 @@
 	"canvas.runtime.error.duplicateNode": "キャンバスノードの ID が重複しています",
 	"canvas.runtime.error.missingEdgeNode": "キャンバスの接続が存在しないノードを参照しています",
 	"canvas.runtime.error.reworkCycle": "キャンバスの順方向の循環には、明示的な修正用接続が必要です",
-	"canvas.runtime.error.stale": "キャンバスが更新されました。最新バージョンを読み込んでから再試行してください"
+	"canvas.runtime.error.stale": "キャンバスが更新されました。最新バージョンを読み込んでから再試行してください",
+	"canvas.runtime.action.speechStarted": "音声ノードを実行中（{provider}）…",
+	"canvas.runtime.action.speechCompleted": "音声ノードが完了しました",
+	"canvas.runtime.error.invalidRunInput": "キャンバスの実行入力が無効です"
 }

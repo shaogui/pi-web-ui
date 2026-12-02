@@ -20,35 +20,6 @@ describe("多引擎实际协议类型（Protocol-Based）针对性过滤规范",
 		expect(resolveModelProtocol(undefined, "custom-provider")).toBe("openai-completions");
 	});
 
-	it("DSH 引擎：按实际协议过滤（放行 OpenAI 兼容协议，严打 Anthropic 协议）", () => {
-		expect(isProtocolSupportedByEngine("dsh", "openai-completions", "my-gateway")).toBe(true);
-		expect(
-			isModelProtocolSupportedByEngine("dsh", {
-				api: "openai-completions",
-				providerId: "oneapi-proxy",
-				modelId: "claude-3-7-sonnet",
-			}),
-		).toBe(true);
-
-		expect(isProtocolSupportedByEngine("dsh", "anthropic-messages", "deepseek-anthropic-gw")).toBe(false);
-		expect(
-			isModelProtocolSupportedByEngine("dsh", {
-				api: "anthropic-messages",
-				providerId: "deepseek-proxy",
-				modelId: "deepseek-chat",
-			}),
-		).toBe(false);
-
-		expect(isProtocolSupportedByEngine("dsh", undefined, "anthropic")).toBe(false);
-
-		expect(isProtocolSupportedByEngine("dsh", "google-generative-ai", "google")).toBe(false);
-		expect(isProtocolSupportedByEngine("dsh", undefined, "google")).toBe(false);
-
-		expect(isProtocolSupportedByEngine("dsh", "openai-completions", "deepseek")).toBe(true);
-		expect(isProtocolSupportedByEngine("dsh", "openai-responses", "openai")).toBe(true);
-		expect(isProtocolSupportedByEngine("dsh", undefined, "deepseek")).toBe(true);
-	});
-
 	it("Claude Code 引擎：严格只认 Anthropic Messages 协议", () => {
 		expect(isProtocolSupportedByEngine("claude", "anthropic-messages", "local-proxy")).toBe(true);
 		expect(
@@ -119,7 +90,6 @@ describe("多引擎实际协议类型（Protocol-Based）针对性过滤规范",
 		expect(resolveModelProtocol(undefined, "google-vertex", "gemini-2.5-flash")).toBe("google-vertex");
 		expect(isProtocolSupportedByEngine("durable", "google-vertex")).toBe(true);
 		expect(isProtocolSupportedByEngine("durable", undefined, "google-vertex")).toBe(true);
-		expect(isProtocolSupportedByEngine("dsh", undefined, "google-vertex")).toBe(false);
 		expect(isProtocolSupportedByEngine("claude", "google-vertex")).toBe(false);
 		expect(isProtocolSupportedByEngine("durable", "unsupported-api")).toBe(false);
 
@@ -127,5 +97,11 @@ describe("多引擎实际协议类型（Protocol-Based）针对性过滤规范",
 		expect(isProtocolSupportedByEngine("durable", "openai-responses")).toBe(true);
 		expect(isProtocolSupportedByEngine("durable", "anthropic-messages")).toBe(true);
 		expect(isProtocolSupportedByEngine("durable", "google-generative-ai")).toBe(true);
+	});
+
+	it("Codex 引擎：只放行 openai-responses，拒绝 openai-completions（Codex CLI 已移除 wire_api=chat）", () => {
+		expect(isProtocolSupportedByEngine("codex", "openai-responses", "openai")).toBe(true);
+		expect(isProtocolSupportedByEngine("codex", "openai-completions", "magpie")).toBe(false);
+		expect(isProtocolSupportedByEngine("codex", "anthropic-messages", "anthropic")).toBe(false);
 	});
 });

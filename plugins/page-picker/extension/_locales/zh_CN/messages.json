@@ -28,7 +28,7 @@
 		"message": "http://127.0.0.1:8787"
 	},
 	"options_tokenLabel": {
-		"message": "访问口令 PI_WEB_TOKEN"
+		"message": "访问口令 KEEL_TOKEN"
 	},
 	"options_tokenPlaceholder": {
 		"message": "没开鉴权就留空"
@@ -380,7 +380,7 @@
 	},
 	"bridge_notPaired": {
 		"message": "$message$",
-	"placeholders": { "message": { "content": "$1" } }
+		"placeholders": { "message": { "content": "$1" } }
 	},
 	"bridge_noPermission": {
 		"message": "还没授权 $pattern$ —— 到扩展选项页「页面桥」里点一次授权",

@@ -20,6 +20,7 @@ import canvasEn from "../../web/src/i18n/messages/canvas/en.json";
 import {
 	isRoleImplemented,
 	visibleRoleFields,
+	speechProviderForMode,
 	STATUS_COLORS,
 	outPortsForRole,
 } from "../../web/src/components/canvas/CanvasTypes";
@@ -84,7 +85,6 @@ describe("canvas DAG contract", () => {
 	});
 	it.each([
 		{ nodes: [{ title: "bad", role: "toString" }], edges: [] },
-		{ nodes: [{ title: "bad", role: "cron" }], edges: [] },
 		{ nodes: [{ title: " ", role: "coder" }], edges: [] },
 		{ nodes: [{ title: "bad", role: "coder", instruction: 3 }], edges: [] },
 		{ nodes: [{ title: "bad", role: "coder", config: { nested: { x: 1 } } }], edges: [] },
@@ -115,10 +115,13 @@ describe("canvas DAG contract", () => {
 		expect(() =>
 			parseDagJson('{"nodes":[{"title":"x","role":"coder","config":{"__proto__":"bad"}}],"edges":[]}'),
 		).toThrow());
-	it("excludes unavailable roles from generation", () =>
-		expect(buildSmartPrompt("task").split("Allowed roles: ")[1].split(".\n")[0]).not.toMatch(
-			/cron|webhook|memory|subflow/,
-		));
+	it("offers trigger anchors and speech while excluding unavailable roles from generation", () => {
+		const allowed = buildSmartPrompt("task").split("Allowed roles: ")[1].split(".\n")[0];
+		expect(allowed).toMatch(/cron/);
+		expect(allowed).toMatch(/webhook/);
+		expect(allowed).toMatch(/speech/);
+		expect(allowed).not.toMatch(/memory|subflow/);
+	});
 });
 describe("canvas geometry", () => {
 	it("uses longest dependency paths so joins follow every predecessor", () => {
@@ -158,9 +161,38 @@ describe("canvas geometry", () => {
 describe("capability honesty and defaults", () => {
 	it("offers both human decisions for wiring", () =>
 		expect(outPortsForRole("human").map((p) => p.key)).toEqual(["result", "approve", "reject"]));
-	it.each(["cron", "webhook", "memory", "subflow"] as const)("marks %s description only", (role) => {
+	it.each(["memory", "subflow"] as const)("marks %s description only", (role) => {
 		expect(isRoleImplemented(role)).toBe(false);
 		expect(visibleRoleFields(role, {})).toMatchObject([{ kind: "hint" }]);
+	});
+	it.each(["cron", "webhook"] as const)("exposes %s as an implemented trigger anchor", (role) => {
+		expect(isRoleImplemented(role)).toBe(true);
+		expect(getRoleFields(tEn)[role].some((field) => field.key === "triggerId")).toBe(true);
+		expect(getRoleMetas(tEn)[role].needsLlm).toBe(false);
+	});
+	it("keeps speech local with mode-specific fields and provider defaults", () => {
+		const meta = getRoleMetas(tEn).speech;
+		expect(meta).toMatchObject({ group: "data", needsLlm: false });
+		const fields = getRoleFields(tEn).speech;
+		expect(fields.find((field) => field.key === "mode")?.default).toBe("stt");
+		expect(speechProviderForMode("stt")).toBe("voice-input-local");
+		expect(speechProviderForMode("tts")).toBe("builtin");
+		expect(fields.find((field) => field.key === "model")?.default).toBe("");
+		expect(visibleRoleFields("speech", { mode: "stt" }, tEn).map((field) => field.key)).toEqual([
+			"mode",
+			"provider",
+			"model",
+			"lang",
+			"inputPath",
+		]);
+		expect(visibleRoleFields("speech", { mode: "tts" }, tEn).map((field) => field.key)).toEqual([
+			"mode",
+			"provider",
+			"model",
+			"voice",
+			"rate",
+			"format",
+		]);
 	});
 	it("ships serial templates with QA, explicit human acceptance and no worktrees", () => {
 		for (const tmpl of getSquadTemplates(tZh)) {

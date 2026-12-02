@@ -11,12 +11,13 @@
 
 ## 支援哪些來源
 
-| 平臺                  | 憑據（自動探測）                                | 介面                                 | 展示                         |
-| --------------------- | ----------------------------------------------- | ------------------------------------ | ---------------------------- |
-| Claude Code           | `~/.claude/.credentials.json`                   | `api.anthropic.com/api/oauth/usage`  | 5 小時 / 每週 / 分模型視窗   |
-| Codex（ChatGPT 訂閱） | `~/.codex/auth.json`                            | `chatgpt.com/backend-api/wham/usage` | 主 / 次視窗 + 贈送額度       |
-| DeepSeek              | 設定裡填 API Key，或環境變數 `DEEPSEEK_API_KEY` | `api.deepseek.com/user/balance`      | 賬戶餘額（贈送 / 充值拆分）  |
-| OpenCode（Go 訂閱）   | 本機 pi 已存的 opencode 憑據，或設定裡填 Key    | `opencode.ai/console/api/go/status`  | 5 小時 / 每週 / 每月剩餘額度 |
+| 平臺                  | 憑據（自動探測）                                | 介面                                 | 展示                              |
+| --------------------- | ----------------------------------------------- | ------------------------------------ | --------------------------------- |
+| Claude Code           | `~/.claude/.credentials.json`                   | `api.anthropic.com/api/oauth/usage`  | 5 小時 / 每週 / 分模型視窗        |
+| Codex（ChatGPT 訂閱） | `~/.codex/auth.json`                            | `chatgpt.com/backend-api/wham/usage` | 主 / 次視窗 + 贈送額度            |
+| DeepSeek              | 設定裡填 API Key，或環境變數 `DEEPSEEK_API_KEY` | `api.deepseek.com/user/balance`      | 賬戶餘額（贈送 / 充值拆分）       |
+| OpenCode（Go 訂閱）   | 本機 pi 已存的 opencode 憑證，或設定裡填 Key    | `opencode.ai/inference/go/v1/usage`  | 5 小時 / 每週 / 每月剩餘額度      |
+| Antigravity（agy）    | `~/.gemini/oauth_creds.json`（agy 登入態）      | `cloudcode-pa.googleapis.com`        | 各型號額度池的剩餘額度 + 重置時間 |
 
 「自動探測」的含義：你只要在對應 CLI / IDE 裡登入過，外掛就能查到，**不需要再填任何東西**。
 登入態過期時外掛在記憶體裡用 refresh_token 續期，**不會改寫**你的憑據檔案。
@@ -41,10 +42,14 @@
   `used_percent`、`limit_window_seconds`、`reset_at`，以及 `credits`。
 - **DeepSeek**：只有餘額介面，沒有訂閱視窗，所以卡片只展示餘額數字（附贈送 / 充值拆分），不畫進度條 ——
   餘額的「百分比」沒有語義。
-- **OpenCode**：`console/api/go/status` 返回訂閱三檔用量計（`access.meters` 的 `fiveHour` / `week` / `month`，
-  微美分 `usedMicroCents / limitMicroCents`），外掛換算成剩餘百分比 + `resetsAt` 倒計時。
-  免費模型（Iceman Contributor Free 等）在 Go 表裡是 Unlimited，不佔訂閱視窗 —— 顯示的永遠是賬號維度的剩餘額度。
-  沒有訂閱視窗的賬號降級為只展示本機登入態列表。
+- **OpenCode**：`inference/go/v1/usage` 返回 `usage.rolling` / `weekly` / `monthly` 的已用百分比
+  （`percent` 與 `resetsAt`），外掛用 `100 - percent` 換成剩餘百分比與倒計時。它使用呼叫 Go 模型時的同一把 Key；
+  舊 `console/api/go/status` 已不再接受推理 Key。免費模型不佔訂閱視窗。
+  沒有 Go 權限的 Key 會收到 HTTP 403，外掛明確提示訂閱問題，不會把帳號誤判成免費帳號。
+- **Antigravity（agy）**：走 IDE 與 CLI 共用的 Cloud Code 介面（`loadCodeAssist` 給檔位與 prompt 額度，
+  `fetchAvailableModels` 給每個型號的 `quotaInfo.remainingFraction` / `resetTime`），與 `antigravity-usage` 同源。
+  同一份「剩餘 + 重置時間」的型號共用一條額度池，外掛按池聚成一行（`Claude / Gemini / GPT-OSS`），
+  付費檔額外給一條 prompt 額度視窗。登入態過期用 agy 自己的公開 OAuth 客戶端續期，**不回寫**憑據檔案。
 
 介面是各傢俬有但穩定的 CLI 通道，任何一個平臺改協議時，外掛會顯示「查詢失敗 + 原因」而不是靜默消失。
 
@@ -59,13 +64,16 @@
 
 - 嵌在費用格里而不是另立一個底欄條目：使用者在「介面佈局」裡排過底欄順序，獨立條目的 `order`
   保證不了相鄰；嵌進同一格就永遠緊貼，也沒有孤立的斜槓（無資料時整段不渲染）。
-- 內容跟著**當前會話的模型**走（`badge.mjs` 的 `providerFromModel`），**只顯示這一家**：
+- 內容跟著**當前會話的模型 + 引擎**走（`badge.mjs` 的 `providerFromContext`），**只顯示這一家**：
 
   | 當前模型                                   | 識別到的來源 | 顯示                |
   | ------------------------------------------ | ------------ | ------------------- |
   | `auto/deepseek-v4.1-flash`、`*/deepseek-*` | DeepSeek     | `DS ¥15.82`（餘額） |
   | `*/claude-sonnet-4`、`*anthropic*`         | Claude Code  | `CL 58%`            |
   | `*/gpt-5.1-codex`、`*codex*`、`*/o3-*`     | Codex        | `CX 12.3%`          |
+
+  原生 CLI 引擎（`codex` / `claude` / `agy`）**按引擎認**：這類引擎自己就是執行者，花的是它自己的訂閱 ——
+  Antigravity 跑 `claude-sonnet-4-6` 時該查的是 agy 的額度，不是 Claude Code 的。其餘引擎（pi / dsh / durable）按模型名認。
 
 - 只有一段文字，沒有「當前 + 最緊」這類多來源模式：別家不會出網查詢，也就沒有數字可並排。
   認不出模型（自建模型 / 關掉了對應開關）時**整段不渲染** —— 不留 `額度 --` 這種既佔地方又沒資訊的殘片。

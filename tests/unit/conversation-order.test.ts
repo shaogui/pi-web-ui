@@ -93,6 +93,17 @@ describe("page conversation order", () => {
 		expect(order.sort(scope, [recent, history], identity)).toEqual([history, recent]);
 	});
 
+	it("keeps a promoted new conversation at the top when its placeholder sessionId (= conv.id) upgrades to a real sessionId", () => {
+		const order = new ConversationOrder();
+		const recent = { id: "c-1", sessionId: "sess-1", modified: 200 };
+		order.sort(scope, [recent], identity);
+		const initial = { id: "c-2", sessionId: "c-2" };
+		order.observe(scope, [initial], false);
+		order.promote(scope, initial, "new-chat:c-2");
+		const upgraded = { id: "c-2", sessionId: "real-uuid-2", sessionFile: "/project/new-2.jsonl" };
+		expect(ids(order.sort(scope, [recent, upgraded], identity))).toEqual(["c-2", "c-1"]);
+	});
+
 	it("a new subagent never promotes its parent; directly messaging a nested subagent promotes the complete tree", () => {
 		const order = new ConversationOrder();
 		const recent = { id: "recent", modified: 200 };
@@ -128,6 +139,10 @@ describe("page conversation order", () => {
 		conversationOrder.sort(scope, [recent, parent, child], identity);
 		recordUserPrompt({ engine: "pi", cwd: "/worktree", conversationId: "child" }, [child, parent, recent]);
 		expect(ids(conversationOrder.sort(scope, [recent, parent], identity))).toEqual(["parent", "recent"]);
+		expect(ids(conversationOrder.sort(conversationOrderScope("all", "/project"), [recent, parent], identity))).toEqual([
+			"parent",
+			"recent",
+		]);
 	});
 
 	it("appends a newly discovered conversation until the user sends its first message", () => {

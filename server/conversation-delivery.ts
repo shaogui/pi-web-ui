@@ -215,17 +215,26 @@ export class ConversationDelivery {
 				if (mode === "gated") return;
 
 				const intent = this.queue[0];
+				const removeIntent = (): boolean => {
+					const idx = this.queue.indexOf(intent);
+					if (idx === -1) return false;
+					this.queue.splice(idx, 1);
+					return true;
+				};
+
 				if (intent.prepare) {
 					let ready = false;
 					try {
 						ready = await intent.prepare();
 					} catch (error) {
-						this.queue.shift();
+						if (this.closed) return;
+						removeIntent();
 						host.onDropped(intent, "failed", error);
 						continue;
 					}
+					if (this.closed) return;
 					if (!ready) {
-						this.queue.shift();
+						removeIntent();
 						host.onDropped(intent, "superseded");
 						continue;
 					}
@@ -235,14 +244,16 @@ export class ConversationDelivery {
 				try {
 					result = await host.deliver(intent);
 				} catch (error) {
+					if (this.closed) return;
 					if (isCompactionRejection(error)) return;
-					this.queue.shift();
+					removeIntent();
 					host.onDropped(intent, "failed", error);
 					continue;
 				}
+				if (this.closed) return;
 				if (result === "gated") return;
 
-				this.queue.shift();
+				removeIntent();
 				try {
 					host.onDelivered(intent);
 				} catch (error) {

@@ -17,11 +17,19 @@ export interface CoreUiBridgeTables {
 	readonly overlays: UiOverlaySurface;
 	/** 按对话取扩展 UI 上下文（`WebUIContext.forConversation`）；缺省 = 该宿主管不了会话级 UI。 */
 	forConversation?(conversationId: string): unknown;
+	/** 活动会话切换 / 列表变化时刷新 UI。 */
+	refresh?(): void;
+	/** 连接初始化 / 重连时同步当前会话的 widgets / statuses。 */
+	syncCurrent?(): void;
+	/** 销毁宿主 UI 上下文。 */
+	dispose?(): void;
 }
 
 export interface CoreUiBridgeSinks {
 	/** 这个客户端的 UI 上下文（`server/webui-context.ts` 的 `WebUIContext`）。 */
 	webUi: CoreUiBridgeTables;
+	/** 宿主桥接层彻底销毁时的清理回调（例如从连接缓存表摘除）。 */
+	onDispose?: () => void;
 	/** pi 的配置目录（`auth.json` / `models.json` 在这；`npm i -g` 前先建出来）。 */
 	agentDir?: string;
 	/** 有可用模型 = 已配置（宿主模型运行时的可用快照长度 > 0）。 */
@@ -125,6 +133,12 @@ export function createCoreUiBridge(sinks: CoreUiBridgeSinks): UiBridgePort {
 		// 子代理 / 后台会话用 headless（dialog 立刻 null、不等浏览器），真对话用浏览器那份。
 		uiContextFor: (conversationId) =>
 			conversationId ? sinks.webUi.forConversation?.(conversationId) : WebUIContext.headless(),
+		refresh: () => sinks.webUi.refresh?.(),
+		syncCurrent: () => sinks.webUi.syncCurrent?.(),
+		dispose: () => {
+			sinks.webUi.dispose?.();
+			sinks.onDispose?.();
+		},
 		async installCli(): Promise<UiCliInstallResult> {
 			try {
 				return await (sinks.runInstall?.() ?? defaultInstall(sinks.agentDir));
@@ -152,10 +166,17 @@ export class CoreUiBridges {
 
 	constructor(private readonly options: CoreUiBridgesOptions) {}
 
-	portOf(clientId: string, tables: CoreUiBridgeTables): UiBridgePort {
+	portOf(clientId: string, tables: CoreUiBridgeTables, onDispose?: () => void): UiBridgePort {
 		const existing = this.ports.get(clientId);
 		if (existing) return existing;
-		const created = createCoreUiBridge({ ...this.options, webUi: tables });
+		const created = createCoreUiBridge({
+			...this.options,
+			webUi: tables,
+			onDispose: () => {
+				this.ports.delete(clientId);
+				onDispose?.();
+			},
+		});
 		this.ports.set(clientId, created);
 		return created;
 	}

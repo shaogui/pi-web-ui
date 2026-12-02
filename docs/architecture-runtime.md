@@ -19,6 +19,8 @@
   - [审批三档放行与自定义规则库](#审批三档放行与自定义规则库)
   - [待答问卷进快照（重连恢复对话框）](#待答问卷进快照重连恢复对话框)
   - [后台任务列表](#后台任务列表)
+    - [job 行只有一种形状（`kind:"job"`）](#job-行只有一种形状kindjob)
+  - [后台任务注册表（`server/bg-tasks/`，改造自 pi-background-tasks）](#后台任务注册表serverbg-tasks改造自-pi-background-tasks)
   - [只停止 bash 命令（对话继续）](#只停止-bash-命令对话继续)
   - [edit 的 soft 参数（原 edit_soft 已合并进来）](#edit-的-soft-参数原-editsoft-已合并进来)
   - [read 覆盖：路径是目录时列出目录条目（`server/read-tool.ts`）](#read-覆盖路径是目录时列出目录条目serverread-toolts)
@@ -55,6 +57,27 @@
 
 现在分三层，每层只有一个事实源：
 
+**谁能建、谁能看见**：`schedule` 工具的定义归宿主（`server/schedule-agent-tool.ts`），内核只挂载——标准引擎走 `CoreEngineOptions.hostTools`（`HostToolPorts.schedule`，`packages/keel/src/app/host-tool-mounts.ts` 决定挂给哪个对话），非标准引擎（Claude / Codex / DSH / Agy / Durable）走工具桥接 `buildKeelHostTools`。两条路读的是同一个 `SchedulerStore`，所以 `schedule(action="list")` 看到的是同一批任务（面板建的、别的引擎建的都在里面）——「AI 能不能发现现在的定时任务」就取决于这一条。只有普通主对话注册：子代理 / Bot 私聊 / 定时任务自己开出来的会话都不是稳定的汇报地址。非标准引擎不能唤醒自己的对话，桥接里的 `schedule` 一律按 `delivery: "panel"` 创建（无头执行、报告进面板历史），不许谎报「触发时投回本对话」。守卫：`tests/unit/core-schedule-tool-registration.test.ts`、`tests/unit/tool-bridge-host.test.ts`。
+
+**同一支端口也管「呈现类」工具**：`present_files` / `skill` 与 `schedule` 一样是「定义归宿主、内核只挂载」（`HostToolPorts`，实现在组合根 `server/index.ts`，技能目录 = `discoverDiskSkills` 减去该客户端的 `disabledSkills`）。`browser_script` / `browser_design` 的定义留在宿主（`server/browser-{script,design}-tool.ts`，内核不新增 SDK 依赖），经 `HostToolPorts.browserScript/browserDesign` 挂载，与内核的 `browser_page` 共用同一支 `pageCall`（`contracts/page.ts`）——三个工具一起挂。**别在 `engine-sessions.ts` 里只挂一个**：这三个 + `present_files` / `skill` 曾经各自「定义在、开关在、AI 看不见」了一整版，根因是守卫只比对一张手写对照表。现在 `tests/unit/tool-registration.test.ts` 扫**真实挂载点**：默认开启的工具在标准引擎里必须真有挂载点，缺口只能进 `PI_GAPS` / `NOT_MOUNTED` 棘轮表（只许变短，挂上不删就红）。`communicate`（跨对话收发）与 `conversation`（子代理生命周期）是子代理协作的两件套，都已经在标准引擎里挂上：`conversation` 走 `subagents.ts` 的 `toolFor()`，`communicate` 走 `app/communication-host.ts`（地址只认运行时里真有的对话、项目边界按父链根算、投递只走唯一喂轮出口 `runtime.noteConversation`，压缩门关着时回 `queued` 让消息留在收件箱，`escalate` 交给问卷）。
+
+**引擎无关的宿主工具要两边都挂**（标准引擎走 `hostTools` 端口，非标准引擎走工具桥接）：`claim_files`（认领表全局单源 `ClaimStore`，一份表给所有引擎共用，跨引擎互斥才成立）、`canvas`（只读 dataDir + cwd）、`worktree`、`sandbox`、`phone`。接线口径：
+
+- `worktree`：定义归宿主 `server/worktree-tool.ts`；切工作树 = 换工作区，标准引擎经 `runWorkspaceCommand` 走同一条工作区队列（`server/workspace-queue.ts`），universal/DSH 直接调自己的 `setCwd`。
+- `sandbox`：定义归宿主，宿主侧只认一个**窄面** `SandboxToolStore`（`list/get/getByCwd/create/persist/promote/diffWithSource`），`SandboxManager` 结构化满足它。标准引擎的 `SandboxPort`（`createCoreSandbox`）与 `sandbox` 工具**共用同一个 `SandboxManager` 实例**（注册表按 dataDir 共享），不会出现两份实例互相覆盖；写回 / 销毁的审批口由内核 `HostToolMountContext.askApproval` 递进来。
+- `phone`：内核补了 `DispatchSession.phoneCall`（与 `resolvePhoneCall` 配对）；标准引擎走 UI 桥的挂起表，universal/DSH 各自补 `phoneCall` / `resolvePhoneCall` 与 `pendingPhoneCalls`，帧仍是 `phone_request` / `phone_response`。
+- `mcp_manage`：**不能共用一份宿主**——pi 走自己的连接域 `McpProjectRuntimeRegistry` + `mcp.json`，DSH 走自己的 `mcpProjects`；Claude/Codex 的 MCP 由各自 CLI 管理，**不挂**这一件（`buildKeelHostTools` 不传 `mcpManage` 即可，`INTERNAL_MCP_EXCLUDED_TOOLS` 里也留了 `mcp_manage`）。
+- `memory`：不是引擎差异，属 **Bot 执行面**——`deviceTaskToolFace.tools()` 在有 `memoryRoot` 时交出 `memory`，写入配额挂在 `BotExecutionCapability.memoryQuota`（每回合 ≤2 / 每会话 ≤20）。
+
+`conversation_read` 那个独立工具已删除（与 `conversation` 同名争位且从没挂载过，读转录归 `conversation` 的 `get_result`/`list`）。
+
+**需要会话实况的三件**（`app/session-tool-mounts.ts`）：`communicate`（跨对话收发）、`compact_context`（模型主动压缩）、`plan_update`（结构化计划）。
+
+- `compact_context` 只**排队**：工具在回合中间被调用时不能真压（会 abort 当前轮），所以登记请求并立刻关压缩门（`markQueuedCompaction`），回合收口后由 `client-assembly` 的 `runManualCompaction()` 调 `session.compact(instructions)`；失败必须把门清掉，否则对话永久卡在压缩态。指令文本归宿主（`buildCompactionInstructions` 的保留规范），排队与执行归内核（`app/manual-compaction.ts`）。
+- `plan_update` 只写一处：`handlers().updatePlan()`（`plans.json` + `plan_updated` 帧 + 刷快照），工具自己不碰存储，摘要格式单源 `formatPlanSummary()`。**计划必须同时进快照**（`SnapshotConversationView.plan` → `buildSnapshotState` 恒出 `plan: … ?? null`）：客户端收到任何一帧快照都会整体替换 `state`，快照里没有 `plan` 就等于把刚设上的看板抹掉——只靠 `plan_updated` 帧时，模型一调工具看板亮不到一帧就消失（表现为「`plan_update` 调用无效」）。读计划的地方是 `ClientRuntime.conversationView()`，它读的 `plans` 端口由组合根注入 `createPlanStoreFor(stateStore.dataDir)`——**与 `updatePlan` 写的必须是同一实例**，否则两份 `PlanStore` 会互相覆盖同一份 `plans.json`。守卫：`tests/unit/core-app-goal-handlers.test.ts`（写 → 读 → 组帧一条链）与 `tests/plan-mode-test.mjs`（真服务 + 真模型回包后断言快照里还有计划）。
+
+上一轮收尾后，`worktree` / `sandbox` / `mcp_manage` / `phone` / `memory` 都已接线，`NOT_MOUNTED` 棘轮表里不再有这 5 条。守卫：`tests/unit/tool-registration.test.ts`（真实挂载点扫描 + 棘轮只许变短）、`tests/unit/core-schedule-tool-registration.test.ts`（标准引擎的端口挂载面）、`tests/unit/tool-bridge-host.test.ts`（非标准引擎桥接清单与「没传就不装」）、`tests/unit/device-bot-tool-face.test.ts`（Bot 执行面的 `memory`）。
+
 | 层            | 事实源                                                       | 约定的不变量                                                                 |
 | ------------- | ------------------------------------------------------------ | ---------------------------------------------------------------------------- |
 | 寻址          | `SchedulerTask.sessionFile`（老任务兼容 `conversationId`）   | 只认持久身份；运行时 `c<N>` 是每客户端各自的序号，**不参与寻址、不写回绑定** |
@@ -81,7 +104,7 @@
 
 一次调用可以扇出：`spawn` 的 `tasks[]` 一次派多个，先整批校验（prompt、key 形状与唯一性、模板可用、思考档位、隔离模式）再启动，一个不合法就一个都不启动；单批上限 `SUBAGENT_FANOUT_MAX = 16`，启动并发窗口 4（不与并发上限抢名额）。每个 task 可带 `key`（字母数字与 `_.-`，≤40），工具把 `key → 运行身份` 记在**本对话工具实例**的有界表（256 项）里，`wait_all / get_result / steer / stop` 的 `runIds` 接受 key 或真实 id。`steer` 回执区分 `delivered`（送进当前回合）/ `queued`（门关着，已挂起，门一开必定开新一轮）/ `restarted`（本来空闲，同会话开新一轮）/ `missed`（没有可投递通道），父代理不必猜。
 
-并发与深度挡不住累计成本，所以加了第三道闸：`server/subagent-budget.ts` 按**运行树根**（沿 parent 走到最顶层会话的稳定执行身份）累计派发次数，默认 64（`PI_WEB_SUBAGENT_MAX_SPAWNS_PER_RUN`，`0` 关闭）。预留在启动路径同步完成，失败退还，运行树根移出时 `forget`。子代理用量（`getSessionStats().tokens`）进快照的 `usage`，在列表与等待结果里以 `输入↓输出↑` 呈现，配合上下文软上限一起看成本。
+并发与深度挡不住累计成本，所以加了第三道闸：`server/subagent-budget.ts` 按**运行树根**（沿 parent 走到最顶层会话的稳定执行身份）累计派发次数，默认 64（`KEEL_SUBAGENT_MAX_SPAWNS_PER_RUN`，`0` 关闭）。预留在启动路径同步完成，失败退还，运行树根移出时 `forget`。子代理用量（`getSessionStats().tokens`）进快照的 `usage`，在列表与等待结果里以 `输入↓输出↑` 呈现，配合上下文软上限一起看成本。
 
 ## 运行账本与重启续跑
 
@@ -92,7 +115,7 @@ status.json     机器可读的当前状态（原子替换，最后写者胜）
 events.jsonl    追加式生命周期流水（有字节上限，截断后只留一条标记）
 ```
 
-写入纪律：所有写操作进每个 run 的**串行队列**，调用方一律 fire-and-forget；`status.json` 走 `writeAtomic`，事件用 `appendFile`；任何 IO 失败只记 `lastError()`，绝不让账本问题打断派发或回合结束（`dispose` 时 `flush()`）。有界：run 目录数默认 200（`PI_WEB_SUBAGENT_LEDGER_MAX_RUNS`，`0` 关闭整本账）、单 run 事件 256KB、`prompt` 8KB、`outputTail` 4KB、证据条目各 5 条。淘汰只挑已结束的 run，且要等该 run 的写队列排空再删目录——否则排队中的 `mkdir` 会把目录又建回来。
+写入纪律：所有写操作进每个 run 的**串行队列**，调用方一律 fire-and-forget；`status.json` 走 `writeAtomic`，事件用 `appendFile`；任何 IO 失败只记 `lastError()`，绝不让账本问题打断派发或回合结束（`dispose` 时 `flush()`）。有界：run 目录数默认 200（`KEEL_SUBAGENT_LEDGER_MAX_RUNS`，`0` 关闭整本账）、单 run 事件 256KB、`prompt` 8KB、`outputTail` 4KB、证据条目各 5 条。淘汰只挑已结束的 run，且要等该 run 的写队列排空再删目录——否则排队中的 `mkdir` 会把目录又建回来。
 
 重启对账只认 `bootId`：每条记录带本进程随机身份，`recover()` 只把**别的 boot** 留下的 `running` 判成 `interrupted`，本进程的活运行一律不动；重复调用幂等。`ClientSession.create()` 里 fire-and-forget 调用一次，命中时推一条 notice（列出前 5 个标题与 id），告诉用户/模型可以 `get_result` 取已产出的证据或 `resume` 续跑。**主对话的重启恢复与子代理分开**：`streamingSummaries()`（daemon 记录「重启时正在流式」的入口）跳过子代理与持久化子会话，避免把 child 当成普通标签页重新打开、丢掉父子关系。
 
@@ -112,7 +135,9 @@ events.jsonl    追加式生命周期流水（有字节上限，截断后只留�
 
 子代理用 `conversation(action="consult")` 请示直接父对话；父对话通过 `answer` 作答或 `escalate` 交给用户。`ask_user_question` 始终等待用户，父代理不得代答。`wait_all` 遇到尚未交付给当前父对话的请示提前返回 `needs_input`，同一请求不反复唤醒。父代理不可处理时升级用户，已有自动唤醒预算继续生效。
 
-`questionTimeoutSeconds` 对新建子代理问卷及请示默认 240 秒，0 为不限时；主对话保持原等待策略。服务端负责期限和取消，超时返回明确结果，不自动采用推荐选项。升级不重置期限，浏览器倒计时不触发取消。问卷结束不等于执行会话结束，也不会提前释放并发名额。
+`questionTimeoutSeconds` 对新建子代理问卷及请示默认 240 秒，0 为不限时；pi 主对话保持原等待策略，非 pi 引擎的模型问卷使用同一设置。服务端负责期限和取消，超时返回明确结果，不自动采用推荐选项。升级不重置期限，浏览器倒计时不触发取消。问卷结束不等于执行会话结束，也不会提前释放并发名额。
+
+Claude Code、Codex、Agy 与 Durable 共用 Universal 会话里的 `AskUserWaiter`，但问卷生产端按引擎能力分流：Claude 使用原生 `AskUserQuestion` 的 `can_use_tool` 控制通道，Codex 使用 `app-server` 的原生 `request_user_input`，Agy 使用 `acp --stdio` 的表单 `elicitation/create`；三者不再向 internal MCP 重复声明 `ask_user_question`。Durable 把宿主问卷工具注册进自己的 registry。四引擎都投影 `pendingQuestion`、推送 `question_queue`、回答后发 `question_retracted`，停止/关闭/禁用设置会结算对应会话的等待。Universal 的待答状态可在同进程重连恢复，不承诺服务进程重启后恢复。
 
 ## 引擎与原生 CLI 的共用检测
 
@@ -124,19 +149,23 @@ events.jsonl    追加式生命周期流水（有字节上限，截断后只留�
 
 `codex` 通过 `server/universal/drivers/codex.ts` 接入通用底座，使用本机安装的 `@openai/codex` CLI。安装后先在终端运行 `codex login`；认证与服务商配置沿用 `~/.codex/`（或 `CODEX_HOME`），设置页的 Pi/Claude 服务商密钥不会注入 Codex。模型与推理强度按会话选择，默认模型跟随 CLI 配置。
 
-驱动将 `codex exec --json` 的线程、正文、思考、工具和用量事件转换为通用事件，线程 ID 随会话持久化以便续接。执行使用工作区写入沙盒，不绕过 Codex 的安全限制。Codex 不提供宿主工具审批、历史编辑或分叉；通用底座按能力声明隐藏这些入口。停止请求必须终止对应子进程并完成有界清理。
+驱动通过 `codex app-server --stdio` 接入线程、正文、思考、工具和用量事件，并开启 Default 模式的原生 `request_user_input`；线程 ID 随会话持久化以便续接。执行使用工作区写入沙盒，不绕过 Codex 的安全限制。Codex 不提供宿主工具审批、历史编辑或分叉；通用底座按能力声明隐藏这些入口。停止请求先中断对应 turn、结算待答问卷，再终止子进程并完成有界清理。
 
 ## Claude Code / Codex 原版接入约定
 
-**事实源**：`server/universal/drivers/claude-code.ts`、`drivers/codex.ts`、`server/universal/engine-mcp.ts`、`universal-attachments.ts`（`materializeUploads` / `describeCliAttachment`）。回归：`tests/unit/claude-driver-launch.test.ts`、`codex-driver.test.ts`、`universal-commands.test.ts`（第 4 组）、`universal-attachments.test.ts`。
+**事实源**：`server/universal/acp/`（通用 ACP 连接、适配器解析与驱动基类）、`drivers/claude-acp-driver.ts`、`drivers/codex-acp-driver.ts`、`drivers/agy-acp-driver.ts`、`drivers/claude-code.ts`、`drivers/codex.ts`、`drivers/codex-app-server.ts`、`server/universal/engine-mcp.ts`、`universal-attachments.ts`（`materializeUploads` / `describeCliAttachment`）。回归：`tests/unit/acp-layer.test.ts`、`claude-codex-acp-drivers.test.ts`、`agy-acp-driver.test.ts`、`claude-driver-launch.test.ts`、`codex-driver.test.ts`、`universal-commands.test.ts`（第 4 组）、`universal-attachments.test.ts`。
 
 - **执行即原版 CLI**：两个引擎都只启动本机 `claude` / `codex`，工具、登录、会话存储、CLAUDE.md/AGENTS.md、CLI 自己的 MCP 与技能全部由 CLI 负责；底座不模拟 CLI 能力。
-- **图片**：Claude 走 `-p --input-format stream-json`，图片作为原生 `image` 块（>5MB 或非 png/jpeg/webp/gif 时落盘为文件交给 CLI 读取）；Codex 走 `--image`。
+- **图片**：Claude 走 `-p --input-format stream-json`，图片作为原生 `image` 块（>5MB 或非 png/jpeg/webp/gif 时落盘为文件交给 CLI 读取）；Codex 通过 `turn/start` 的 `localImage` 输入传递。
 - **上传文件**：浏览器上传的 `fileData` 由底座先存入 `<dataDir>/uploads/<clientId>/`（与 Pi 共用清理策略），再以绝对路径告诉 CLI；禁止只传文件名。
-- **MCP**：pi 配置的已启用服务器（`<agentDir>/mcp.json` + `<cwd>/.pi/mcp.json`，项目覆盖全局）**叠加**在 CLI 自身配置之上：Claude 用 0600 临时文件 `--mcp-config`（轮次结束删除，不用 `--strict-mcp-config`），Codex 用 `-c mcp_servers.*`，HTTP 头值经 `env_http_headers` 走环境变量以免出现在命令行；因驱动以 `--ask-for-approval never` 运行，桥接的服务器一律带 `default_tools_approval_mode="approve"`（否则 Codex 拒绝调用："requires approval, but approval policy is never"），与 Claude 的 `--dangerously-skip-permissions` 同级。pi 侧 OAuth 令牌不随之传递。
+- **MCP**：pi 配置的已启用服务器（`<agentDir>/mcp.json` + `<cwd>/.pi/mcp.json`，项目覆盖全局）**叠加**在 CLI 自身配置之上：Claude 用 0600 临时文件 `--mcp-config`（轮次结束删除，不用 `--strict-mcp-config`），Codex 用 `-c mcp_servers.*`，HTTP 头值经 `env_http_headers` 走环境变量以免出现在命令行；因 Codex 以 `approvalPolicy: "never"` 运行，桥接的服务器一律带 `default_tools_approval_mode="approve"`（否则 Codex 拒绝调用："requires approval, but approval policy is never"），与 Claude 的 `--dangerously-skip-permissions` 同级。pi 侧 OAuth 令牌不随之传递。
 - **模型**：Claude 列表为 CLI 别名（`default` 不传 `--model`，跟随 CLI 配置；`opus`/`sonnet`/`haiku`）加 models.json 中兼容的自定义服务商；已下线的 `claude-3-*` 存档自动迁移为 `default`。会话构造时必须把当前模型同步给驱动。
 - **斜杠命令**：Claude 的命令清单取自 CLI `system/init` 事件的 `slash_commands`，原样透传给 CLI（含 `/compact`、技能）；pi 自管 UI 状态的命令（`/new`、`/model`、`/name` 等）保留在 pi。通用底座不得伪造压缩（只裁剪界面消息而 CLI 上下文不变）；不支持原生压缩的引擎只提示。
 - **会话 ID**：`createSession()` 不得返回占位 ID；真实 ID 来自 CLI 事件并经 `onSessionStarted` 回写，否则后续 `--resume` 会被 CLI 拒绝。
+- **底栏上下文占用**：占用只认「最近一次 API 调用的 prompt + output」——ACP 取 `usage_update.used`（窗口取同一条的 `size`），原生 `-p` 路径取最后一条 `assistant.message.usage`（窗口取 `result.modelUsage[model].contextWindow`）；不能拿 `session/prompt` 的 `usage.totalTokens` 当占用，那是本回合各轮累加值，会把同一段前缀按工具调用次数重复计入。Anthropic 的 `input_tokens` 不含缓存计数，所以占用是 `input + cache_read + cache_creation + output` 四项之和。引擎报来的窗口经 `UniversalSession.noteRuntimeContextWindow()` 记下，出帧时窗口仍只有 `resolveCurrentModelContextMeta()` 一个来源——不记就会被覆盖成 0，底栏只能显示「用量 / 未知」。回归：`tests/unit/acp-layer.test.ts`、`tests/unit/bottombar-metrics-universal.test.ts`。
+- **外部模型（经网关）的用量**：`ANTHROPIC_BASE_URL` 指向第三方时用量照样能拿到——网关把 `usage` 翻译回 Anthropic 格式，CLI 原样带出（实测 `magpie/auto/deepseek-v4.1-flash`：`used:23680`、`input:23678`、`output:2`）。两个坑：① `usage_update.size` 对 CLI 不认识的模型只是适配器的 1M 兜底猜测值，所以 `AcpAgentDriver.contextWindowTrusted` 在 `ClaudeAcpDriver` 里只对内置别名（`CLAUDE_CODE_MODELS`）为真，外接模型的窗口请写在 `models.json` 的 `contextWindow`（那条优先级最高）；② `inputTokens` 是否已含缓存各适配器不同（agy 含，claude / codex-acp 已扣过），由 `acpUsageInputIncludesCache` 声明，claude/codex 声明为 false 以免重复扣。成本按 Anthropic 价目算（`usage_update.cost` 是 CLI 会话**累计**值，对第三方模型也是按 Anthropic 价估的——接受这个估值，不另建价目表）。回归：`tests/unit/claude-codex-acp-drivers.test.ts`、`tests/unit/acp-layer.test.ts`。
+- **成本口径（每引擎一个价格函数，一个出口）**：`server/universal/turn-cost.ts` 是单源。`AgentTurnUsage.costUSD` 默认是**本回合**增量；引擎只给会话累计值时就带 `costBasis: "cumulative"`，由 `turnCostOf()` 取差分——读数没变 = 同一回合重复上报不重复计，读数变小 = 引擎计数器被重置（`/clear`、压缩、新会话）则读数本身就是增量，进程重启后首次读数以「已累计成本」为基线（不会把历史重算一遍）。每个引擎可以覆盖 `BaseAgentDriver.computeTurnCost(input)` 定自己的口径（只报 token 的引擎就在那里按自家价目表算，dsh 的 `estimateCost` 是这种形态，但它不走通用底座）；默认实现就是 `turnCostOf`。通用底座只有 `settleTurnCost()` 一个调用点（主回合 + 子代理共用），差分基线按对话存在 `costBaselines`。实测（claude 引擎 + Magpie 网关 + `auto/hy4flash-free`）：两轮 `cost` 从 `0.094512` 到 `0.09966`，第二轮只加了 `0.005148`。回归：`tests/unit/turn-cost.test.ts`、`tests/unit/bottombar-metrics-universal.test.ts`（累计口径四轮：涨/不变/回退）。
+- **主对话并发归属**：通用底座的每个普通对话各自持有一个驱动与活动回合（`conversationDrivers` / `activeTurns`）。切换对话或项目只改变当前视图，不中止后台回合；在新对话发送 prompt 会并行启动另一个 CLI。只有同一对话的插队/停止会中止该对话，停止期间禁止该对话重入。`ConversationSummary.isStreaming` 与快照都必须按实际回合归属投影，不能借用 `activeConvId`，否则切走的后台对话会被伪报完成并触发提示音/未读打勾。
 - **左栏归属与去重**（所有引擎）：左栏按 `ConversationSummary.sessionFile/sessionId` 与 `SessionSummary.path/sessionId` 认定「打开中的对话」与「历史会话」是同一条；按 `SessionSummary.cwd` 认定所属项目。通用底座的会话 `path` 是对话 ID（无项目 slug），因此对话摘要必须带 `sessionId`、历史行与 `sessions` 消息必须带 `cwd`，否则会重复显示且出现在每个项目下。`isSessionMatchingProject` 必须传会话对象（优先比 `cwd`），按路径判断时先看 `--slug--` 目录再看路径前缀——会话目录通常在家目录下，把 `~` 当项目时前缀规则会吞掉所有项目的会话。回归：`tests/unit/left-panel-engine-sessions.test.ts`、`universal-session-list.test.ts`、`list-sessions-dispatch.test.ts`。
 
 ## 其他桥接
@@ -147,9 +176,9 @@ events.jsonl    追加式生命周期流水（有字节上限，截断后只留�
 
 ### 工具挂死看门狗
 
-每个 `tool_execution_start` 都会为 toolCallId arm 一个看门狗 timer（**优先取设置面板「工具」页的 `ClientSettings.toolWatchdogTimeoutMs`**（分钟，0 = 禁用，逐 run 实时读取、无需 reload）；未设时回落环境变量 `PI_WEB_TOOL_TIMEOUT_MS`（毫秒），再回落默认 20 分钟）——超时仍在跑就 `session.abort()`（杀进程树）+ warning notice，`tool_execution_end` / `removeConversation` / `dispose` 都会清掉对应 timer。**若工具调用自己显式声明了更长的超时**（目前只有 bash 的 `args.timeout`，秒），看门狗自动顺延到 `max(基础值, 工具超时 + 5s)` —— 否则 AI 传 `timeout: 5400`（90 分钟）也会被 20 分钟的看门狗联同整轮对话一起剁掉。恢复重建 + 重绑会话（同一 conv 记录，UI 不掉线）；看门狗超时也走同一 `interruptRun`。**只停止运行，不碰后台服务**——那些由「后台任务」面板单独管理。回归：`tests/unit/tool-watchdog.test.ts`。
+每个 `tool_execution_start` 都会为 toolCallId arm 一个看门狗 timer（**优先取设置面板「工具」页的 `ClientSettings.toolWatchdogTimeoutMs`**（分钟，0 = 禁用，逐 run 实时读取、无需 reload）；未设时回落环境变量 `KEEL_TOOL_TIMEOUT_MS`（毫秒），再回落默认 20 分钟）——超时仍在跑就 `session.abort()`（杀进程树）+ warning notice，`tool_execution_end` / `removeConversation` / `dispose` 都会清掉对应 timer。**若工具调用自己显式声明了更长的超时**（目前只有 bash 的 `args.timeout`，秒），看门狗自动顺延到 `max(基础值, 工具超时 + 5s)` —— 否则 AI 传 `timeout: 5400`（90 分钟）也会被 20 分钟的看门狗联同整轮对话一起剁掉。恢复重建 + 重绑会话（同一 conv 记录，UI 不掉线）；看门狗超时也走同一 `interruptRun`。**只停止运行，不碰后台服务**——那些由「后台任务」面板单独管理。回归：`tests/unit/tool-watchdog.test.ts`。
 
-**豁免 `ask_user_question`**：问卷阻塞等的是「人类回答」，不是挂死的工具——arm 前按工具名跳过（`tool_execution_start` 里 `event.toolName !== ASK_USER_QUESTION_TOOL_NAME`）。它的收场自有路子：用户回答/取消、会话 dispose（`cancelPendingQuestions`），**不限时**（标准 pi 引擎；DSH 引擎无此看门狗，提问走 `PI_WEB_DSH_QUESTION_TIMEOUT_MS` 自己的 10 分钟）。同理，问卷挂着也不算「失联」——stall 检查（`startStallTimer`，默认 180s 无 SDK 事件告警）对 `isWaitingOnUser(conv.id)` 的对话跳过。回归：`tests/question-bridge-test.mjs`（`PI_WEB_TOOL_TIMEOUT_MS=2000` 挂着不答超过阈值仍不终止）。
+**豁免 `ask_user_question`**：问卷阻塞等的是「人类回答」，不是挂死的工具——arm 前按工具名跳过（`tool_execution_start` 里 `event.toolName !== ASK_USER_QUESTION_TOOL_NAME`）。它的收场自有路子：用户回答/取消、会话 dispose（`cancelPendingQuestions`），**不限时**（标准 pi 引擎；DSH 引擎无此看门狗，提问走 `KEEL_DSH_QUESTION_TIMEOUT_MS` 自己的 10 分钟）。同理，问卷挂着也不算「失联」——stall 检查（`startStallTimer`，默认 180s 无 SDK 事件告警）对 `isWaitingOnUser(conv.id)` 的对话跳过。回归：`tests/question-bridge-test.mjs`（`KEEL_TOOL_TIMEOUT_MS=2000` 挂着不答超过阈值仍不终止）。
 
 ### 审批队列与共享展示
 
@@ -197,9 +226,15 @@ events.jsonl    追加式生命周期流水（有字节上限，截断后只留�
 
 ### 待答问卷进快照（重连恢复对话框）
 
-`question_pending` 是即时通道：只推给「提问那一刻在线」的连接，刷新页面 / WS 重连 / 新标签页都收不到那条历史消息，而服务端还在阻塞等人回答——面板会凭空消失（`QuestionDialog` 没有别的入口）。因此待答问卷同时挂在快照上（`UiState.pendingQuestion`，标准引擎按对话过滤：`pendingQuestionForSnapshot()` 只带当前对话的那张，切回原对话会重推快照；DSH 的提问桥是 runtime 级的，不分对话）。前端 `use-chat.ts` 收到 `snapshot` / `snapshot_delta` 时用纯函数 `web/src/pending-question.ts` 的 `resolvePendingQuestion` 决定面板去留：快照有待答问卷就恢复（已答过的 id 跳过——回答消息与在途快照会交错），但只有「由快照恢复出来的」面板才接受快照收起（避免一张回答之前的旧快照把刚由即时通道弹出的面板闪掉）。单测 `tests/unit/pending-question.test.ts`。
+`question_pending` 是即时通道：只推给「提问那一刻在线」的连接，刷新页面 / WS 重连 / 新标签页都收不到那条历史消息，而服务端还在阻塞等人回答——面板会凭空消失（`QuestionDialog` 没有别的入口）。因此待答问卷同时挂在快照上（`UiState.pendingQuestion`，标准引擎按对话过滤：`pendingQuestionForSnapshot()` 只带当前对话的那张，切回原会话会重推快照；DSH 也按当前会话投影，异会话与跨 runtime 排队项由 `question_queue` 承载）。前端 `use-chat.ts` 收到 `snapshot` / `snapshot_delta` 时用纯函数 `web/src/pending-question.ts` 的 `resolvePendingQuestion` 决定面板去留：快照有待答问卷就恢复（已答过的 id 跳过——回答消息与在途快照会交错），但只有「由快照恢复出来的」面板才接受快照收起（避免一张回答之前的旧快照把刚由即时通道弹出的面板闪掉）。单测 `tests/unit/pending-question.test.ts`。
+
+### AI 生成 SCM 提交信息
+
+Git 上下文采集、提示词组装、60 秒超时、结果清洗与错误分类统一在 `server/scm-commitmsg.ts`；引擎只通过 `generateScmCommitMessageWithInference` 注入一次独立文本推断。Core 使用宿主 `ModelRuntime`，Universal/Codex/Agy/Durable 使用独立驱动实例，不借用当前对话会话；自定义 `scmCommitMsgPrompt*` 对两条路径都生效。DSH 尚未接独立推断器，分发层返回明确的当前引擎不支持，不再错误提示“请用 pi 引擎”。
 
 ### 后台任务列表
+
+**引擎无关的宿主任务面**：`server/background-task-service.ts` 拿 `bg-tasks` 的进程单例注册表（按客户端只是过滤视图，见下一节），负责解析 `package.json` scripts、启动 `npm run <script>`、日志、停止与重启。`project_scripts` / `start_bg_script` / `restart_bg_job` 以及 `job:` 行停止在 WS 分发层直接交给宿主，不再走各引擎的可选方法；pi / DSH / Claude / Codex / Antigravity / Pi Durable 共用同一任务面，切换引擎不会换掉任务注册表。各引擎的 `BgServerTracker` 只补充自己的端口行/插件行，并合并宿主的 job 行。回归：`tests/unit/background-task-service.test.ts`。
 
 bash 工具执行前后各拍一次监听快照（`snapshotListeningPorts`，Windows netstat / POSIX lsof），diff 出的新增 LISTENING 进程记入 `bgServers`（端口→pid→since→name，name 经 `lookupProcessName` tasklist/ps 尽力获取），启动后 notice 提示「可在顶栏「后台任务」里单独停止或全部关闭」；**列表按客户端持久**（ClientSession 字段，非对话级）——对话结束/切换/断线重连都不消失（attachSink 重推 `bg_servers`），只有任务被停或进程自行退出才移除（30s 定时器 `refreshBgServers` 重新对端口快照，port+pid 都匹配才算还活着，静默剔除死项）。
 
@@ -207,7 +242,52 @@ bash 工具执行前后各拍一次监听快照（`snapshotListeningPorts`，Win
 
 **误报过滤**（`BgServerTracker.filterAgentSpawned`）：端口 diff 只是候选，还需通过 `shouldTrackBackgroundServer` 判定才记入——① 进程名命中黑名单 `NON_AGENT_PROCESS_NAMES`（WeChat/QQ/Telegram 等桌面软件）直接跳过；② 一次 PowerShell CIM / `ps -Ao pid=,ppid=` 批量拉全量父子映射，沿父链回溯：撞上服务器进程（`process.pid`）或本次 diff 出的其他新 pid（bash 留下的中间层）→ 记录；完整回溯到系统根（pid 0/1）未命中 → 桌面软件自启（如自己开的 Chrome，父链是 explorer），跳过；断链（父已退出/reparent）→ 保守记录。**Chrome 不进黑名单**：Playwright 等由 AI 拉起的浏览器父链能回溯到服务器进程，与用户自开的 Chrome（父链 explorer）区分开。
 
-协议：`bg_servers`（ServerMessage，推送全量列表）/ `kill_background_server`（按端口停单个）/ `kill_background_servers`（全部关闭，`killAllBackgroundServers` 对每个 pid `killPidTree`，Windows `taskkill /F /T`）/ `list_bg_servers`（面板打开时请求刷新）；前端 `BgTasksModal`（每个任务行「停止」+ 底部「全部关闭」「刷新」，空列表有占位文案）。
+协议：`bg_servers`（ServerMessage，推送全量列表）/ `kill_background_server`（按端口停单个）/ `kill_background_servers`（全部关闭，`killAllBackgroundServers` 对每个 pid `killPidTree`，Windows `taskkill /F /T`）/ `forget_bg_job`（清掉一条**已结束**的记录，不杀进程）/ `list_bg_servers`（面板打开时请求刷新）；前端 `BgTasksModal`（每行「停止」或终态行的「清除」+ 底部「全部关闭」「刷新」，空列表有占位文案）。
+
+#### job 行只有一种形状（`kind:"job"`）
+
+**为什么统一**（issue 记录：面板有、聊天没；`bg_task` 的卡片不渲染）：同一条事实曾经有三个形状 —— 注册表的 `JobSnapshotCompat`（`state/label/since/logPath`）、插件的 `details.task`（`name/startTime/outputPath`）、`bash` 后台只有裸 `jobId`；前端再按**工具名**（`bg_run/bg_status/…`）判别，工具改名成 `bg_task` 后卡片就没了。现在：
+
+- **形状单源**：`packages/keel/src/protocol-background.ts` 的 `BgJobStatus` / `JOB_TASK_PREFIX` / `BgServer` / `BgJobRow`（`protocol.ts` 只转出；拆出去是因为它有体积预算）。
+- **投影单源**：`packages/keel/src/bg-job-row.ts`★ 的 `bgJobRow()` —— 注册表原生快照与兼容面快照**都**投影成同一种行，`status` 只放那四个词，终态才带 `endedAt/exitCode/error`。`bg_servers` 帧、`bg_task` 回执、`bash({background:true})` 的 `details.job` 全走它。
+- **归一一处**：`web/src/bg-task-notification.ts` 的 `bgTaskFromJobRow()`（`BgJobRow` → `BgTaskEntry`，并把 `taskId` 带过来当「能不能停」的判据）+ `web/src/bg-task-registry.ts` 的 `bgTaskEntriesFromToolResult()`（**先读 details 形状，任何工具名都认**；没有 details 才按 `bg_*` / `bg_task` 限门 + 正文正则兜底）。老插件的 `details.task/tasks` 只为回放留着。
+- **终态可回看**：面板与 `rows()` 走 `listAll()`（运行中 + 保留的终态，注册表侧 `maxRetained` 兜底），终态行显示状态/退出码、按钮变「清除」（`forget_bg_job` → `ClientJobs.forget()`，只对终态生效）。
+
+### 状态变化必须落进转录（`noteStructured`）
+
+**症状**：任务早停了，面板「本对话的后台任务」还挂着「运行中」，而且那一行没有停止键。
+
+**根因**：面板的对话级列表**只从转录派生**（`collectBgTasks` 扫 `toolResult.details.job` 与 `background-task-notification` custom 消息），可终态只发了一条**notice 帧**（`BackgroundTaskService.notifyExit`）——飘过去就没了。启动时的 running 证据没人覆盖，于是永远停在 running。旧插件的结构化通知（`custom_message` + `details`）在换成进程内注册表时没跟着搬过来，`bg_task kill` 的回执也只有 `{ok:true}`。
+
+**修法（一条出口，所有终态共用）**：
+
+- **载荷单源**：`packages/keel/src/bg-job-notice.ts`★ 的 `jobStartNotice()` / `jobExitNotice()` / `jobProgressNotice()` —— 「给人/模型的正文」+「`details.job`（与工具回执同形）」。completion / failed / killed / timeout / idle / spawn-error 全走终态那一个函数。
+- **投递能力**：`DispatchSession.noteStructured?()`（可选成员）→ `ClientRuntime.noteConversation(id, text, structured?)` → `packages/keel/src/app/note-delivery.ts` 的 `deliverStructuredNote()`：`sendCustomMessage({…, display: true, details}, { triggerTurn: false })`。**不改相位、不烧一轮 token**，条目参与模型上下文，下一轮模型照样知道任务已结束。
+- **投递点**：`BackgroundTaskService` 的 `startScript` / `restartJob`（启动）、`notifyExit` / `notifyProgress`（终态 / 进度）——这是所有引擎的活路径；`host-faces` 的 `onJobExit` / `onJobNotify` 是 `createCoreBackground` 的独立用法。几处共用上面那份载荷，措辞不会漂。
+- **bash 起的任务不重复投**：它们已有工具回执里的 `details.job`（启动那颗），所以 `onJobStart` 只挂在面板/脚本入口，不在注册表层面广播。
+- **回执也带真值**：`bg_task kill` 停完后补一次 `getJobStatus`，把停下来的 job 行放进 `details.job`（不能只回 `{ok:true}`，否则同一轮里面板也不收敛）。
+- **引擎不支持就降级**：没有 `sendCustomMessage` 的会话如实抛错，调用方回退成原文本旁述（notice + 文本），不假装成功。
+
+**面板上的停止键**：`BgTaskEntry.taskId`（`job:<id>`）在才有停止键 —— 它由 `bgTaskFromJobRow` 从 job 行带出来；老插件条目没有这个 token，宁可不显示也不编一个假按钮。两处停止（服务行与对话任务行）共用 `BgTasksModal` 的同一个 `stopTask()`（发 `kill_background_server` + 三次重刷 + 8s 复位）——`bg_servers` 帧回来之前按钮不会自己复活。
+
+回归：`tests/unit/bg-tasks-unified-host.test.ts`（终态真的落进转录，载荷是 `details.job`）/ `tests/unit/bg-task-notification.test.ts`（终态通知覆盖 running 证据）/ `tests/unit/bg-task-tool.test.ts`（`kill` 回执带终态行）/ `tests/unit/bg-tasks-modal-chat.test.ts`（运行中行有停止键、老条目没有）/ `tests/unit/core-app-client-runtime.test.ts`（`noteConversation` 带 structured 时不触发新一轮）。
+
+回归：`tests/unit/bg-job-row.test.ts`（两种入参投影出同一行）/ `tests/unit/bg-task-notification.test.ts`（形状判别）/ `tests/unit/bg-tasks-unified-host.test.ts`（终态回看 + 清除）/ `tests/unit/core-adapter-background.test.ts`。
+
+### 后台任务注册表（`server/bg-tasks/`，改造自 pi-background-tasks）
+
+**事实源**：`server/bg-tasks/registry.ts`★（`BgTaskRegistry`：起停 / 超时 / 看门狗 / 终态保留 / 重启对账）· `server/bg-tasks/types.ts`★（状态词表与快照）· `server/bg-tasks/durable.ts`（`<dataDir>/bg-tasks` 落盘）· `server/bg-tasks/shell.ts`（启动目标解析）· `server/bg-tasks/host.ts`★（宿主单例 + 目录单源）· `server/bg-tasks/index.ts`（`CompatJobRegistry` 兼容壳）。
+
+- **来源与边界**：壳机件改造自 `pi-background-tasks` v2.6.10（ISC，© 2026 Ismail）的 `src/core/{registry,common,shell-policy,task-durable}`；只搬 shell 任务那一半，delegate / fusion / attested / 遥测 / EventBus 宿主接口 / TUI dock / `/bg*` 命令一律不带过来。宿主**不加载那个 npm 扩展**，也不依赖它。
+- **相对旧 `JobRegistry` 的两处实质变化**：① **终态任务留在列表里**（旧实现在 `finish()` 里直接删记录，所以面板永远只能看到运行中的）；② **元数据落盘**（`<dataDir>/bg-tasks/<id>.json` + `<id>.output`），server 重启后仍能列出上次跑到哪。
+- **重启对账**（`registry.reconcile()`）：metadata 说还在跑但进程已不在本进程掌控里 → 一律按 `failed` 收场，**不复活、不接管 pid**（存盘 pid 可能被系统复用，拿它去杀陌生进程比漏报危险得多），错误里同时记明进程还活不活。终态任务重启后原样可读。
+- **状态词表单源**：`running | completed | failed | killed`；`done`/`error`/`stopped` 归一（`normalizeStatus`），与 web 侧 `web/src/bg-task-list.ts` 同一套词。口径：用户停止 = `killed`；硬超时 / 空闲看门狗 = `failed`（带 `error` 说明）—— 与插件真值口径一致。
+- **目录单源**：`bgTasksDir(dataDir) = <dataDir>/bg-tasks`。`server/job-runner.ts`（旧 `JobRegistry`）**已删除**，`<dataDir>/jobs` 这个落点不再产生：`bash({background:true})`、`bg_task` 工具、`npm run` 脚本、顶栏面板、`BgServerTracker` 的 job 行全部读同一份真值与同一个目录。守卫：`tests/unit/bg-tasks-wiring.test.ts`（`server/job-runner.ts` 不存在、全仓无人 import 它、`server/` 里不许再拼 `join(..., "jobs")`）。
+- **一个 dataDir 一份真值，客户端只是视图**：`backgroundTaskHost(dataDir)` 是进程单例（boot 建、shutdown `dispose()`），`ClientJobs` 按 `clientId` 过滤读/停（写入口自动盖章）。为什么不能像旧实现那样「每客户端一份注册表」——新注册表构造时会对目录做重启对账，两份实例会把对方**正在跑**的任务对成 `failed`，清理时还会删掉别人的文件。视图的 `dispose()` 是空操作：断线不能把别人的任务连根拔掉。
+- **终态只报告，不投递**：`onTerminal` 是挂点，真正喂给会话必须走 `server/conversation-delivery.ts` 的门 + `packages/keel/src/session-turns.ts` 的唯一出口（禁直连 `sendUserMessage` / `session.steer`）。
+- **红线遵守**：子进程只走 `server/spawn-child.ts`（异步 spawn + 一个 `stop()` 收整棵树，禁同步子进程）；metadata 只走 `packages/keel/src/versioned-doc.ts`（认不出版本/形状就拒写、不写回，`parseTaskMetadata` 返回 `null` 即 foreign）；定时器一律 1s `setInterval` + `unref`（不用远期 `setTimeout`）。终态保留上限默认 200 条，超出把最旧的连 metadata 带输出一起删（运行中的永远不动）。
+
+验证：`tests/unit/bg-tasks-registry.test.ts`（终态留存 / 退出码真值 / 输出落盘 / 停止与超时口径 / `onTerminal` 一次 / metadata 版本拒写 / 重启对账 / 兼容壳形状）。
 
 ### 只停止 bash 命令（对话继续）
 
@@ -268,7 +348,7 @@ pi-web-ui 覆盖了 SDK 内置 `bash` / `read` / `write` / `edit`。SDK 的注�
 
 状态：布尔随会话转录落盘（customType `delegate/mode`，回放见 `readDelegateModeFromSession`）；**执行对话 id 不落盘** —— 它是本进程内的活对象，重启后首条请求重建（宁可多一个执行对话，也别指向一个不存在的 id）。判定纯函数（单测 `tests/unit/delegate-mode.test.ts`），端到端回归 `tests/delegate-mode-test.mjs`（零 token，已在 smoke ALL 列表）。
 
-落盘执行对话持有普通对话 runtime，与目标模式的执行对话共用项目计数。默认不限数量；只有显式配置 `PI_WEB_MAX_OPEN_CONVERSATIONS` 后，满员时派活才会抛错并提示关掉模式或先释放名额。
+落盘执行对话持有普通对话 runtime，与目标模式的执行对话共用项目计数。默认不限数量；只有显式配置 `KEEL_MAX_OPEN_CONVERSATIONS` 后，满员时派活才会抛错并提示关掉模式或先释放名额。
 
 ### 计划模式：只规划不实施（`packages/keel/src/plan-mode.ts`）
 

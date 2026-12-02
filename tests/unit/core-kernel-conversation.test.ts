@@ -135,16 +135,35 @@ describe("kernel/conversation · 注册表", () => {
 		expect(reg.size()).toBe(1);
 	});
 
-	it("会话文件索引唯一：重绑会摘掉旧映射", () => {
+	it("会话文件索引唯一：重绑会摘掉旧映射，并返回被顶掉的对话（#1040）", () => {
 		const reg = new ConversationRegistry();
 		reg.add(makeConv("c1", { sessionFile: "/s/a.jsonl" }));
 		reg.add(makeConv("c2"));
 		expect(reg.bySessionFile("/s/a.jsonl")?.meta.id).toBe("c1");
-		reg.bindSessionFile("c2", "/s/a.jsonl");
+		expect(reg.bindSessionFile("c2", "/s/a.jsonl")).toBe("c1");
 		expect(reg.bySessionFile("/s/a.jsonl")?.meta.id).toBe("c2");
 		expect(reg.get("c1")?.meta.sessionFile).toBeUndefined();
+		expect(reg.bindSessionFile("c2", "/s/a.jsonl"), "没顶掉谁就不返回").toBeUndefined();
 		reg.unbindSessionFile("c2");
 		expect(reg.bySessionFile("/s/a.jsonl")).toBeUndefined();
+	});
+
+	it("同一份转录不许两个活着的持有者：add 直接 fail-closed，不动旧对话（#1040）", () => {
+		const reg = new ConversationRegistry<Conversation>();
+		reg.add(makeConv("c1", { sessionFile: "/s/a.jsonl" }));
+		expect(() => reg.add(makeConv("c2", { sessionFile: "/s/a.jsonl" }))).toThrow(/already held by conversation c1/);
+		expect(reg.size()).toBe(1);
+		expect(reg.get("c1")?.meta.sessionFile).toBe("/s/a.jsonl");
+	});
+
+	it("退役的旧对话不挡新持有者（重绑回滚残留可以接手）", () => {
+		const reg = new ConversationRegistry<Conversation>();
+		const retired = makeConv("c1", { sessionFile: "/s/a.jsonl" });
+		retired.retire();
+		retired.finishRetire();
+		reg.add(retired);
+		reg.add(makeConv("c2", { sessionFile: "/s/a.jsonl" }));
+		expect(reg.bySessionFile("/s/a.jsonl")?.meta.id).toBe("c2");
 	});
 
 	it("活动对话随移除被清空，不能激活不存在的对话", () => {

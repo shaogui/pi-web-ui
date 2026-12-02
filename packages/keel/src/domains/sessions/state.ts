@@ -13,6 +13,7 @@ export interface ConversationStateOptions {
 	/** 出快照 / 推会话帧。 */
 	flushSnapshot(): void;
 	pushSessions?(): void;
+	closeSession?(conversationId: string): void;
 }
 
 export interface ConversationStateHandlers {
@@ -67,6 +68,7 @@ export function createConversationStateHandlers(options: ConversationStateOption
 				conv.retire();
 				conv.finishRetire();
 				options.registry.remove(conv.id);
+				options.closeSession?.(conv.id);
 			}
 			options.pushSessions?.();
 			options.flushSnapshot();

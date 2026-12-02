@@ -90,5 +90,8 @@
 	"canvas.runtime.error.duplicateNode": "Identifiant de nœud du canevas en double",
 	"canvas.runtime.error.missingEdgeNode": "Une liaison du canevas référence un nœud inexistant",
 	"canvas.runtime.error.reworkCycle": "Un cycle dans les liaisons vers l’aval du canevas nécessite une liaison de reprise explicite",
-	"canvas.runtime.error.stale": "Le canevas a été modifié ; chargez la dernière version puis réessayez"
+	"canvas.runtime.error.stale": "Le canevas a été modifié ; chargez la dernière version puis réessayez",
+	"canvas.runtime.action.speechStarted": "Exécution du nœud vocal ({provider})…",
+	"canvas.runtime.action.speechCompleted": "Nœud vocal terminé",
+	"canvas.runtime.error.invalidRunInput": "Entrée d’exécution du canevas invalide"
 }

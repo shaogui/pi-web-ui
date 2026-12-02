@@ -206,28 +206,14 @@ export function createHumanInteractionBridge(
 			if (!v || (v.item.deadline !== undefined && v.item.deadline <= Date.now())) return false;
 			if (v.item.kind === "question" && !value.cancelled) {
 				const answers = value.answers ?? [];
-				const visible = v.item.questions!.filter(
-					(q) =>
-						!q.dependsOn ||
-						answers.some(
-							(a) =>
-								a.id === q.dependsOn!.questionId &&
-								(a.selected.length || a.custom?.trim()) &&
-								(q.dependsOn!.value === undefined ||
-									[q.dependsOn!.value].flat().some((label) => a.selected.includes(label))),
-						),
-				);
+				const visible = v.item.questions!;
 				if (
 					answers.length !== visible.length ||
 					visible.some((q) => {
 						const a = answers.find((a) => a.id === q.id);
 						if (!a || (!a.selected.length && !a.custom?.trim()) || (!q.multiSelect && a.selected.length > 1))
 							return true;
-						const source =
-							q.dependsOn && q.optionsMap
-								? (q.optionsMap[answers.find((a) => a.id === q.dependsOn!.questionId)?.selected[0] ?? ""] ?? q.options)
-								: q.options;
-						return a.selected.some((label) => !source?.some((o) => o.label === label));
+						return a.selected.some((label) => !q.options?.some((o) => o.label === label));
 					})
 				)
 					return false;

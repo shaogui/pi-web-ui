@@ -6,6 +6,8 @@ import { SandboxManager } from "./sandbox-data.js";
 export interface CoreSandboxOptions {
 	/** 沙盒注册表 / 隔离目录的根（`dataDir/sandboxes`）。 */
 	dataDir: string;
+	/** 复用调用方持有的 manager（与 AI 的 `sandbox` 工具共用同一实例）；缺省 = 新建一个。 */
+	manager?: SandboxManager;
 	/** 一帧发给本客户端。 */
 	emit(msg: ServerMessage): void;
 	isDisposed?(): boolean;
@@ -23,7 +25,7 @@ export interface CoreSandboxOptions {
  * 失败口径与老树逐字一致：本文件自己发 error notice（端口不 reject，除非连帧都发不出去）。
  */
 export function createCoreSandbox(options: CoreSandboxOptions): SandboxPort {
-	const sandboxes = new SandboxManager(options.dataDir);
+	const sandboxes = options.manager ?? new SandboxManager(options.dataDir);
 	const send = (msg: ServerMessage): void => {
 		if (options.isDisposed?.()) return;
 		options.emit(msg);

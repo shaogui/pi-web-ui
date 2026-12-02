@@ -18,7 +18,7 @@ let knownHosts: string;
 beforeEach(async () => {
 	dir = await mkdtemp(path.join(os.tmpdir(), "ssh-trust-"));
 	knownHosts = path.join(dir, "known_hosts");
-	vi.stubEnv("PI_WEB_SSH_KNOWN_HOSTS", knownHosts);
+	vi.stubEnv("KEEL_SSH_KNOWN_HOSTS", knownHosts);
 });
 afterEach(async () => {
 	vi.unstubAllEnvs();
@@ -59,13 +59,13 @@ describe("known_hosts verification", () => {
 		expect(trust.hostVerifier(key)).toBe(false);
 		expect(trust.getError()?.message).toContain("SHA256:");
 		expect(trust.getError()?.message).toContain("StrictHostKeyChecking=ask");
-		expect(trust.getError()?.message).toContain("PI_WEB_SSH_KNOWN_HOSTS");
+		expect(trust.getError()?.message).toContain("KEEL_SSH_KNOWN_HOSTS");
 		await expect(readFile(knownHosts)).rejects.toMatchObject({ code: "ENOENT" });
 		await writeFile(knownHosts, record("[example.test]:2222"));
 		expect((await createHostVerifier("example.test", 2222)).hostVerifier(key)).toBe(true);
 	});
 	it("fails closed when the configured trust file is unreadable", async () => {
-		vi.stubEnv("PI_WEB_SSH_KNOWN_HOSTS", dir);
+		vi.stubEnv("KEEL_SSH_KNOWN_HOSTS", dir);
 		await expect(createHostVerifier("example.test")).rejects.toThrow("Cannot read SSH known_hosts");
 	});
 });

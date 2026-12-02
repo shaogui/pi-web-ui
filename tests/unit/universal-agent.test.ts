@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -12,6 +12,7 @@ import {
 } from "../../server/universal/index.js";
 import "../../server/markers/index.js";
 import type { ServerMessage } from "../../server/protocol.js";
+import type { AgentEventSink } from "../../server/universal/driver-base.js";
 import { foldSnapshotFrames } from "../helpers/snapshot-frames.js";
 
 describe("Universal Agent 底座体系单测", () => {
@@ -260,6 +261,203 @@ describe("Universal Agent 底座体系单测", () => {
 			session.dispose();
 		});
 
+		it("把原生子代理 sink 映射成只读子会话，并支持套娃与只读守卫", async () => {
+			class NativeSubagentDriver extends MockAgentDriver {
+				override async createSession() {
+					return "root-1";
+				}
+
+				override async sendPrompt(_prompt: string, _attachments: any, sink: AgentEventSink): Promise<void> {
+					const child = sink.onSubagentSpawned?.({
+						sessionId: "child-1",
+						parentSessionId: "root-1",
+						title: "Child",
+						description: "explore",
+						state: { state: "running" },
+					});
+					child?.onMessage?.({
+						messageId: "in-child",
+						senderSessionId: "root-1",
+						recipientSessionId: "child-1",
+						content: [{ type: "text", text: "do it" }],
+					});
+					child?.onTextDelta("child text");
+					child?.onToolStart("ct-1", "bash", { command: "ls" });
+					child?.onToolEnd("ct-1", { output: "ok" });
+					const grand = child?.onSubagentSpawned?.({
+						sessionId: "grand-1",
+						parentSessionId: "child-1",
+						title: "Grand",
+						description: "test",
+						state: { state: "running" },
+					});
+					grand?.onTextDelta("grand text");
+					grand?.onState({
+						sessionId: "grand-1",
+						parentSessionId: "child-1",
+						state: { state: "idle", stopReason: "end_turn" },
+					});
+					child?.onState({
+						sessionId: "child-1",
+						parentSessionId: "root-1",
+						state: { state: "idle", stopReason: "end_turn" },
+					});
+					sink.onSubagentMessage?.({
+						messageId: "launch-1",
+						senderSessionId: "root-1",
+						recipientSessionId: "child-1",
+						content: [{ type: "text", text: "do it" }],
+					});
+					sink.onSubagentMessage?.({
+						messageId: "reply-1",
+						senderSessionId: "child-1",
+						recipientSessionId: "root-1",
+						content: [{ type: "text", text: "done" }],
+					});
+					sink.onApprovalRequest?.("perm-1", "bash", { command: "rm -rf tmp" }, { subagentTitle: "Child" });
+					sink.onTextDelta("main answer");
+					sink.onTurnComplete({});
+				}
+			}
+
+			const sent: ServerMessage[] = [];
+			const session = new UniversalSession({
+				clientId: "test-native-subagents",
+				cwd: tempDir,
+				send: (msg) => sent.push(msg),
+				store: new UniversalSessionStore(tempDir),
+				driver: new NativeSubagentDriver(tempDir),
+			});
+			await session.prompt("start");
+
+			const convFrames = sent.filter((m) => m.type === "conversations");
+			const convFrame = convFrames.at(-1) as Extract<ServerMessage, { type: "conversations" }> | undefined;
+			expect(convFrame).toBeDefined();
+			const rootId = convFrame?.activeId ?? "";
+			const childSummary = convFrame?.conversations.find((c) => c.id === "acp-sa-child-1");
+			expect(childSummary).toMatchObject({
+				isSubagent: true,
+				parentId: rootId,
+				readOnly: true,
+				isStreaming: false,
+			});
+			const grandSummary = convFrame?.conversations.find((c) => c.id === "acp-sa-grand-1");
+			expect(grandSummary).toMatchObject({ isSubagent: true, parentId: "acp-sa-child-1", readOnly: true });
+
+			const childMsgs = session.getMessagesOfConversation("acp-sa-child-1") ?? [];
+			expect(
+				childMsgs.some((m) => m.role === "user" && m.content.some((b) => b.type === "text" && b.text === "do it")),
+			).toBe(true);
+			expect(
+				childMsgs.some(
+					(m) =>
+						m.role === "assistant" && m.content.some((b) => b.type === "text" && String(b.text).includes("child text")),
+				),
+			).toBe(true);
+			expect(childMsgs.some((m) => m.role === "toolResult" && m.toolCallId === "ct-1")).toBe(true);
+
+			const grandMsgs = session.getMessagesOfConversation("acp-sa-grand-1") ?? [];
+			expect(
+				grandMsgs.some(
+					(m) =>
+						m.role === "assistant" && m.content.some((b) => b.type === "text" && String(b.text).includes("grand text")),
+				),
+			).toBe(true);
+			const grandCard = childMsgs
+				.flatMap((m) => m.content)
+				.find(
+					(b) =>
+						b.type === "toolCall" &&
+						b.name === "conversation" &&
+						String(b.argumentsText ?? "").includes("acp-sa-grand-1"),
+				);
+			expect(grandCard).toBeDefined();
+
+			const rootMsgs = session.getMessagesOfConversation(rootId) ?? [];
+			const card = rootMsgs
+				.flatMap((m) => m.content)
+				.find(
+					(b) =>
+						b.type === "toolCall" &&
+						b.name === "conversation" &&
+						String(b.argumentsText ?? "").includes("acp-sa-child-1"),
+				);
+			expect(card).toBeDefined();
+			const cardResult = rootMsgs.find((m) => m.role === "toolResult" && m.toolCallId === "sa-child-1");
+			expect(cardResult?.content[0]).toMatchObject({ type: "text", text: "done" });
+			// 子代理的工具调用只属于子会话，不能混进主会话。
+			expect(rootMsgs.some((m) => m.content.some((b) => b.type === "toolCall" && b.id === "ct-1"))).toBe(false);
+
+			const approvalFrame = sent.find((m) => m.type === "tool_approval_pending");
+			expect(approvalFrame).toMatchObject({
+				conversationTitle: "Child",
+				reason: expect.stringContaining("Child"),
+			});
+
+			await session.switchConversation("acp-sa-child-1");
+			const childState = foldSnapshotFrames(sent);
+			expect(childState?.readOnly).toBe(true);
+			expect(
+				childState?.messages.some((m) =>
+					m.content.some((b) => b.type === "text" && String(b.text).includes("child text")),
+				),
+			).toBe(true);
+
+			const before = session.getMessagesOfConversation("acp-sa-child-1")?.length ?? 0;
+			await session.prompt("should be rejected");
+			expect(session.getMessagesOfConversation("acp-sa-child-1")?.length).toBe(before);
+			expect(sent.some((m) => m.type === "notice" && m.level === "warning")).toBe(true);
+
+			session.dispose();
+		});
+
+		it("模型列表保留驱动提供的 reasoning/vision/provider，不再硬编码 true", async () => {
+			class MetadataDriver extends MockAgentDriver {
+				override async listModels() {
+					return [
+						{ id: "relay/text-model", name: "Text Model", provider: "relay", reasoning: false, vision: false },
+						{ id: "relay/vision-model", name: "Vision Model", provider: "relay", reasoning: true, vision: true },
+					];
+				}
+			}
+			const sent: ServerMessage[] = [];
+			const session = new UniversalSession({
+				clientId: "test-client-model-meta",
+				cwd: tempDir,
+				send: (message) => sent.push(message),
+				store: new UniversalSessionStore(tempDir),
+				driver: new MetadataDriver(tempDir),
+			});
+			await session.listModels();
+			const frame = sent.find((message) => message.type === "models");
+			expect(frame).toMatchObject({
+				type: "models",
+				models: [
+					{ id: "relay/text-model", provider: "relay", reasoning: false, vision: false },
+					{ id: "relay/vision-model", provider: "relay", reasoning: true, vision: true },
+				],
+			});
+			session.dispose();
+		});
+
+		it("makeDir(setAsCwd=true) 建目录成功后切工作区，false 时保持原目录", async () => {
+			const store = new UniversalSessionStore(tempDir);
+			const session = new UniversalSession({
+				clientId: "test-client-mkdir",
+				cwd: tempDir,
+				send: () => {},
+				store,
+				driver: new MockAgentDriver(tempDir),
+			});
+			const created = join(tempDir, "created");
+			await session.makeDir(created, false);
+			expect(session.cwd).toBe(tempDir);
+			await session.makeDir(created, true);
+			expect(session.cwd).toBe(created);
+			expect(existsSync(created)).toBe(true);
+			session.dispose();
+		});
+
 		it("支持停止生成 (abort)", async () => {
 			const store = new UniversalSessionStore(tempDir);
 			const sentMessages: ServerMessage[] = [];
@@ -293,9 +491,10 @@ describe("Universal Agent 底座体系单测", () => {
 			});
 
 			await session.newChat();
+			await session.prompt("hello");
 			await session.refreshSessions();
 
-			const convMsg = sentMessages.find((m) => m.type === "conversations");
+			const convMsg = sentMessages.filter((m) => m.type === "conversations").at(-1);
 			expect(convMsg).toBeDefined();
 			if (convMsg && convMsg.type === "conversations") {
 				expect(convMsg.conversations.length).toBeGreaterThanOrEqual(1);
@@ -322,6 +521,47 @@ describe("Universal Agent 底座体系单测", () => {
 			const activeId = (session as any).activeConvId;
 			const suggestions = (session as any).markerSvc.getActionSuggestions(activeId);
 			expect(suggestions?.some((s: any) => s.label === "QuickAction")).toBe(true);
+
+			session.dispose();
+		});
+
+		it("切换到新项目后仍能打开旧项目的历史会话并切回旧项目工作区", async () => {
+			const projA = join(tempDir, "proj-a");
+			const projB = join(tempDir, "proj-b");
+			mkdirSync(projA, { recursive: true });
+			mkdirSync(projB, { recursive: true });
+
+			const store = new UniversalSessionStore(tempDir);
+			const sentMessages: ServerMessage[] = [];
+			const driver = new MockAgentDriver(projA);
+
+			const session = new UniversalSession({
+				clientId: "test-client-cross-proj",
+				cwd: projA,
+				send: (msg) => sentMessages.push(msg),
+				store,
+				driver,
+			});
+
+			await session.prompt("hello in projA");
+			await new Promise((r) => setTimeout(r, 50));
+			const convIdA = (session as any).activeConvId as string;
+			await store.flush();
+
+			await session.setCwd(projB);
+			expect(session.cwd).toBe(projB);
+			// 切到新项目后，旧项目会话仍在内存中保留且能按所属项目隔离列出
+			expect((session as any).conversations.has(convIdA)).toBe(true);
+			expect((session as any).sessionConversations(projA).some((c: any) => c.id === convIdA)).toBe(true);
+			expect((session as any).sessionConversations(projB).some((c: any) => c.id === convIdA)).toBe(false);
+
+			sentMessages.length = 0;
+			await session.switchSession(convIdA);
+			expect(session.cwd).toBe(projA);
+			expect((session as any).activeConvId).toBe(convIdA);
+			expect(
+				sentMessages.some((m) => m.type === "notice" && m.level === "warning" && m.text.includes("未能找到目标会话")),
+			).toBe(false);
 
 			session.dispose();
 		});

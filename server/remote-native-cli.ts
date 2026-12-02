@@ -26,7 +26,7 @@ async function inspectRemoteExecutables(
 	requested: string[],
 	signal?: AbortSignal,
 ): Promise<{ path: string; executables: string[] }> {
-	const marker = `PI_WEB_DISCOVERY_${randomBytes(24).toString("hex")}`;
+	const marker = `KEEL_DISCOVERY_${randomBytes(24).toString("hex")}`;
 	for (const file of requested) {
 		if (!file || file.length > 4096 || /[\x00-\x1f\x7f]/.test(file) || /^(?:[A-Za-z]:|\\\\)/.test(file))
 			throw new Error("Remote CLI requires a POSIX executable path or command name");

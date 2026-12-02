@@ -128,7 +128,7 @@ describe("native CLI model connection", () => {
 		});
 		const launched = nativeCliModelLaunch(config("codex"), connection!, { PATH: "original-path" });
 		expect(JSON.stringify(launched.args)).toContain("chatgpt-account-id");
-		expect(launched.env?.PI_WEB_CLI_API_KEY).toBe(CHATGPT_JWT);
+		expect(launched.env?.KEEL_CLI_API_KEY).toBe(CHATGPT_JWT);
 	});
 
 	it("rejects Codex OAuth from providers that are not the ChatGPT backend", async () => {
@@ -137,12 +137,9 @@ describe("native CLI model connection", () => {
 		await expect(resolveNativeCliModelConnection(config("codex"), models)).rejects.toThrow("not supported by codex");
 	});
 
-	it("maps chat-completions-only models to the Codex chat wire API", async () => {
+	it("rejects chat-completions-only models for Codex since Codex CLI removed wire_api=chat", async () => {
 		const models = runtime({ provider: "deepseek", api: "openai-completions", baseUrl: "https://api.deepseek.com/v1" });
-		const connection = await resolveNativeCliModelConnection(config("codex"), models);
-		expect(connection).toMatchObject({ wireApi: "chat" });
-		const launched = nativeCliModelLaunch(config("codex"), connection!, {});
-		expect(launched.args).toContain('model_providers.pi_web_ui.wire_api="chat"');
+		await expect(resolveNativeCliModelConnection(config("codex"), models)).rejects.toThrow("not supported by codex");
 	});
 
 	it("leaves agy on its own login and model names", async () => {
@@ -212,20 +209,16 @@ describe("per-process native CLI provider settings", () => {
 		const { args, env } = nativeCliModelLaunch(config("codex"), connection, { PATH: "original-path" });
 		expect(args).toContain('model_provider="pi_web_ui"');
 		expect(args).toContain('model_providers.pi_web_ui.base_url="https://configured.test/api"');
-		expect(args).toContain('model_providers.pi_web_ui.env_key="PI_WEB_CLI_API_KEY"');
+		expect(args).toContain('model_providers.pi_web_ui.env_key="KEEL_CLI_API_KEY"');
 		expect(args).toContain('model_providers.pi_web_ui.wire_api="responses"');
 		expect(args).toContain("model_providers.pi_web_ui.requires_openai_auth=false");
-		expect(args).toContain(
-			'model_providers.pi_web_ui.env_http_headers={"X-Provider-Token"="' +
-				["PI", "WEB", "CLI", "HEADER", 0].join("_") +
-				'"}',
-		);
+		expect(args).toContain('model_providers.pi_web_ui.env_http_headers={"X-Provider-Token"="KEEL_CLI_HEADER_0"}');
 		expect(JSON.stringify(args)).not.toContain(connection.apiKey);
 		expect(JSON.stringify(args)).not.toContain(connection.headers["X-Provider-Token"]);
 		expect(env).toMatchObject({
 			PATH: "original-path",
-			PI_WEB_CLI_API_KEY: connection.apiKey,
-			PI_WEB_CLI_HEADER_0: connection.headers["X-Provider-Token"],
+			KEEL_CLI_API_KEY: connection.apiKey,
+			KEEL_CLI_HEADER_0: connection.headers["X-Provider-Token"],
 		});
 	});
 

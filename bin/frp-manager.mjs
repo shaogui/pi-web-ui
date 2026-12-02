@@ -35,14 +35,14 @@ export function pick(zh, en) {
 export function getFrpDataDir(customDataDir) {
 	const base =
 		customDataDir ||
-		process.env.PI_WEB_DATA_DIR ||
+		process.env.KEEL_DATA_DIR ||
 		(process.platform === "win32" ? join(process.env.APPDATA || homedir(), "pi-web-ui") : join(homedir(), ".pi-web"));
 	return join(base, "frp");
 }
 
 export function getDefaultLocalPort() {
-	if (process.env.PI_WEB_PORT) {
-		const p = parseInt(process.env.PI_WEB_PORT, 10);
+	if (process.env.KEEL_PORT) {
+		const p = parseInt(process.env.KEEL_PORT, 10);
 		if (p > 0 && p < 65536) return p;
 	}
 	return DEFAULT_LOCAL_PORT;
@@ -928,14 +928,19 @@ export function installLocalFrpcService({ dataDir }) {
 			),
 		);
 	} else if (process.platform === "darwin") {
-		const plistPath = join(homedir(), "Library", "LaunchAgents", "com.xingshuyin.pi-web-ui-frpc.plist");
+		const legacyPlistPath = join(homedir(), "Library", "LaunchAgents", "com.xingshuyin.pi-web-ui-frpc.plist");
+		if (existsSync(legacyPlistPath)) {
+			spawnSync("launchctl", ["unload", legacyPlistPath], { windowsHide: true, stdio: "ignore" });
+			rmSync(legacyPlistPath, { force: true });
+		}
+		const plistPath = join(homedir(), "Library", "LaunchAgents", "com.xingshuyin.keel-frpc.plist");
 		mkdirSync(dirname(plistPath), { recursive: true });
 		const plistContent = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.xingshuyin.pi-web-ui-frpc</string>
+    <string>com.xingshuyin.keel-frpc</string>
     <key>ProgramArguments</key>
     <array>
         <string>${binPath}</string>
@@ -1005,10 +1010,16 @@ export function uninstallLocalFrpcService({ dataDir }) {
 		if (existsSync(vbsPath)) rmSync(vbsPath, { force: true });
 		console.log(pick(`✔ 已移除 Windows 开机自启项`, `✔ Removed Windows autostart item`));
 	} else if (process.platform === "darwin") {
-		const plistPath = join(homedir(), "Library", "LaunchAgents", "com.xingshuyin.pi-web-ui-frpc.plist");
-		if (existsSync(plistPath)) {
-			spawnSync("launchctl", ["unload", plistPath], { windowsHide: true, stdio: "ignore" });
-			rmSync(plistPath, { force: true });
+		let removed = false;
+		for (const label of ["com.xingshuyin.keel-frpc", "com.xingshuyin.pi-web-ui-frpc"]) {
+			const plistPath = join(homedir(), "Library", "LaunchAgents", `${label}.plist`);
+			if (existsSync(plistPath)) {
+				spawnSync("launchctl", ["unload", plistPath], { windowsHide: true, stdio: "ignore" });
+				rmSync(plistPath, { force: true });
+				removed = true;
+			}
+		}
+		if (removed) {
 			console.log(pick(`✔ 已移除 macOS launchd 服务`, `✔ Removed macOS launchd service`));
 		}
 	} else {
@@ -1283,7 +1294,7 @@ const FRP_HELP_ZH = `pi-web-ui frp — FRP 内网穿透自动部署与管理
 deploy / script 选项:
   --server, -s <host>        远程服务器公网 IP 或域名
   --remote-port, -rp <port>  外网访问端口（默认 8787 或等于 localPort）
-  --local-port, -lp <port>   本地 pi-web-ui 服务端口（默认 8787 或 $PI_WEB_PORT）
+  --local-port, -lp <port>   本地 pi-web-ui 服务端口（默认 8787 或 $KEEL_PORT）
   --server-port, -sp <port>  FRP 通信端口（默认 7000）
   --token, -t <secret>       认证 Token（不提供则自动随机生成）
   --ssh-user, -u <user>      远程 SSH 用户名（默认 root）
@@ -1314,7 +1325,7 @@ Usage:
 deploy / script options:
   --server, -s <host>        Remote server public IP or hostname
   --remote-port, -rp <port>  Remote public access port (default 8787 or same as localPort)
-  --local-port, -lp <port>   Local pi-web-ui port (default 8787 or $PI_WEB_PORT)
+  --local-port, -lp <port>   Local pi-web-ui port (default 8787 or $KEEL_PORT)
   --server-port, -sp <port>  FRP bind port (default 7000)
   --token, -t <secret>       Auth token (auto-generated if omitted)
   --ssh-user, -u <user>      Remote SSH username (default root)

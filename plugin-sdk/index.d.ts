@@ -7,6 +7,7 @@ export interface TtsVoice {
 export interface TtsRequest {
 	text: string;
 	engine?: string;
+	model?: string;
 	voice?: string;
 	rate?: number;
 	signal?: AbortSignal;
@@ -39,6 +40,49 @@ export interface TtsClient {
 	listEngines(): TtsEngineInfo[];
 	listVoices(engine: string, options?: { signal?: AbortSignal }): Promise<TtsVoice[]>;
 	synthesize(request: TtsRequest): Promise<TtsAudio>;
+}
+
+export interface SttModel {
+	id: string;
+	label: string;
+	labelEn?: string;
+}
+
+export interface SttRequest {
+	audio: Uint8Array;
+	mime: string;
+	engine?: string;
+	model?: string;
+	lang?: string;
+	signal?: AbortSignal;
+	allowInstall?: boolean;
+}
+
+export interface SttTranscription {
+	text: string;
+	engine: string;
+	model?: string;
+	truncated?: boolean;
+}
+
+export interface SttEngine {
+	id: string;
+	label: string;
+	labelEn?: string;
+	listModels?(options: { signal: AbortSignal }): Promise<SttModel[]> | SttModel[];
+	transcribe(request: SttRequest & { signal: AbortSignal; engine: string }): Promise<SttTranscription>;
+}
+
+export interface SttEngineInfo {
+	id: string;
+	label: string;
+	labelEn?: string;
+}
+
+export interface SttClient {
+	listEngines(): SttEngineInfo[];
+	listModels(engine: string, options?: { signal?: AbortSignal }): Promise<SttModel[]>;
+	transcribe(request: SttRequest): Promise<SttTranscription>;
 }
 
 export type PluginPermissionFamily =
@@ -451,6 +495,7 @@ export interface PluginHost {
 		getAll(): Record<string, string>;
 	};
 	tts: TtsClient & { registerEngine(engine: TtsEngine): () => void };
+	stt: SttClient & { registerEngine(engine: SttEngine): () => void };
 	ensureDeps(specs: string[], opts?: { onProgress?: (msg: string) => void }): Promise<boolean>;
 	fs: PluginHostFs;
 	schedule(spec: string | number, fn: () => void, opts?: PluginHostScheduleOptions): () => void;

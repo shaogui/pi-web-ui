@@ -27,7 +27,7 @@ Format import/export is limited by Univer's capabilities. Whether charts, commen
 - Downloads verify a pinned SHA-256; cancellation and plugin deactivation propagate to gateway requests and the Worker. The runtime is installed through the host asset pipeline.
 - Canvas sessions use separate random tokens, at most 16, expiring after 10 minutes idle; per session at most 8 WebSockets and 32 concurrent requests, 6 MiB per upload and 16 MiB per response; per session cumulative upload 32 MiB, request bodies plus socket sends 64 MiB total, with bounds on queue and wait time.
 - The iframe keeps `allow-scripts allow-downloads` and grants no same-origin privileges; CSP forbids direct network connections. Browser-side caching stays in memory only; persistence is performed by the host.
-- `PI_WEB_OFFICE_IDLE_TIMEOUT_MS` adjusts the sleep timeout, minimum 60 seconds.
+- `KEEL_OFFICE_IDLE_TIMEOUT_MS` adjusts the sleep timeout, minimum 60 seconds.
 
 ## Development verification
 

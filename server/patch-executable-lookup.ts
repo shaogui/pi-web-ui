@@ -272,7 +272,7 @@ export function shouldPatchExecutableLookup(
 	platform: string = process.platform,
 	env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-	const flag = (env.PI_WEB_EXEC_LOOKUP ?? "").trim().toLowerCase();
+	const flag = (env.KEEL_EXEC_LOOKUP ?? "").trim().toLowerCase();
 	if (OPT_OUT.has(flag)) return false;
 	if (OPT_IN.has(flag)) return true;
 	return platform === "android" || Boolean(env.TERMUX_VERSION);
@@ -308,10 +308,10 @@ export function registerExecutableLookupPatch(
 	env: NodeJS.ProcessEnv = process.env,
 ): void {
 	if (!shouldPatchExecutableLookup(platform, env)) return;
-	const forced = OPT_IN.has((env.PI_WEB_EXEC_LOOKUP ?? "").trim().toLowerCase());
+	const forced = OPT_IN.has((env.KEEL_EXEC_LOOKUP ?? "").trim().toLowerCase());
 	console.log(
-		`${LOG_PREFIX} enabled (${forced ? "PI_WEB_EXEC_LOOKUP" : platform === "android" ? "android" : "termux"}) — ` +
-			"resolving SDK host executables from PATH; PI_WEB_EXEC_LOOKUP=off disables",
+		`${LOG_PREFIX} enabled (${forced ? "KEEL_EXEC_LOOKUP" : platform === "android" ? "android" : "termux"}) — ` +
+			"resolving SDK host executables from PATH; KEEL_EXEC_LOOKUP=off disables",
 	);
 	registerHooks({
 		load(url, context, nextLoad) {

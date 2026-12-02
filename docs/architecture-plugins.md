@@ -34,7 +34,6 @@
 
 事实源：`plugins/github-workbench/index.mjs`（异步 `gh api` 与已鉴权 HTTP 路由）、`client/entry.mjs`（Shadow DOM 工作台、Tab 状态恢复及宿主 `compose` 引用附件桥）、`client/styles.mjs`（主题与容器自适应样式）、`manifest.json`；安装与搜索语法见[插件 README](../plugins/github-workbench/README.md)。路由只包含 `/status`、`/items`、`/detail`、`/comment`、`/state`，写请求固定参数并以 JSON stdin 传内容，无 shell。所有外部文本转义，输入／输出／分页／超时有上限；插件卸载终止后端子进程，Tab 切换取消读取，过期详情响应不覆盖新选择，失败评论保留草稿，避免重复提交。客户端从 bundle URL 保留部署根路径；仅支持 github.com。定向守卫：`tests/unit/github-workbench.test.ts`、`tests/unit/github-workbench-client.test.ts`。
 
-
 ## 图片预览与 OCR 提供者
 
 宿主桥 API v15 新增 `host.openImagePreview({src, alt?, onSaveAnnotation?, actions?})` 与 `host.imageOcrProviders.register({id, label, labelEn?, recognize})`。`recognize({src, signal, onProgress})` 返回 `Promise<{text:string}>`；进度为 0–1。注册返回注销函数，`list()` 仅返回 id/显示名。`onSaveAnnotation(dataUrl)` 仅在调用方能接收标注结果时提供，保存回调成功后关闭预览。`actions` 可传 `{id,label,onSelect,closeOnSelect?}` 在统一工具栏保留调用方的操作；图片工作台生图画廊用它保留编辑、参考图、复制路径、下载，删除旧的独立灯箱；旧宿主缺少桥 API 时回退新窗口原图。
@@ -43,13 +42,11 @@
 
 预览里的 OCR 按钮始终可见；提供者缺失时，宿主复用现有插件安装后台作业安装官方插件，禁用的插件走设置启用，安装进度/错误保留在当前预览。完整入口和待发附件标注边界见 [`architecture-attachments.md`](architecture-attachments.md#统一图片预览ocr-与附件标注)。
 
-
 ## 生命周期约束
 
 插件管理器按代次区分 activating、loaded 与失效实例；reload 合并并发请求，立即撤销在途激活已注册的副作用。旧激活恢复后只能清理自身，不能回写新代次的注册表；失效 host 禁止继续注册，迟到异步资源也必须回收。工具同步的已应用名称集合属于每个 SDK session，不能放在跨会话共享的单一集合中。
 
 官方 live-preview 的隔离与专用访问路径见 [附件架构](architecture-attachments.md#活动内容隔离)。官方 SFTP 与远程工作区复用 `plugin-sdk/ssh-host-trust.mjs`，未知/变更主机密钥拒绝连接，可信配置见 [环境变量](env-vars.md#ssh-主机身份验证)。
-
 
 ## MCP 项目运行时
 
@@ -64,8 +61,6 @@
 HTTP MCP 卡片的 OAuth 登录通过 `mcp_oauth_start {reqId,name,scope}` 发起；ClientSession 内的 `McpOAuthUi` 从捕获的 cwd 解析精确作用域配置，调用 `mcp-oauth-login.ts`。`mcp_oauth_result` 只返回请求 ID、登录 ID、授权/回调地址与状态，不返回凭据或供应商原始错误。登录 ID 与请求 ID 均绑定发起客户端，不能由其他客户端完成或取消。
 
 弹窗每 1.5 秒发送 `mcp_oauth_status {reqId,id}` 观察本机回环自动回调；远程浏览器可以粘贴完整跳转地址并发送 `mcp_oauth_finish {reqId,id,redirectUrl}`。成功持久化后使用登录开始时捕获的项目刷新 registry 的所有已创建项目（凭据由 agentDir 共享），并发完成请求共用一次 reload。弹窗卸载发送 `mcp_oauth_cancel {reqId}`，ClientSession 销毁也会取消；启动过程中取消会回收迟到的登录实例。完成记录在下一次登录时回收，不占满客户端的八个活动登录槽。
-
-
 
 ## 形态
 
@@ -99,7 +94,6 @@ HTTP MCP 卡片的 OAuth 登录通过 `mcp_oauth_start {reqId,name,scope}` 发�
 
 **不装即不存在**——目录不在就没有任何协议/UI 痕迹；attach 时重扫目录，新丢进来的插件无需重启服务即出现在顶栏视图 tab（import 每进程一次并缓存；删除目录 → 下次 attach 反激活）。
 
-
 ## 协议
 
 | 方向 | 消息                   | 作用                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -113,8 +107,6 @@ HTTP MCP 卡片的 OAuth 登录通过 `mcp_oauth_start {reqId,name,scope}` 发�
 | 下行 | `plugin_path_request`  | 插件要访问工作区外目录 → 浏览器确认弹窗（未答复 120s 超时视为拒绝）                                                                                                                                                                                                                                                                                                                  |
 | 下行 | `plugin_grants`        | 授权表快照（attach 推 + 授权 / 撤销后重推；设置面板「已授权目录」段用）                                                                                                                                                                                                                                                                                                              |
 
-
-
 ## 宿主扩展点
 
 | 方法                                      | 作用                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -124,7 +116,7 @@ HTTP MCP 卡片的 OAuth 登录通过 `mcp_oauth_start {reqId,name,scope}` 发�
 | `host.onToolEvent(h)`                     | 订阅 SDK 工具执行事件（phase:start\|end, toolName, conversationId?, toolCallId?, durationMs?, isError?）                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `host.onToolPre(h)`                       | 工具 pre 拦截（仅 bash/read）：allow/deny（含原因给模型看）/ask（暂按拒绝执行）；首个阻断胜出，抛错/超时弃权；要 tools 族                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `host.onToolPost(h)`                      | 工具 post 编辑（仅 bash/read）：回 content 换正文（脱敏/改写）、additionalContext 补上下文；逐个合并，抛错跳过；要 tools 族                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `host.onRunEvent(h)`                      | 订阅运行轨迹事件（run_start/message/tool_start/tool_end/turn_*/run_end，pi 引擎；轨迹/时间线插件聚合「任务→思考→工具→文件→结果」用，payload 已截断封顶）                                                                                                                                                                                                                                                                                                                                                                             |
+| `host.onRunEvent(h)`                      | 订阅运行轨迹事件（run_start/message/tool_start/tool_end/turn__/run_end；pi 全量，DSH / Universal 产出 turn__，turn_first_token 为每次模型请求的首包 TTFT；轨迹/时间线插件聚合「任务→思考→工具→文件→结果」用，payload 已截断封顶）                                                                                                                                                                                                                                                                                                    |
 | `host.getActiveConversation(opts?)`       | 读取对话快照（标题/消息/流式消息/统计——轨迹视图直接显示打开对话的时间线；只读引用，广播前必须抽摘要，禁止原样下发）。`{clientId}` = 该标签页正在看的对话（多标签页互不干扰），不传 = 最近活跃的**非子代理**会话（子代理跑得再勤也不会把用户正看的对话挤出去，见 `server/plugin-conversation-view.ts`）；快照带 `clientId` / `isSubagent` / `sessionFile` 等字段。⚠️ `conversationId` 是**每客户端**分配的命名空间（每个标签页都从 `c1` 起）——判定「是不是同一条对话」请看 `sessionFile`，跨标签页身份请用 `clientId` + `sessionFile` |
 | `host.onConversationChanged(h)`           | 订阅「当前打开对话变了」（切历史会话/切 running 对话/新对话/切项目——轨迹类插件靠它重拉时间线，不等轮询）                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `host.onClientModelChanged(h)`            | 订阅「某客户端对话的模型切换成功」（回调收到切换后的快照，按 `clientId` 过滤即可只看本页）；**只在模型真的变了时发**——重复点同一个模型 / 重连重放 `set_model` 不重复触发，切换失败不发（0.99 前只能靠轮询快照的 `model` 变化）                                                                                                                                                                                                                                                                                                       |
@@ -267,14 +259,14 @@ HTTP MCP 卡片的 OAuth 登录通过 `mcp_oauth_start {reqId,name,scope}` 发�
 
 宿主自控 API 按**能力族**强制拦截，未声明的族拒绝并报「缺哪族」：
 
-| 声明族  | 覆盖的宿主 API                                                                                                                                                   |
-| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `fs`    | `host.fs`（含跨目录 `*Path` 族）与 `host.project.create`                                                                                                         |
-| `ui`    | manifest `"ui"` 与 `host.ui.*`（未声明 → 整份 `ui` 被忽略、运行时请求被拒）                                                                                      |
-| `tools` | `host.registerAgentTool`                                                                                                                                         |
-| `http`  | `host.route` + `host.registerProxy`                                                                                                                              |
-| `chat`  | `host.chat`（无头调用）                                                                                                                                          |
-| `llm`   | `host.llm.complete`（孤立无工具补全；实现见 `server/plugin-llm.ts`，经 agent-service `completeForPlugins` + index.ts `llmProvider` 注入；DSH 下回 `{ok:false}`） |
+| 声明族     | 覆盖的宿主 API                                                                                                                                                   |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fs`       | `host.fs`（含跨目录 `*Path` 族）与 `host.project.create`                                                                                                         |
+| `ui`       | manifest `"ui"` 与 `host.ui.*`（未声明 → 整份 `ui` 被忽略、运行时请求被拒）                                                                                      |
+| `tools`    | `host.registerAgentTool`                                                                                                                                         |
+| `http`     | `host.route` + `host.registerProxy`                                                                                                                              |
+| `chat`     | `host.chat`（无头调用）                                                                                                                                          |
+| `llm`      | `host.llm.complete`（孤立无工具补全；实现见 `server/plugin-llm.ts`，经 agent-service `completeForPlugins` + index.ts `llmProvider` 注入；DSH 下回 `{ok:false}`） |
 | `decorate` | manifest `chatDecorations`（聊天正文装饰）：客户端编译时校验，未声明即整份忽略；宿主执行，不需要 `dom` 授权（见 `architecture-plugin-ui.md` 的「聊天正文装饰」） |
 
 `host.llm.supportsImages === true` 表示宿主支持图片入参。`images?: Array<{data: string; mimeType: string}>` 使用标准带 padding 的纯 base64（不带 data URL）；仅接受 JPEG/PNG/WebP，并校验解码签名与 MIME 一致。最多 8 张，每张解码后 ≤1 MiB，合计 ≤6 MiB；超限或无效输入在创建 SDK 会话前拒绝。图片通过 SDK `prompt(text, {images})` 传入；当前模型不支持图片时显式返回 `{ok:false,error}`。可选 `signal?: AbortSignal` 仅用于宿主进程内取消，不经 JSON 传输；取消或超时会 abort/dispose 会话，成功或失败均清除计时器。初始化期间取消后，迟到的会话也会回收；并发位保留到实际任务结束。
@@ -289,7 +281,6 @@ HTTP MCP 卡片的 OAuth 登录通过 `mcp_oauth_start {reqId,name,scope}` 发�
 - `fs:read` / `fs:write` 由 `fs` 派生：旧 `fs` 等价于读写全开（向后兼容）；只声明 `fs:read` → 跨目录写（`*Path` 写族）与 `project.create` 被拒（读放行）；只声明 `fs:write` → 读被拒。缺哪族报错里写明哪族。
 - `net` + `netAllowlist`：permissions 含 `net` 才可出站；manifest.netAllowlist 逐主机判定（全等或点号后缀，见 `tests/unit/plugin-extensions.test.ts` 的 hostMatches）；缺表/空表 = 全拒，未命中即拒。
 - `dom:anchor`：仅限 anchors 挂载点的范围 DOM（免用户授权）；完整 `document` 仍需 `dom` + 用户授权（见「特权 DOM 访问」）——两者是「范围」与「整页」之别。
-
 
 ## 可逆副作用（effect 栈，DSH 对照 P0-2）
 
@@ -323,7 +314,6 @@ HTTP MCP 卡片的 OAuth 登录通过 `mcp_oauth_start {reqId,name,scope}` 发�
 - 单测：`tests/unit/plugin-effects-install-spec.test.ts`（逆序 / 幂等 / 抛错隔离 / 真实
   `PluginManager` 反激活后工具·命令·路由·总线订阅·自建 effect 全回收，`effects.size` 归零）。
 
-
 ## manifest 可选字段
 
 - `name` / `nameEn`（插件显示名；`name` 是源语言（中文），`nameEn` 是英文。宿主**按全局界面语言**选词，插件不保存语言偏好 —— 见「插件界面语言」）
@@ -356,18 +346,9 @@ HTTP MCP 卡片的 OAuth 登录通过 `mcp_oauth_start {reqId,name,scope}` 发�
 - `requires`（对象，P2-8 硬依赖）：`{ hostApi?, families?, plugins? }`，任一条不满足即拒绝激活+教学式错误——`hostApi` 是宿主 API 下限（超前请升级）、`families` 须是已知族且须同时在自家 `permissions` 里声明、`plugins` 须已安装且激活成功。`ensureLoaded` 按依赖拓扑排序激活（环直接拒），提供方被删/失败后消费方一并反激活+留占位（级联一轮收敛，reload 重算刷新）
 - `agentToolsDefaultOn`（布尔，缺省 `false` 即默认关）：插件 AI 工具是否默认进入对话。不写就是默认关（新用户出厂`disabledPluginTools`里自带，需手动打开；只影响新用户与恢复默认，存量配置不动）；设为 `true` 即 opt-in 默认开。新增插件工具必须同步加入出厂名单，否则守卫测试会红（见 `tests/unit/plugin-tools-default-off.test.ts`）
 
-
 ## 插件 AI 工具的可见性与开关
 
-`host.registerAgentTool` 注册的工具以前只进会话、对用户不可见也不可关。现在两处可看、
-一处可关：设置 → 界面插件里每个插件下展开自己的工具（名/label/description）并逐个开关；
-设置 → 工具页底部有按插件分组的汇总区（同一开关）。实现：`UiPluginInfo.agentTools`
-只读快照（`plugins.ts:agentToolsSnapshot`，随 `plugins` 清单下发，注册/注销经 `pushToAll`
-刷新）；开关是全局 `disabledPluginTools` 名单（`client-state` 持久化 + 预设随行，未知条目保留，
-重装仍关闭；DSH 无插件宿主，固定空数组）。会话创建与 `syncPluginTools` 按名单过滤
-（MCP 桥工具同管线、同名单），设置变更经 `refreshPluginTools` 推全部分会话、live 生效无需 reload。
-
-
+`host.registerAgentTool` 注册的工具在设置 → 界面插件与工具页都可见。pi 引擎继续使用全局 `disabledPluginTools`；所有非 pi 引擎共用统一工具桥接页，插件工具开关写入 `toolBridgeByEngine[engine].disabledPluginTools`，按引擎独立保存。`UiPluginInfo.agentTools` 仍是由 `plugins.ts:agentToolsSnapshot` 产生的只读插件清单；Universal 的内部 MCP 与 DSH 的 `tools/sync` 都从共享候选库存取工具，设置变更实时重同步。外部 MCP 服务器工具不属于该插件桥接名单，仍由 MCP 服务页管理。
 
 ## MCP 工具桥（server/mcp-bridge.ts）
 
@@ -394,5 +375,3 @@ HTTP MCP 卡片的 OAuth 登录通过 `mcp_oauth_start {reqId,name,scope}` 发�
 刷新写回在 `mcp-auth.json.lock` 内执行 compare-and-swap：比较网络调用前读到的来源键、tokens、绝对过期时间、客户端注册与 discovery。凭据被删除时不恢复；重新登录、客户端或授权端点发生变化时丢弃旧刷新结果，返回当前库里的 token（删除则为 null）。合并保留其它服务器与当前条目的非凭据字段；只有实际刷新旧 URL 键时才迁移并删除该旧键，独立的旧键不会被误删。刷新失败的回退也重新读库，避免发送注销前捕获的 token。
 
 每个 HTTP RPC 从读取凭据前就登记为在途请求并启动超时；同一取消信号贯穿刷新锁/库锁等待、令牌请求、响应体、重试和写回前检查。401 的 `staleToken` 来自该请求实际发送的 Authorization，不能使用客户端共享的“最近 token”。并发刷新沿用跨进程锁串行化，不共享取消控制器：取消等待者不会终止持锁者，取消持锁者不会提交迟到结果，其余调用者自行重新读库。超时、调用方取消与 `close()` 立即结束 RPC；通知也有独立的 8s 截止时间并由 `close()` 取消。已在授权服务器发生的刷新令牌轮换无法撤回；本地取消会丢弃结果，此时可能需要重新登录。回归见 `tests/unit/mcp-oauth-concurrency.test.ts`。
-
-

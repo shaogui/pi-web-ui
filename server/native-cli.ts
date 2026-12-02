@@ -32,7 +32,7 @@ export function isDefaultNativeCliTitle(title: string, preset?: string, executab
 		const exeName = basename(executable).toLowerCase();
 		if (trimmed.toLowerCase() === exeName) return true;
 	}
-	return /^(agy|claude|pi|codex|dsh|custom)\s+cli$/i.test(trimmed);
+	return /^(agy|claude|pi|codex|custom)\s+cli$/i.test(trimmed);
 }
 
 export function readNativeCliConfig(manager: Pick<SessionManager, "getEntries">): NativeCliConfig | undefined {

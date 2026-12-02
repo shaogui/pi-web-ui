@@ -46,7 +46,7 @@ describe("扩展宿主提供包（issue #553）", () => {
 		}
 	});
 
-	it("同时挂在 optionalDependencies 上：npm 默认照装，自带副本（PI_WEB_SDK=bundled）不丢", () => {
+	it("同时挂在 optionalDependencies 上：npm 默认照装，自带副本（KEEL_SDK=bundled）不丢", () => {
 		for (const name of USED) {
 			expect(manifest.optionalDependencies?.[name]).toBeTruthy();
 		}

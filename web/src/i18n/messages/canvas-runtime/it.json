@@ -90,5 +90,8 @@
 	"canvas.runtime.error.duplicateNode": "ID del nodo canvas duplicato",
 	"canvas.runtime.error.missingEdgeNode": "Una connessione del canvas fa riferimento a un nodo inesistente",
 	"canvas.runtime.error.reworkCycle": "Un ciclo in avanti del canvas richiede una connessione di rilavorazione esplicita",
-	"canvas.runtime.error.stale": "Il canvas è stato aggiornato; carica l’ultima versione e riprova"
+	"canvas.runtime.error.stale": "Il canvas è stato aggiornato; carica l’ultima versione e riprova",
+	"canvas.runtime.action.speechStarted": "Esecuzione del nodo vocale ({provider})…",
+	"canvas.runtime.action.speechCompleted": "Nodo vocale completato",
+	"canvas.runtime.error.invalidRunInput": "Input di esecuzione della tela non valido"
 }

@@ -104,7 +104,7 @@ export const QuestionnaireCard = memo(function QuestionnaireCard({
 
 			<div className="qcard-items">
 				{questions.map((q, idx) => {
-					const ans = answersMap.get(q.id) ?? answersMap.get(q.header ?? "");
+					const ans = answersMap.get(q.id);
 					const selectedSet = new Set(ans?.selected ?? []);
 					const hasAnswer = ans !== undefined;
 					const options: UiQuestionOption[] = q.options ?? [];
@@ -113,24 +113,17 @@ export const QuestionnaireCard = memo(function QuestionnaireCard({
 						<div className="qcard-item" key={q.id}>
 							<div className="qcard-header">
 								<span className="qcard-idx">{idx + 1}</span>
-								<span className="qcard-title">{q.header ?? `${t("modelQuestion")} ${idx + 1}`}</span>
+								<span className="qcard-title">{`${t("modelQuestion")} ${idx + 1}`}</span>
 							</div>
 
 							<div className="qcard-question">
 								<Markdown text={q.question} rawHtml />
 							</div>
 
-							{q.detail && (
-								<div className="qcard-detail">
-									<Markdown text={q.detail} rawHtml />
-								</div>
-							)}
-
 							{options.length > 0 && (
 								<div className="qcard-options">
-									{options.map((opt, optIdx) => {
+									{options.map((opt) => {
 										const isSelected = selectedSet.has(opt.label);
-										const isRecommended = opt.recommended ?? (optIdx === 0 && options.length > 1);
 
 										return (
 											<div
@@ -155,13 +148,7 @@ export const QuestionnaireCard = memo(function QuestionnaireCard({
 												<div className="qcard-opt-content">
 													<div className="qcard-opt-label">
 														<Markdown text={opt.label} rawHtml />
-														{isRecommended && <span className="question-recommended-badge">{t("recommended")}</span>}
 													</div>
-													{opt.description && (
-														<div className="qcard-opt-desc">
-															<Markdown text={opt.description} rawHtml />
-														</div>
-													)}
 												</div>
 											</div>
 										);

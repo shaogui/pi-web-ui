@@ -64,7 +64,7 @@ it("uses saved authentication and known_hosts over real SSH, transfers env witho
 					commands.push(info.command);
 					const stream = accept();
 					stream.on("error", () => {});
-					if (!info.command.includes("PI_WEB_READY_")) {
+					if (!info.command.includes("KEEL_READY_")) {
 						stream.write("SHARED_CONNECTION_ALIVE");
 						stream.exit(0);
 						stream.end();
@@ -107,7 +107,7 @@ it("uses saved authentication and known_hosts over real SSH, transfers env witho
 		);
 	});
 	const knownHosts = path.join(root, "known_hosts");
-	vi.stubEnv("PI_WEB_SSH_KNOWN_HOSTS", knownHosts);
+	vi.stubEnv("KEEL_SSH_KNOWN_HOSTS", knownHosts);
 	try {
 		await fs.mkdir(path.join(root, "bin"));
 		await fs.writeFile(path.join(root, "bin/uname"), "#!/bin/sh\nprintf '%s\\n' Linux\n", { mode: 0o755 });

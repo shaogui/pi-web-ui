@@ -38,13 +38,14 @@ describe("TTS center HTTP routes", () => {
 	it("returns binary audio with its format, preserving voice and rate", async () => {
 		const { routes, tts, response } = harness();
 		await routes.get("POST /api/tts/synthesize")!(
-			{ body: { text: "你好", engine: "builtin", voice: "zh", rate: 1.2 } },
+			{ body: { text: "你好", engine: "builtin", model: "voice-model", voice: "zh", rate: 1.2 } },
 			response,
 		);
 		expect(tts.synthesize).toHaveBeenCalledWith(
 			expect.objectContaining({
 				text: "你好",
 				engine: "builtin",
+				model: "voice-model",
 				voice: "zh",
 				rate: 1.2,
 				signal: expect.any(AbortSignal),

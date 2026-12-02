@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -12,7 +12,7 @@ afterEach(async () => {
 	vi.unstubAllGlobals();
 });
 async function fixture() {
-	const dir = await mkdtemp(join(tmpdir(), "device-runtime-"));
+	const dir = await realpath(await mkdtemp(join(tmpdir(), "device-runtime-")));
 	cleanups.push(() => rm(dir, { recursive: true, force: true }));
 	const roots = [join(dir, "one"), join(dir, "two")];
 	await Promise.all(roots.map((root) => mkdir(root)));

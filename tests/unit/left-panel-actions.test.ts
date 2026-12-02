@@ -9,6 +9,7 @@ import { LanguageProvider } from "../../web/src/i18n.js";
 import { conversationOrder } from "../../web/src/conversation-order.js";
 import { resetAppGlobals, setAppGlobals } from "../../web/src/app-globals.js";
 import { getContextMenu, closeContextMenu } from "../../web/src/context-menu-state.js";
+import { reconcileRemovedProjects, unmarkProjectRemoved } from "../../web/src/use-chat.js";
 
 // 群组/智能体块只是项目的同层邻居：这两个组件的真实实现会去拉设备中心与 Bot 面板，
 // 在左栏布局用例里与断言无关，固化成空实现（其余导出照旧用真模块，避免漏掉常量与错误类）。
@@ -96,13 +97,13 @@ afterEach(() => {
 });
 
 describe("LeftPanel 标题栏操作与项目管理", () => {
-	it("projects=[] 时仍渲染「项目」标题栏和项目管理按钮，且不渲染项目滚动区", () => {
+	it("projects=[] 时仍渲染顶部操作栏和项目管理按钮，且不渲染项目滚动区", () => {
 		setAppGlobals({ cwd: "", ready: true, status: "open", workspaceRoots: [] });
 		const { container } = mountLeftPanel({ projects: [], sessions: [] });
 
 		const projectsSection = container.querySelector(".panel-projects");
 		expect(projectsSection).toBeTruthy();
-		expect(projectsSection?.querySelector(".lp-section-title-text")?.textContent).toContain("项目");
+		expect(projectsSection?.querySelector(".lp-new-chat-primary")).toBeTruthy();
 
 		const projectActionBtn = container.querySelector(".lp-project-action");
 		expect(projectActionBtn).toBeTruthy();
@@ -110,13 +111,18 @@ describe("LeftPanel 标题栏操作与项目管理", () => {
 		expect(container.querySelector(".projects-scroll")).toBeNull();
 	});
 
-	it("项目行渲染新对话加号按钮，点击后带目标项目发 new_chat", () => {
+	it("项目行渲染新对话加号按钮，点击后带目标项目发 new_chat，且不再挂载悬浮 CLI 入口", () => {
 		setAppGlobals({ cwd: "/test", ready: true, status: "open", workspaceRoots: [] });
-		const { container, sent } = mountLeftPanel();
+		const { container, sent } = mountLeftPanel({ onCreateCli: vi.fn(), engine: "claude" });
+
+		const primaryGlyph = container.querySelector<HTMLElement>(".lp-new-chat-primary .lp-new-chat-engine-glyph");
+		expect(primaryGlyph?.dataset.engine).toBe("claude");
 
 		const newChatBtn = container.querySelector<HTMLButtonElement>(".lp-project-new-chat-btn");
 		expect(newChatBtn).toBeTruthy();
 		expect(newChatBtn?.title).toBeTruthy();
+		expect(newChatBtn?.closest(".native-cli-create-entry")).toBeNull();
+		expect(container.querySelector(".native-cli-create-hover")).toBeNull();
 
 		sent.length = 0;
 		act(() => newChatBtn!.click());
@@ -162,7 +168,7 @@ describe("LeftPanel 标题栏操作与项目管理", () => {
 		expect(document.querySelector("[role=dialog]")).toBeNull();
 	});
 
-	it("项目管理面板：非法项目名称（空或含分隔符）不能发送创建消息，合法名称发送 make_dir(setAsCwd: true)", () => {
+	it("项目管理面板：非法项目名称（空或含分隔符）不能发送创建消息，合法名称发送 make_dir(setAsCwd: true)", async () => {
 		setAppGlobals({ cwd: "/test", ready: true, status: "open", workspaceRoots: [] });
 		const { container, sent } = mountLeftPanel({ projects: [] });
 
@@ -184,26 +190,44 @@ describe("LeftPanel 标题栏操作与项目管理", () => {
 		);
 		expect(createBtn).toBeTruthy();
 
-		sent.length = 0;
-		act(() => createBtn!.click());
-		expect(sent.filter((m: any) => m.type === "make_dir")).toHaveLength(0);
-
-		act(() => {
-			Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "foo/bar");
-			input!.dispatchEvent(new Event("input", { bubbles: true }));
+		const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+			const body = JSON.parse(String(init?.body ?? "{}"));
+			return new Response(JSON.stringify({ ok: true, path: body.path, name: "my-new-project" }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			});
 		});
-		act(() => createBtn!.click());
-		expect(sent.filter((m: any) => m.type === "make_dir")).toHaveLength(0);
+		vi.stubGlobal("fetch", fetchMock);
+		try {
+			sent.length = 0;
+			act(() => createBtn!.click());
+			expect(fetchMock).not.toHaveBeenCalled();
 
-		act(() => {
-			Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "my-new-project");
-			input!.dispatchEvent(new Event("input", { bubbles: true }));
-		});
-		act(() => createBtn!.click());
-		const makeDirMsg = sent.find((m: any) => m.type === "make_dir") as any;
-		expect(makeDirMsg).toBeTruthy();
-		expect(makeDirMsg.setAsCwd).toBe(true);
-		expect(makeDirMsg.path).toContain("my-new-project");
+			act(() => {
+				Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "foo/bar");
+				input!.dispatchEvent(new Event("input", { bubbles: true }));
+			});
+			act(() => createBtn!.click());
+			expect(fetchMock).not.toHaveBeenCalled();
+
+			act(() => {
+				Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "my-new-project");
+				input!.dispatchEvent(new Event("input", { bubbles: true }));
+			});
+			await act(async () => {
+				createBtn!.click();
+				await Promise.resolve();
+			});
+			expect(fetchMock).toHaveBeenCalledWith(
+				expect.stringContaining("/api/fs/mkdir"),
+				expect.objectContaining({
+					method: "POST",
+					body: expect.stringContaining("my-new-project"),
+				}),
+			);
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 
 	it("项目管理面板：选择现有目录发送 set_cwd", () => {
@@ -257,6 +281,86 @@ describe("LeftPanel 标题栏操作与项目管理", () => {
 		expect(parentOf("C:/")).toBe(MACHINE_ROOT);
 		expect(parentOf("C:/Users")).toBe("C:/");
 		expect(parentOf("C:/Users/test")).toBe("C:/Users");
+	});
+
+	it("删除当前项目（含活动对话）后立即从左栏消失，刷新/重收 projects 帧也不会复活，重新打开才恢复", () => {
+		setAppGlobals({ cwd: "/work/alpha", ready: true, status: "open", workspaceRoots: [] });
+		const { container, sent } = mountLeftPanel({
+			projects: [
+				{ path: "/work/alpha", lastUsed: 200 },
+				{ path: "/work/beta", lastUsed: 100 },
+			],
+			conversations: [
+				{
+					id: "conv-alpha",
+					title: "Alpha chat",
+					cwd: "/work/alpha",
+					isStreaming: false,
+					messageCount: 1,
+					lastActiveAt: 200,
+				} as any,
+			],
+		});
+
+		const delBtn = container.querySelector<HTMLButtonElement>(
+			".lp-project-node .lp-project-head-row .lp-project-del-btn",
+		);
+		expect(delBtn).toBeTruthy();
+		// 第一次点击进入确认态，第二次点击确认删除
+		act(() => delBtn!.click());
+		act(() => delBtn!.click());
+
+		expect(sent.some((m: any) => m.type === "remove_project" && m.path === "/work/alpha")).toBe(true);
+		const remaining1 = [...container.querySelectorAll(".lp-project-name")].map((el) => el.textContent);
+		expect(remaining1).not.toContain("alpha");
+		expect(remaining1).toContain("beta");
+
+		// 模拟服务端回推不含 alpha 的 projects 帧，且客户端重新挂载（刷新页面，保留 localStorage）
+		reconcileRemovedProjects([{ path: "/work/beta", lastUsed: 100 }]);
+		const savedRemoved = localStorage.getItem("pi-web-removed-projects");
+		act(() => {
+			root?.unmount();
+			root = null;
+		});
+		const remounted = mountLeftPanel(
+			{
+				projects: [{ path: "/work/beta", lastUsed: 100 }],
+				conversations: [
+					{
+						id: "conv-alpha",
+						title: "Alpha chat",
+						cwd: "/work/alpha",
+						isStreaming: false,
+						messageCount: 1,
+						lastActiveAt: 200,
+					} as any,
+				],
+			},
+			savedRemoved ? { "pi-web-removed-projects": savedRemoved } : undefined,
+		);
+		const remaining2 = [...remounted.container.querySelectorAll(".lp-project-name")].map((el) => el.textContent);
+		expect(remaining2).not.toContain("alpha");
+		expect(remaining2).toContain("beta");
+
+		// 重新打开 alpha 后恢复显示
+		unmarkProjectRemoved("/work/alpha");
+		reconcileRemovedProjects([
+			{ path: "/work/alpha", lastUsed: 300 },
+			{ path: "/work/beta", lastUsed: 100 },
+		]);
+		act(() => {
+			root?.unmount();
+			root = null;
+		});
+		const reopened = mountLeftPanel({
+			projects: [
+				{ path: "/work/alpha", lastUsed: 300 },
+				{ path: "/work/beta", lastUsed: 100 },
+			],
+		});
+		const remaining3 = [...reopened.container.querySelectorAll(".lp-project-name")].map((el) => el.textContent);
+		expect(remaining3).toContain("alpha");
+		expect(remaining3).toContain("beta");
 	});
 });
 
@@ -373,6 +477,84 @@ describe("LeftPanel P1：分区标题栏 / 项目行 / 项目右键插件位", (
 			row!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
 		});
 		expect(getContextMenu()).toBeNull();
+	});
+
+	it("项目行右键宿主条目：支持新建对话、重命名、二次确认删除所有对话", () => {
+		setAppGlobals({ cwd: "/test", ready: true, status: "open", workspaceRoots: [] });
+		const hostProjectEntries = [
+			{
+				id: "host:proj-new-chat",
+				source: "host" as const,
+				slot: "contextmenu.project" as const,
+				label: "新建对话",
+				kind: "action" as const,
+				order: 1,
+				hidden: false,
+				userOverrides: [],
+				arrangedBy: [],
+			},
+			{
+				id: "host:proj-rename",
+				source: "host" as const,
+				slot: "contextmenu.project" as const,
+				label: "重命名项目",
+				kind: "action" as const,
+				order: 2,
+				hidden: false,
+				userOverrides: [],
+				arrangedBy: [],
+			},
+			{
+				id: "host:proj-delete-all-sessions",
+				source: "host" as const,
+				slot: "contextmenu.project" as const,
+				label: "删除所有对话",
+				kind: "action" as const,
+				order: 3,
+				hidden: false,
+				userOverrides: [],
+				arrangedBy: [],
+			},
+		];
+		const { container, sent } = mountLeftPanel({
+			projects: oneProject,
+			uiContextProject: hostProjectEntries,
+		});
+		const row = container.querySelector('[data-project-path="/test/p1"]')?.closest<HTMLElement>(".lp-row");
+		act(() => {
+			row!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 20 }));
+		});
+		const menu1 = getContextMenu();
+		expect(menu1?.entries.map((e) => e.id)).toEqual([
+			"host:proj-new-chat",
+			"host:proj-rename",
+			"host:proj-delete-all-sessions",
+		]);
+
+		// 新建对话
+		act(() => {
+			menu1!.onHostAction!(menu1!.entries[0]!, menu1!.target!);
+		});
+		expect(sent).toContainEqual({ type: "new_chat", cwd: "/test/p1" });
+
+		// 重命名进入输入态
+		act(() => {
+			menu1!.onHostAction!(menu1!.entries[1]!, menu1!.target!);
+		});
+		expect(container.querySelector(".session-rename-input")).not.toBeNull();
+
+		// 删除所有对话：首次点击进入确认态，不发消息；二次点击才发送 delete_project_sessions
+		act(() => {
+			const keepOpen = menu1!.onHostAction!(menu1!.entries[2]!, menu1!.target!);
+			expect(keepOpen).toBe(true);
+		});
+		expect(sent.some((m: any) => m.type === "delete_project_sessions")).toBe(false);
+		const menu2 = getContextMenu();
+		expect(menu2?.entries[2]?.label).toContain("确认");
+		act(() => {
+			menu2!.onHostAction!(menu2!.entries[2]!, menu2!.target!);
+		});
+		expect(sent).toContainEqual({ type: "delete_project_sessions", path: "/test/p1" });
 	});
 });
 
@@ -682,6 +864,56 @@ describe("LeftPanel Tab 模式：一体化会话与拖动分割条 (Sash)", () =
 		});
 
 		expect(getRenderedNames()).toEqual(["p3", "p1", "p2"]);
+	});
+});
+
+describe("LeftPanel 子代理树", () => {
+	it("点击常显数量徽章折叠或展开子代理，并持久化状态", () => {
+		setAppGlobals({ cwd: "/test/p1", ready: true, status: "open", workspaceRoots: [] });
+		const parentConv = {
+			id: "parent-1",
+			title: "父会话",
+			cwd: "/test/p1",
+			messageCount: 2,
+			isStreaming: false,
+			isSubagent: false,
+		};
+		const subConv = {
+			id: "sub-1",
+			title: "子代理1",
+			cwd: "/test/p1",
+			parentId: "parent-1",
+			messageCount: 1,
+			isStreaming: false,
+			isSubagent: true,
+		};
+		const { container } = mountLeftPanel(
+			{
+				projects: [{ path: "/test/p1", lastUsed: Date.now() }],
+				conversations: [parentConv, subConv],
+				sessions: [],
+			},
+			{ "pi-web-ui:lp-collapse-subagents": JSON.stringify(["parent-1"]) },
+		);
+		const titles = () => Array.from(container.querySelectorAll(".conv-title-text"), (node) => node.textContent);
+		const parentRow = container.querySelector('.lp-row[data-session-key="parent-1"]');
+		const badge = parentRow?.querySelector<HTMLElement>(".subagents-toggle-badge");
+
+		expect(container.querySelector(".lp-tree-caret")).toBeNull();
+		expect(badge).not.toBeNull();
+		expect(badge?.textContent?.trim()).toBe("1");
+		expect(badge?.getAttribute("aria-expanded")).toBe("false");
+		expect(titles()).toEqual(["父会话"]);
+
+		act(() => badge!.click());
+		expect(badge?.getAttribute("aria-expanded")).toBe("true");
+		expect(titles()).toEqual(["父会话", "子代理1"]);
+		expect(localStorage.getItem("pi-web-ui:lp-collapse-subagents")).toBe("[]");
+
+		act(() => badge!.click());
+		expect(badge?.getAttribute("aria-expanded")).toBe("false");
+		expect(titles()).toEqual(["父会话"]);
+		expect(localStorage.getItem("pi-web-ui:lp-collapse-subagents")).toBe(JSON.stringify(["parent-1"]));
 	});
 });
 

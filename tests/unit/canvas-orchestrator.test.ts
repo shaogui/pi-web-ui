@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, existsSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -37,9 +38,10 @@ describe("Canvas Store & Default Squad", () => {
 		tempDir = mkdtempSync(join(tmpdir(), "pi-canvas-test-"));
 	});
 
-	afterEach(() => {
+	// 画布存储的写入是异步的：句柄/目录项可能还没落定，直接 rmSync 会偶发 ENOTEMPTY，带重试。
+	afterEach(async () => {
 		if (existsSync(tempDir)) {
-			rmSync(tempDir, { recursive: true, force: true });
+			await rm(tempDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 		}
 	});
 
@@ -99,9 +101,10 @@ describe("Canvas Orchestrator", () => {
 		orchestrator.setBroadcaster((msg) => events.push(msg));
 	});
 
-	afterEach(() => {
+	// 画布存储的写入是异步的：句柄/目录项可能还没落定，直接 rmSync 会偶发 ENOTEMPTY，带重试。
+	afterEach(async () => {
 		if (existsSync(tempDir)) {
-			rmSync(tempDir, { recursive: true, force: true });
+			await rm(tempDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 		}
 	});
 
@@ -419,10 +422,12 @@ describe("Canvas Orchestrator", () => {
 		expect(orchestrator.getNodeLog(graph.id, "out").some((e) => e.kind === "handoff")).toBe(true);
 
 		await orchestrator.runNode(graph, "cro");
-		expect(graph.nodes.find((n) => n.id === "cro")?.error).toContain("Unsupported canvas executor");
+		expect(graph.nodes.find((n) => n.id === "cro")?.status).toBe("done");
+		expect(graph.nodes.find((n) => n.id === "cro")?.lastOutputSummary).toContain("Scheduled trigger");
 
 		await orchestrator.runNode(graph, "wh");
-		expect(graph.nodes.find((n) => n.id === "wh")?.error).toContain("Unsupported canvas executor");
+		expect(graph.nodes.find((n) => n.id === "wh")?.status).toBe("done");
+		expect(graph.nodes.find((n) => n.id === "wh")?.lastOutputSummary).toContain("Webhook trigger");
 		orchestrator.stopAll(graph.id);
 	});
 

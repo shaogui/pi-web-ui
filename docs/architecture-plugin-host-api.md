@@ -11,6 +11,7 @@
 - [插件 HTTP 请求的工作区归属](#插件-http-请求的工作区归属)
 - [多根工作区（`set_workspace_roots`，issue #146）](#多根工作区setworkspacerootsissue-146)
 - [项目 / 会话 API（host.openSession / host.sessions，issue #146）](#项目--会话-apihostopensession--hostsessionsissue-146)
+- [语音宿主 API（host.stt / host.tts）](#语音宿主-apihoststt--hosttts)
 - [注册面目录（机器可读，P2-7）](#注册面目录机器可读p2-7)
 - [群组工单宿主 API 与 Superagent 公开 Webhook](#群组工单宿主-api-与-superagent-公开-webhook)
 
@@ -50,7 +51,6 @@
 `App.tsx`）—— 那是**宿主动作桥**为了避免每次 `openSession` / `sessions.open` 都弹框而记的（「最近项目」
 里的目录同样视为已知、不弹框），与插件自己 `host.fs` 用的服务端授权表是两回事。
 
-
 ## 能力动态授权（host.requestPermission）
 
 manifest 管“有没有这个能力族”（静态），这张表管“运行时的具体范围”（动态）：
@@ -75,7 +75,6 @@ await host.requestPermission({ family: "llm", models: ["openai/gpt-4o-mini"], re
 - DSH/无浏览器时一律 `false`。实现：`server/plugin-permissions.ts` + `PluginManager.permGrants` +
   `index.ts` 接线（与目录授权同构）。
 
-
 ## 定时任务持久化（host.schedule 的 persistent）
 
 ```js
@@ -88,7 +87,7 @@ host.schedule("0 9 * * *", sendDailyReport, { persistent: true, id: "daily", cat
   真到点才触发；`nextCronFire` 在「一年内没有下一次」（如 `0 0 31 2 *`）时回 `null`、
   后台面板显示「不再触发」。原因：Node 的 setTimeout 延迟超过 2^31-1ms（≈24.8 天）会溢出成 1ms，
   配上「下次在 42 天/一年后」的合法表达式就是「1ms 后再触发」的死循环（触发还会回调插件 →
-  写盘 + 广播）。回归：`tests/plugin-cron-overflow-test.mjs`。
+  写盘 + 广播）。回归：`tests/unit/plugin-schedule.test.ts`。
 - `persistent: true` 必须带合法 `id`：声明 + `lastRun` 落盘 `<pluginDir>/schedules.json`，每次
   `activate` **重调** `schedule()` 即重建（幂等：保留 `lastRun`/`createdAt`，只更新声明）。
   反激活只停表不断持久化；`off()`/面板停止 = 删声明（不再复活）。
@@ -96,7 +95,6 @@ host.schedule("0 9 * * *", sendDailyReport, { persistent: true, id: "daily", cat
   15s 缓冲后补跑一次（等模型/网络就绪）。
 - 持久任务自动进顶栏「后台任务」面板（⏰ + 下次时间，可停止）。实现：`server/plugin-schedule.ts`
   （解析/下次触发/落盘，纯函数单测）+ `plugins.ts` 接线。
-
 
 ## 项目组装 API（host.project.create，issue #146）
 
@@ -129,11 +127,9 @@ const res = await host.project.create({
 组装完的目录就是个普通目录 —— 接下来由插件自己决定去向（例如 `host.openSession({ cwd, roots })` 开一个
 新会话，或 `set_cwd` 切过去）；`host.project.create` 不做任何隐式的切项目 / 开对话。
 
-
 ## 插件 HTTP 请求的工作区归属
 
 文件预览的 `ctx.apiUrl()` 自动携带当前标签页的 `clientId`。宿主根据该客户端捕获 cwd 和额外根，并通过 `AsyncLocalStorage` 贯穿整个异步 HTTP handler；`host.cwd`、`resolveInWorkspace` 和宿主文件访问使用此请求快照，不受其他标签页切项目影响。显式提供未知客户端时拒绝请求；未提供客户端的旧接口继续使用请求开始时的全局工作区快照。
-
 
 ## 多根工作区（`set_workspace_roots`，issue #146）
 
@@ -161,7 +157,6 @@ const res = await host.project.create({
   **不能**自己加根：`set_workspace_roots` 是宿主侧（用户）动作 —— 正因如此，`host.openSession` 的 `roots`
   里每个目录都要先过用户授权确认，不能拿 roots 当侧门。
 
-
 ## 项目 / 会话 API（host.openSession / host.sessions，issue #146）
 
 `startChat({ prompt, cwd })` 是「已受理」的短形式（向后兼容）；需要等结果、需要目录授权、需要多根时用
@@ -188,12 +183,17 @@ const res = await host.openSession({ roots: ["/repo/a", "/repo/b"], prompt: "先
 | `list()`   | `{ id, title, cwd, kind, isStreaming? }` 数组：**本客户端运行中的对话**（`kind:"running"`，id = conversationId，cwd 各自带）＋ **当前项目的历史会话**（`kind:"history"`，id = session 文件路径，cwd = 当前 cwd —— 服务端的历史会话列表就是按 cwd 扫的）       |
 | `open(id)` | 跨项目先切 cwd（同一套目录授权；不切就找不到目标文件）→ `running` 用 `switch_conversation`、`history` 用 `switch_session` → 等 activeId 变化；返回 `{ ok: true, sessionId }` 或 `{ ok: false, error }`（未连接 / 找不到 id / 切换超时都走这条回执，不抛异常） |
 
+## 语音宿主 API（host.stt / host.tts）
+
+`host.stt` 与 `host.tts` 都是服务端注册表，不依赖浏览器打开。插件在激活期间调用 `registerEngine`，返回的取消函数以及宿主 effect 栈会在停用、重载或卸载时清理注册并取消在场调用。
+
+STT 引擎声明 `id`、`label`、可选 `listModels()` 与必需的 `transcribe({ audio, mime, model?, lang?, allowInstall?, signal })`。中心按引擎串行，限制音频 25 MiB、总时限 180 秒、结果 200k 字符；`allowInstall: false` 供画布无人值守使用，提供方不得临时下载模型或申请权限。远端提供方自行保留 OpenAI 兼容 `/audio/transcriptions` 契约，模型 ID 原样透传。TTS 的注册、音色、限额与取消契约见 [`architecture-tts.md`](architecture-tts.md#注册与调用)。
+
+`voice-input` 注册 `voice-input-local` 与 `voice-input-remote` 两个引擎，并设 `manifest.alwaysOn: true`，使后台画布在没有 WS 客户端时也能转写。画布与其它调用方只依赖宿主注册表，不直接导入插件内部函数；插件被禁用时返回可诊断的引擎不可用错误。
 
 ## 注册面目录（机器可读，P2-7）
 
 类型唯一事实源 `packages/keel/src/protocol.ts#PluginApiCatalog`，装配 `server/plugin-api-catalog.ts`（静态 slot 例子+宿主方法表，单测锁住与源码同口径），占用者由 `PluginManager.getApiCatalog()` 现算（manifest 基线+运行时注册合并计数，只含条目数不含内容）。下发走 WS 只读查询 `plugin_api_catalog` → `plugin_api_catalog_result`（`requestId` 回显，不进快照/清单，按需拉）。给将来「AI 写插件」铺路（能力发现与执行分离，先查真实 API 再写码）；当前消费方是插件作者与后面的设置面板目录页。回归：`tests/unit/plugin-api-catalog.test.ts` + `tests/plugin-api-catalog-test.mjs`（已进 run-smoke）。
-
-
 
 ## 群组工单宿主 API 与 Superagent 公开 Webhook
 
@@ -208,5 +208,3 @@ Superagent 0.1.3 是宿主内置的 GitHub / 飞书渠道模块，内部复用�
 UI 和远程设备路径沿用 `appUrl()` / 插件 `apiBase()`，保留应用根路径与认证。公开回调采用插件页面显示的可达 URL，不把远程页面根路径当作隐含中转。Superagent 目录进入 npm 发布白名单，`server/builtin-modules.ts` 声明宿主必需模块，由 `server/plugin-bundled.ts` 在扫描前离线准备，首次启动即可从 **设备连接与跨平台协作 → 外部渠道** 打开；无需额外安装或独立顶栏入口。`DeviceChannels` 通过现有作用域导入器与 `PluginView` 内嵌视图，沿用窄上下文与卸载清理，按 epoch 刷新并隔离过期加载；显式重试会更新 bundle 缓存盐。内置模块不会显示在普通插件市场、已安装列表、菜单、布局或权限列表；管理数量与更新提示也排除它，普通安装 / 更新 / 卸载及自定义同名覆盖入口拒绝操作。旧插件禁用 / 卸载记录不控制宿主模块，缺失文件会重新准备，既有设置和密钥保留。`<dataDir>/bundled-plugin-installs.json` 只继续控制普通可选预装插件的首次准备，不作为必需模块的安装依据。飞书支持明文或 AES 加密的签名 text 回调，超过 45 分钟无回执的不确定投递需人工核对；GitHub 通过稳定 comment marker 恢复重试。真实外部凭据与渠道未在本轮联通，mock 测试不代表上线。
 
 完整职责、群组顶部 AI Router / 工单抽屉用法、WAL 四集合、冻结 plan / lease / 配置 fence / effect receipts、分页与上下文预算见 [群组独立 AI Router 与 Superagent](group-orchestration.md)；渠道配置和支持范围见 [Superagent README](../plugins/superagent/README.md)。
-
-

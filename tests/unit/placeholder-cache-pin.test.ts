@@ -2,6 +2,10 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const src = readFileSync(new URL("../../web/src/components/MessageList.tsx", import.meta.url), "utf8");
+const lazyWindowSrc = readFileSync(
+	new URL("../../web/src/features/messages/list/use-lazy-window.ts", import.meta.url),
+	"utf8",
+);
 
 describe("placeholder measured-height cache (mutation pin)", () => {
 	it("placeholder height flows through getPlaceholderHeight, not a bare estimate", () => {
@@ -11,7 +15,7 @@ describe("placeholder measured-height cache (mutation pin)", () => {
 	});
 
 	it("cache entry writes are fingerprint-stamped (edited messages invalidate)", () => {
-		expect(src).toMatch(/contentFingerprint/);
-		expect(src).toMatch(/heightMetaRef\.current\.set\(id, \{ h, len/);
+		expect(lazyWindowSrc).toMatch(/contentFingerprint/);
+		expect(lazyWindowSrc).toMatch(/heightMetaRef\.current\.set\(id, \{ h, len/);
 	});
 });

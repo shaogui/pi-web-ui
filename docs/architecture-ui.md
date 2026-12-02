@@ -13,12 +13,15 @@
 - [工作树入口](#工作树入口)
 - [对话协作工具兼容](#对话协作工具兼容)
 - [消息操作](#消息操作)
+- [底栏用量与上下文曲线](#底栏用量与上下文曲线)
 - [安静模式（issue #956）](#安静模式issue-956)
+- [后台任务（`pi-background-tasks` 通知与底栏管理）](#后台任务pi-background-tasks-通知与底栏管理issue-1061)
 - [HTTP 请求（`web/src/api-client.ts` 单源）](#http-请求websrcapi-clientts-单源)
 - [随手问独立小窗](#随手问独立小窗)
 - [主题切换](#主题切换)
 - [CSS 分层（`@layer guard, base, theme, drawer;`）](#css-分层layer-guard-base-theme-drawer)
 - [中央列几何（消息列与输入框永远等宽对齐）](#中央列几何消息列与输入框永远等宽对齐)
+- [前端架构分层与功能边界](#前端架构分层与功能边界)
 
 ## 本轮对话计时
 
@@ -56,6 +59,8 @@ React + Capacitor 手机客户端、Hub 账号隔离推送与设备切换见 [`m
 
 会话 ID、sessionId 与文件路径关联到同一位置，保证活动/历史表示切换、重新打开或过户后保留顺序。子代理保持父子树（含工作树子代理），向子代理直接发送消息时整体提升所属父树。顺序只保存在页面内存，不写入存储；项目排位见「项目（工作区）排序」。
 
+**一份转录只允许一个持有者（issue #1040）**：`ConversationRegistry`（`packages/keel/src/kernel/conversation/registry.ts`★）的 `sessionFile → 对话 id` 索引是单槽映射，`add()` 遇到「同一份转录已由一条**活着**的对话（`acceptsTurns`）持有」时 fail-closed 抛错，不再静默摘掉旧对话的 `sessionFile` —— 那会留下「一行空壳 + 一行顶着默认标题的副本」，用户看到的就是一条对话裂成几条。要重开的路径先 `bySessionFile()` 复用：`switchSession` 的 `openTarget` 既查复用，又按转录路径记一份**在飞表**（查空 → 读 header 的 await 窗口里，第二个请求等第一个落定再复用）；连接期恢复最近会话同样先查。`bindSessionFile` 仍返回被顶掉的对话 id，`onSessionFile`（会话实体报回转录路径）据此发 warning，而不是无声无息。回归：`tests/unit/core-domain-sessions-open-inflight.test.ts`、`tests/unit/core-kernel-conversation.test.ts`。
+
 ## 项目（工作区）排序
 
 项目顺序与「最近对话」时间解耦，事实源：`server/client-state.ts` 的 `remember(clientId, cwd, { promote })` 与 `web/src/project-order-settings.ts`。
@@ -81,21 +86,21 @@ React + Capacitor 手机客户端、Hub 账号隔离推送与设备切换见 [`m
 
 删除历史会话后同时刷新当前项目与记录所属项目的列表；所属项目从删除前捕获的运行对话或转录头确定，SSH 本机缓存路径还原为逻辑工作区 URI。列表失效会递增扫描代次并解除旧扫描的复用；失效前启动的扫描不能回写文件或列表缓存，其调用方沿用原项目与分页参数重读，避免旧 `sessions` 消息重新显示已删条目。扫描结束只清理自身仍持有的在途记录。验证：`tests/unit/native-cli-conversation.test.ts` 与 `tests/unit/session-cache-bounds.test.ts`。
 
-会话跑完一轮（`turn_end`）后按**该会话自己的 cwd** 补推一次会话列表（`scheduleSessionsPush`：首轮立刻推，600ms 内的后续轮次合并成一次尾部推送；客户端没请求过列表不推，会话销毁时清定时器）。内容变化只做缓存失效而不推送时，前端「运行中」分组会随着会话结束把那一行移走，左栏又没有新列表填进来——用户看到的是「对话跑完就消失了，点一下项目才回来」；若改成推迟到节流窗口结束再推，中间的空窗就是可见的闪烁。推送前先删掉该 cwd 的 `sessionInfosCache`，否则 TTL 30s 的旧列表会被原样推回去。验证：`tests/unit/session-list-refresh.test.ts`。
+会话跑完一轮后按**该会话自己的 cwd** 补推一次会话列表（`ClientTurnLifecycle.scheduleSessionsPush`：首轮立刻推，600ms 内的后续轮次合并成一次尾部推送；只推客户端已请求过的项目，运行时销毁时清定时器）。内容变化只做缓存失效而不推送时，前端「运行中」分组会随着会话结束把那一行移走，左栏又没有新列表填进来——用户看到的是「对话跑完就消失了，点一下项目才回来」；若改成推迟到节流窗口结束再推，中间的空窗就是可见的闪烁。当前内核在 `TurnRunner` 的 streaming 归位边界先启动刷新，再通知宿主推运行列表；连接期首推与前端 `list_sessions` 都会登记项目请求。验证：`tests/unit/session-list-refresh.test.ts`。
 
 置顶归属由**会话文件 header 的 `cwd`** 决定，不是由「当前在哪个项目里点的钉住」决定：`pinSession()` 先 `readCwdFromSessionHeader()` 再记账，预打开置顶会话前再用 `pinnedPathsOwnedBy()` 按归属过滤一次。在项目 A 的视图下钉住属于 B 的会话，记录落在 B 名下；历史上钉错项目的脏数据（`client-state.json` 里同一路径挂在两个 cwd 键下）也会被这层过滤拦住，不会把 B 的会话预打开进 A。验证：`tests/unit/pin-session-cwd.test.ts`。
 
 钉住 / 取消钉住后要按**会话自己的 cwd 推一次 `sessions` 摘要**：历史行上的 📌 来自摘要里的 `pinned`（`isSessionPinned()` 现算），`emitConversations()` 只刷新运行中与活动行、不动摘要——不推的话取消钉住后图标得等点一下项目重新拉列表才消失。`setConversationPinned()` 推 `conv.cwd`；`pinSession()` 在记账用的 `pinCwd` 与当前 `cwd` 不同时改推 `pushSessionsForCwd(pinCwd)`。验证：`tests/unit/pin-badge-refresh.test.ts`。项目的展开/收起状态持久化在 `pi-web-ui:lp-expanded-projects`：刷新时**完全按记录恢复**，只有「首次使用、没有任何记录」才展开当前项目，`currentCwd` 变化的 effect 在首帧不动作（否则收起来的项目一刷新又自动弹开），之后切换项目才自动展开。钉住的历史行在项目收起时仍然显示（`isPinnedRowVisible()`；刷新后一直是收起状态、从没展开过的项目也要挂载子节点，并且不受 `maxVisible` 截断），否则一收起项目它就从左栏消失，钉住等于没钉。历史行的右键菜单按**该行自己的 `pinned`** 判断显示「钉住」还是「取消钉住」：跨项目的历史行不在当前项目的 `sessions` 列表里，只查列表会永远显示「钉住」（点下去还会再钉一次）。验证：`tests/unit/pin-badge-refresh.test.ts` 与 `tests/unit/left-panel-actions.test.ts`（跨项目历史行用例）。
 
-侧栏子代理树从一级开始每层缩进 12px，有无子代理的行使用相同标题基线，层级仅通过缩进表达，不绘制连接线。折叠按钮使用细描边箭头并随深度同步右移；图标为 12×12px，独立点击区域为 18×24px，与标题保持 2px 间隔，提供悬停及键盘焦点反馈。运行中和其他客户端的对话树共用同一布局，按钮通过 `aria-expanded` 表达展开状态。层内样式与 `styles.css` 末尾结构复位规则保持一致，避免主题或选中态覆盖缩进。
+侧栏子代理树从一级开始每层缩进 12px，有无子代理的行使用相同标题基线；不绘制折叠箭头或连接线。有子代理的父行常显一个数量徽章，点击即可折叠/展开整棵子树，徽章在折叠后仍保留，并显示隐藏后代数量；后代存在运行中、待提问或错误时分别用绿、黄、红状态点提示。徽章支持鼠标、Enter 和空格操作，通过 `aria-expanded` 表达状态，折叠集合持久化在 `pi-web-ui:lp-collapse-subagents`。运行中、本地历史和“另一处”对话树共用同一布局。验证：`tests/unit/conv-groups.test.ts`、`tests/unit/left-panel-actions.test.ts` 与 `tests/unit/left-panel-open-conv-order.test.ts`。
 
 跨项目历史读取统一走 `pushSessionsForCwd`。UniversalSession（Claude/Codex）按请求项目读取存档并应用该项目的标题与分页限制，返回 `sessions.cwd` 和每行 `cwd`；读取不会切换当前工作区或覆盖活动对话列表。`use-session-list-requests.ts` 按项目跟踪回执，20 秒未返回时显示可重试状态；其他项目的回执不能结束本项目的加载。断线和引擎切换清理旧请求，重连后重新读取已展开项目，迟到的有效回执可恢复列表。验证见 `universal-session-list.test.ts`、`left-panel-session-loading.test.ts`。
 
 ## 工作树入口
 
-Git 工作树通过顶栏 `host:worktrees` 项目入口显示数量与未提交改动状态点，不再自动弹出或常驻警告横幅。入口参与统一布局及溢出菜单，点击切到 `worktrees` 页内视图；列表展示主仓库、当前工作树、完整分支名与路径，长文本换行。切换操作等待服务端 cwd/currentPath 确认后返回聊天，失败不提前退出；移除收在每项管理详情，确认后沿用非强制删除。
+Git 工作树通过顶栏 `host:worktrees` 项目入口显示数量与未提交改动状态点，不再自动弹出或常驻警告横幅。入口参与统一布局及溢出菜单，点击打开 `WorktreeModal` 浮层（`web/src/components/WorktreeBanner.tsx`）——**工作树不再是 `worktrees` 页内视图**：`view` 保持 `chat`，聊天区、输入框、抽屉都不动，浮层关掉即回到原样。开关单源在 `App` 的 `worktreeOpen`（入口 `onViewChange("worktrees")` 由 `use-workspace-navigation` 的 `handleViewChange` 翻成开/关），高亮走 `BarItem` 的 `worktreesOpen`。列表展示主仓库、当前工作树、完整分支名与路径，长文本换行。切换操作等 `pendingWorktreeSwitch` 拿到服务端 cwd/currentPath 确认后才关窗，失败不提前退出；移除收在每项管理详情，确认后沿用非强制删除。验证：`tests/unit/worktree-banner.test.ts`。
 
-`useWorktreeRefresh` 独立于详情页挂载，通过 `refresh_worktrees` 请求重新检测服务端事实：页面可见时每 30 秒一次，窗口重新聚焦或页面恢复可见时立即刷新；隐藏页面暂停检测。响应绑定发起时的项目 cwd，切项目后不得发布旧项目结果。不再使用旧横幅的 localStorage 忽略状态。
+`useWorktreeRefresh` 独立于浮层挂载，通过 `refresh_worktrees` 请求重新检测服务端事实：页面可见时每 30 秒一次，窗口重新聚焦或页面恢复可见时立即刷新；隐藏页面暂停检测；浮层每次打开也会立即刷新一次。响应绑定发起时的项目 cwd，切项目后不得发布旧项目结果。不再使用旧横幅的 localStorage 忽略状态。
 
 ## 对话协作工具兼容
 
@@ -122,6 +127,31 @@ pi 的 `schedule` 创建任务时单独持久化创建来源（稳定 SDK 会话
 - 主题零适配：折叠行与留白只用既有 class 家族（`.msg-*` / `.msg-collapsed`）和既有令牌，不新增主题变量——38 个主题（含改写 `.msg-*` 的 `aetheris` 等）一份都不用改。
 
 验证：`tests/unit/quiet-mode-fold.test.ts`（turn 边界、协作信封、错误与流式保留、多轮独立折叠、轮末活动并入、计数与偏好归一化）、`tests/unit/quiet-mode-toggle.test.ts`（顶栏条目登记 + 两处渲染点接线 + 翻转落盘）。
+
+## 底栏用量与上下文曲线
+
+**事实源**：`web/src/usage-series.ts`（差分 / 汇总 / 曲线口径，纯逻辑）、`web/src/usage-history.ts`（采样账本 + localStorage）、`web/src/components/UsagePanel.tsx`（面板）、`web/src/features/bar/BarStatusItems.tsx` 的 `BarCostItem`（入口）。样式在 `web/src/styles/statusbar.css` 的 `.usage-*`。
+
+- **入口**：底栏费用格的数字本身是按钮（`.bar-item-cost-btn`），点开与上下文格同风格的跟随面板（`useFloatingPanel` + 叠栈层级）。插件占用的 `/额度` 小尾巴仍是独立按钮，两者互斥：开一个就收起另一个。
+- **数据边界**：只统计**当前会话**，采样只住浏览器（`pi-web-ui:usage-history:v1`，每会话最多 240 条、最多 8 个会话，按最后采样时间淘汰），不上报服务端、不写服务端磁盘。刷新后续上同一会话的曲线，换会话各自一份。
+- **采样点**：`use-chat.ts` 每帧调 `recordUsageSample`，读数（费用 / 四类 token / 上下文）与上一条完全相同就直接返回，所以只有真的花钱或涨上下文时才落一条；流式期间**只有上下文在长**时按「至少隔 2s、至少动 256 token」节流，免得一场长回复把上限刷满、挤掉前面的回合。
+- **口径**：`total` 是会话累计（费用与 token 相加，上下文是水平值）；`delta` 按**引擎**分别做差分（切引擎换了一套计数器，跨引擎做差分会把新引擎的累计值读成负数；计数器回退按 0 而非负数），首条没有基线按 0。汇总表的 `total` 取该引擎最后一条读数，`delta` 取各点增量之和。
+- **展示**：汇总表按引擎给出费用与输入 / 输出 / 缓存读 / 上下文；曲线默认四条（费用、输入、输出、上下文），缓存读写可点开，每指标各自按自身峰值缩放（费用与 token 量级差几个数量级），悬停显示该点的真实值。多引擎时提供引擎筛选，只影响曲线焦点。
+
+验证：`tests/unit/usage-series.test.ts`（差分 / 多引擎聚合 / 汇总口径）、`tests/unit/usage-history.test.ts`（重复帧不重复记、上下文节流、跨刷新续上、坏数据、上限）、`tests/unit/usage-panel.test.ts`（面板渲染与增量 / 总量切换）。
+
+## 后台任务（`pi-background-tasks` 通知与底栏管理，issue #1061）
+
+**事实源**：正文/快照解析单源 `web/src/bg-task-notification.ts`（纯函数）、对话任务派生单源 `web/src/bg-task-registry.ts`（`collectBgTasks` / `BG_TOOL_NAMES`）、清除状态单源 `web/src/bg-task-state.ts`（`useBgTasks`，localStorage）、条目形状 `web/src/bg-task-entry.ts`；渲染接入 `web/src/components/BgTaskNotificationCard.tsx`（聊天卡）、`web/src/components/BgTasksModal.tsx`（底栏面板）；样式在 `web/src/styles.css` 的 `.bgn-*` 与 `web/src/styles/topbar.css` 的 `.bg-task-chat`。
+
+- **数据只从转录来**：任务状态变化时宿主落一条 `customType: "background-task-notification"` 的 custom 消息（`display: true`，正文给人/模型看，`details.job` 是同一时刻的 **`BgJobRow`**），并把任务快照写进 `bash({background:true})` / `bg_task` 的工具结果 `details.job` / `details.jobs`。宿主不扫 `<dataDir>/bg-tasks` 自己另算：这两样就是可回放的唯一事实源，刷新/重连/重开对话后任务列表原样回来。
+- **运行中 / 终态都要能管**：运行中的行有**停止**键（发 `kill_background_server` + `job:<id>` token，仅当条目带了 `taskId`）；终态的行有**清除**键（`forget`，只隐藏不杀进程）。通知不是 notice 帧就能了事 —— notice 不会进转录，面板看不见。
+- **正文永不裸露**：`Message.tsx` 对该 customType 走专属分支，渲染成「任务名 + id + 状态 + 输出文件」卡片；`<task-id>`/`<guidance>` 之类标签一个都不进 DOM（展开才显示 `summary`/`guidance` 原文）。解析失败（缺 `task-id` 等）时返回 `null`，原文照旧显示——宁可难看，不可假装看懂。
+- **状态词表单源**：`bg-task-list.ts` 的 `normalizeBgTaskStatus` 同时认列表里的 `done`/`error`/`stopped` 与快照里的 `completed`/`failed`/`killed`；认不出的状态不当任务。
+- **底栏口径**：`host:tasks` 徽标 = 常驻服务（`bgServers`）+ 运行中的插件任务 + **未清除**的终态任务。运行中永远可见；终态要用户显式清除（逐条 × 或「清除已结束」）才从列表与徽标消失，与插件终端的 `/bg-clear` 同语义。清除记录按对话存在 `pi-web-ui:bg-tasks-cleared:<conversationId>`（单对话上限 200 条），不进服务端设置、不进协议。
+- **后到者赢**：同一 `task-id` 后发生的证据覆盖先发生的（`bg_run` 的 running → 终态通知），所以运行中到终态的状态切换不需要任何额外状态机。
+
+验证：`tests/unit/bg-task-notification.test.ts`（正文解析 / 快照归一 / 派生与清除语义）、`tests/unit/bg-task-notification-card.test.ts`（卡片渲染且原始标签不漏到界面）、`tests/unit/bg-tasks-modal-chat.test.ts`（面板里的运行中/终态、逐条与批量清除、空态）。
 
 ## HTTP 请求（`web/src/api-client.ts` 单源）
 
@@ -191,3 +221,15 @@ pi 的 `schedule` 创建任务时单独持久化创建来源（稳定 SDK 会话
 - **滚动容器补偿**：`.messages` 带 `scrollbar-gutter: stable both-edges`，内容盒左右各被扣掉一条 gutter，所以它用 `padding-inline: max(0px, calc(var(--chat-inset) - var(--msgs-gutter)))`（外面那层 `max(0px, …)` 是防御：负 padding 会让整条声明失效、内容直接贴边）；`--msgs-gutter` 由 `web/src/scrollbar-gutter.ts` 维护——首帧前用与 `.messages` 同设置的探针给初值（必须 `overflow-y: auto` + `stable both-edges`，用 `overflow-y: scroll` 量到的是叠加层滚动条 0px，与实际占位宽度不符，这正是历史上「消息列比输入框窄 20px」的根因），`.messages` 挂载后改用真实元素实测并覆盖，窗口尺寸变化时再校一次。
 - **提问导航条让位**：`qn-rail` 钉在消息区右侧 14~38px，桌面（≥641px，rail 仅此时存在）恒定预留 `--chat-rail: 48px`，左右同时加 → 两列依旧等宽、左右边缘依旧对齐；主列够宽时（居中留白 > 48px）`max()` 取原值，宽屏观感不变。恒定预留而非「有 rail 才预留」是为了避免第一条消息发出、rail 出现时整列突然缩 28px。
 - **回归**：`tests/chat-column-align-test.mjs`（多视口 × 宽屏聊天列开关 × 手机，逐一比对 `.msg` / `.msg-text` / `.msg-collapsed` / `.retry-notice` / `.inputbox` / `.goalbar` / `.slash-menu` / `.dialog-inline` 的左右边缘与宽度，并断言 rail 不压消息列）。
+
+## 前端架构分层与功能边界
+
+前端代码按职责分层组织（详见 [`docs/proposals/frontend-architecture-optimization.md`](proposals/frontend-architecture-optimization.md)）：
+
+- **`web/src/app/`**：应用外壳与跨功能编排（`WorkspaceShell`、通知/TTS、附件协调、工作区导航、UI 槽位与插件宿主桥），`web/src/App.tsx` 只保留顶层装配。
+- **`web/src/state/`**：聊天状态单源（`chat-types`、`chat-state`、`session-cache`、分段 `chat-reducer-*` 与 `use-chat-controller`），`web/src/use-chat.ts` 作为兼容门面保持对外导出不变。
+- **`web/src/features/`**：按业务域垂直切片——`settings/`、`sidebar/`、`messages/`、`composer/`，各自封装领域模型、Hooks 与子组件；门面组件（`SettingsModal`、`LeftPanel`、`Message`、`ChatInput`）只保留对外 props 契约与顶层布局。
+- **`web/src/styles/`**：按领域拆分的子样式（`canvas.css`、`device-center.css`、`device-groups.css`、`file-preview.css`、`mcp.css`、`inspector.css`、`plugin-manager.css`、`installed-plugins.css`、`scm.css`、`scheduler.css`、`template.css`、`prompt.css`、`smart.css`、`engine.css`、`tpl.css`、`dsh.css`、`preset.css`、`skills.css`、`toolflow.css`、`providers.css`、`question-card.css`、`slash-menu.css`、`terminal.css`、`sidebar.css`、`settings.css`、`icon-editor.css`、`topbar.css`、`messages.css`、`composer.css`、`quick-ask.css`、`workspace.css`、`dialogs.css`、`browser.css`、`plugins-ui.css`、`sound.css`、`attachments.css`、`statusbar.css`、`plan-board.css`、`present.css`），统一通过 `web/src/styles.css` 顶部的 `@import "./styles/..." layer(base);` 显式入层，不破坏 `@layer guard, base, theme, drawer;` 层序。
+- **守卫**：
+  - `tests/unit/frontend-arch-guard.test.ts`：存量巨型文件行数棘轮（只许降、不许升）。
+  - `tests/unit/frontend-boundaries.test.ts`：冻结 `web -> server` 运行时导入 allowlist（禁新增、清陈旧），禁止 `features/` 与 `components/` 反向依赖 `app/` 或 `App.tsx`，并校验 `./styles/` 子样式必须带 `layer(...)`。

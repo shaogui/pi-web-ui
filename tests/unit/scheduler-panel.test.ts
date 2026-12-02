@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { CanvasGraphSummary, SchedulerTaskView } from "../../web/src/types";
+import type { CanvasGraphSummary, CanvasNode, SchedulerTaskView } from "../../web/src/types";
 import {
 	blankDraft,
+	canvasScheduleDraft,
 	canSaveDraft,
 	draftFromTask,
 	runOpenMessage,
@@ -39,6 +40,35 @@ function existingTask(overrides: Partial<SchedulerTaskView> = {}): SchedulerTask
 }
 
 describe("scheduler panel targets", () => {
+	it("prefills the reusable canvas editor from a cron anchor", () => {
+		const node: CanvasNode = {
+			id: "cron-node",
+			title: "Morning report",
+			role: "cron",
+			x: 0,
+			y: 0,
+			engine: "pi",
+			model: "",
+			cwd: "/reports",
+			useWorktree: false,
+			status: "idle",
+			instruction: "Prepare the report",
+			config: { cron: "0 9 * * *", triggerId: "trigger_1" },
+		};
+		const draft = canvasScheduleDraft("graph-1", node, "/fallback");
+		expect(draft).toMatchObject({
+			target: "canvas",
+			graphId: "graph-1",
+			name: "Morning report",
+			cwd: "/reports",
+			cron: "0 9 * * *",
+			preset: "custom",
+			prompt: "Prepare the report",
+		});
+		expect(taskInputFromDraft(draft)).toMatchObject({ target: "canvas", graphId: "graph-1", cwd: "/reports" });
+		expect(taskInputFromDraft(draft)).not.toHaveProperty("triggerId");
+	});
+
 	it("preserves canvas targets and graph IDs when editing existing tasks", () => {
 		const draft = draftFromTask(existingTask({ target: "canvas", graphId: "graph-1" }));
 		const input = taskInputFromDraft(draft);

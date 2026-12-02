@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { readThemeCss } from "../../server/themes.js";
+import { readStylesCss } from "./helpers/styles-css.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const STYLES_PATH = join(ROOT, "web", "src", "styles.css");
@@ -10,7 +11,7 @@ const THEMES_DIR = join(ROOT, "themes");
 
 describe("顶栏/底栏角标徽标对比度与样式防护", () => {
 	it("styles.css 中后台任务计数角标 (.bar-item-badge.bg-task-badge) 保持红色告警底与反色前景，不被通用 bar-item-badge 冲刷", () => {
-		const css = readFileSync(STYLES_PATH, "utf8");
+		const css = readStylesCss(STYLES_PATH);
 		expect(css).toMatch(
 			/\.bar-item-badge\.bg-task-badge\s*\{[^}]*background:\s*var\(--red\)[^}]*color:\s*var\(--on-red\)/,
 		);

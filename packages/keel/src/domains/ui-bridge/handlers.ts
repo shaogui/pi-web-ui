@@ -233,6 +233,7 @@ export function createUiBridgeHandlers(options: UiBridgeHandlersOptions): UiBrid
 			if (!target) return;
 			target.dialogs.cancelAll();
 			target.overlays.cancelAll();
+			target.dispose?.();
 		},
 	};
 }

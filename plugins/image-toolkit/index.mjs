@@ -1717,7 +1717,7 @@ export default {
 			const o = String(origin).toLowerCase();
 			if (o === "null") return false;
 			const allowed = new Set(cfg.allowedOrigins);
-			for (const s of String(process.env.PI_WEB_ALLOW_ORIGINS ?? "").split(",")) {
+			for (const s of String(process.env.KEEL_ALLOW_ORIGINS ?? "").split(",")) {
 				const v = s.trim().toLowerCase();
 				if (v) allowed.add(v);
 			}

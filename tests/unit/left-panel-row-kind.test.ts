@@ -116,6 +116,25 @@ describe("左栏行归属（rowKind）", () => {
 		expect(rowTitles(c)).toEqual(["对话标题"]);
 	});
 
+	it("open + 流式：同项目存在不同大小写/斜杠 cwd 的 history 对话时，流式对话不被覆盖", () => {
+		const c = mount(
+			[
+				{ ...baseConv, id: "c1", title: "运行中对话", cwd: "/w", rowKind: "open", isStreaming: true },
+				{
+					...baseConv,
+					id: "c2",
+					title: "另一引擎历史",
+					cwd: "/W/",
+					sessionId: "01a1aa87-f85a-73f5-895d-f444ccb37fb2",
+					sessionFile: undefined,
+					rowKind: "history",
+				},
+			],
+			[baseSession],
+		);
+		expect(rowTitles(c)).toEqual(["运行中对话"]);
+	});
+
 	it("缺省 rowKind：旧服务端退回启发式（已落盘的空闲对话不占活动行）", () => {
 		const c = mount([baseConv], [baseSession]);
 		expect(rowTitles(c)).toEqual(["历史标题"]);

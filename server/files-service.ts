@@ -42,6 +42,64 @@ export function desktopDirWire(homeWire: string): string {
 	return "";
 }
 
+export class DirectoryCreateError extends Error {
+	constructor(
+		readonly status: number,
+		message: string,
+	) {
+		super(message);
+		this.name = "DirectoryCreateError";
+	}
+}
+
+export async function createDirectoryStrict(
+	input: string,
+	cwd: string,
+	lang: ServerLang = "zh",
+): Promise<{ path: string; name: string }> {
+	const trimmed = input.trim();
+	if (!trimmed) {
+		throw new DirectoryCreateError(400, pick(lang, "路径为空", "Empty path", "files.path.empty"));
+	}
+	if (isRemoteWorkspaceUri(cwd) || isRemoteWorkspaceUri(trimmed)) {
+		const sshSvc = getGlobalRemoteSshService();
+		if (!sshSvc) {
+			throw new DirectoryCreateError(503, pick(lang, "远程 SSH 服务未初始化", "Remote SSH service not initialized"));
+		}
+		const uri = isRemoteWorkspaceUri(trimmed) ? trimmed : cwd;
+		const parsed = parseRemoteWorkspaceUri(uri);
+		if (!parsed) {
+			throw new DirectoryCreateError(400, pick(lang, "无效的远程工作区 URI", "Invalid remote workspace URI"));
+		}
+		const targetAbs = isRemoteWorkspaceUri(trimmed)
+			? parsed.remotePath
+			: trimmed.startsWith("/")
+				? posix.normalize(trimmed)
+				: posix.resolve(parsed.remotePath, trimmed);
+		await sshSvc.sftpMkdirRecursive(uri, targetAbs);
+		const name = targetAbs.split("/").filter(Boolean).pop() ?? targetAbs;
+		return { path: isRemoteWorkspaceUri(trimmed) ? uri : targetAbs, name };
+	}
+
+	const fs = await import("node:fs/promises");
+	const home = homedir();
+	let expanded = trimmed;
+	if (expanded === "~" || expanded === "~\\") {
+		expanded = home;
+	} else if (expanded.startsWith("~/") || expanded.startsWith("~\\")) {
+		expanded = home + sep + expanded.slice(2);
+	} else if (!isAbsolute(expanded)) {
+		expanded = resolve(cwd || home, expanded);
+	}
+	const abs = resolve(expanded);
+	if (existsSync(abs)) {
+		throw new DirectoryCreateError(409, pick(lang, `文件夹已存在：${abs}`, `Folder already exists: ${abs}`));
+	}
+	await fs.mkdir(abs, { recursive: true });
+	const name = abs.split(/[\\/]/).filter(Boolean).pop() ?? abs;
+	return { path: abs, name };
+}
+
 export function isAbsoluteWirePath(p: string): boolean {
 	if (p === MACHINE_ROOT || p.startsWith("/") || p.startsWith("\\\\")) return true;
 	return IS_WIN32 && /^[A-Za-z]:/.test(p);
@@ -111,10 +169,14 @@ function ignoredEntries(): Set<string> {
 	return IS_WIN32 ? IGNORED_ENTRIES_WIN : IGNORED_ENTRIES;
 }
 
+function isOutsideRelative(rawRel: string): boolean {
+	return rawRel === ".." || rawRel.startsWith(`..${sep}`) || isAbsolute(rawRel);
+}
+
 export function workspacePath(root: string, raw: string): { abs: string; rel: string } | null {
 	const abs = resolve(root, raw);
 	const rawRel = relative(root, abs);
-	if (rawRel.startsWith("..") || rawRel.includes(`${sep}..`) || isAbsolute(rawRel)) return null;
+	if (isOutsideRelative(rawRel)) return null;
 	return { abs, rel: rawRel.split(sep).join("/") };
 }
 
@@ -283,6 +345,7 @@ export class FilesService {
 		}
 
 		if (raw === MACHINE_ROOT || raw === MACHINE_ROOT + "/") {
+			this.unwatchDir();
 			const entries = await this.machineRootEntries();
 			this.host.emit({
 				type: "files",
@@ -296,6 +359,7 @@ export class FilesService {
 		}
 
 		if (isAbsoluteWirePath(raw)) {
+			this.unwatchDir();
 			const wire = normWirePath(raw);
 			const abs = wireToAbs(wire);
 			const { entries, truncated, error, errorCode } = await readDirForUI(abs, wire);
@@ -319,7 +383,7 @@ export class FilesService {
 			} catch {}
 		}
 		const rawRel = relative(root, target);
-		if (rawRel.startsWith("..") || rawRel.includes(`${sep}..`)) {
+		if (isOutsideRelative(rawRel)) {
 			this.host.emit({
 				type: "notice",
 				level: "warning",
@@ -367,18 +431,26 @@ export class FilesService {
 			return;
 		}
 		const root = resolve(activeCwd);
-		const normScope = (scope ?? "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
+		const normScope =
+			(scope ?? "").trim().replace(/\\/g, "/").replace(/\/+$/, "") || (scope?.trim() === "/" ? "/" : "");
 		let walkAbs = root;
 		let walkRel = "";
 		if (normScope !== "" && normScope !== "@root") {
-			const scopeAbs = resolve(root, normScope);
-			const rawRel = relative(root, scopeAbs);
-			if (rawRel !== ".." && !rawRel.startsWith(`..${sep}`) && !rawRel.includes(`${sep}..`)) {
-				walkAbs = scopeAbs;
-				walkRel = rawRel.split(sep).join("/");
+			if (isAbsoluteWirePath(normScope)) {
+				const wire = normWirePath(normScope);
+				walkAbs = wireToAbs(wire);
+				walkRel = wire;
+			} else {
+				const scopeAbs = resolve(root, normScope);
+				const rawRel = relative(root, scopeAbs);
+				if (!isOutsideRelative(rawRel)) {
+					walkAbs = scopeAbs;
+					walkRel = rawRel.split(sep).join("/");
+				}
 			}
 		}
-		const inScope = (p: string) => walkRel === "" || p === walkRel || p.startsWith(`${walkRel}/`);
+		const inScope = (p: string) =>
+			walkRel === "" || p === walkRel || (walkRel === "/" ? p.startsWith("/") : p.startsWith(`${walkRel}/`));
 		const ignored = ignoredEntries();
 		const MAX_RESULTS = 50;
 		const MAX_VISITED = 20000;
@@ -451,7 +523,7 @@ export class FilesService {
 					break;
 				}
 				if (ignored.has(d.name)) continue;
-				const childRel = rel ? `${rel}/${d.name}` : d.name;
+				const childRel = rel === "/" ? `/${d.name}` : rel ? `${rel}/${d.name}` : d.name;
 				let isDir = d.isDirectory();
 				if (d.isSymbolicLink()) {
 					try {
@@ -521,7 +593,7 @@ export class FilesService {
 				} else {
 					const { resolve, relative } = await import("node:path");
 					const rel = relative(resolve(cwd), resolve(cwd, arg.path));
-					if (rel.startsWith("..") || rel === "")
+					if (isOutsideRelative(rel) || rel === "")
 						throw new Error(
 							pick(this.lang(), "路径超出工作区", "Path is outside the workspace", "files.path.outside.workspace"),
 						);
@@ -830,6 +902,10 @@ export class FilesService {
 			await this.writeRemoteFile(root, relPath, text);
 			return;
 		}
+		const emitFail = (textMsg: string, textEn: string, level: "warning" | "error" = "error") => {
+			this.host.emit({ type: "notice", level, text: textMsg, textEn });
+			this.host.emit({ type: "file_write_result", path: relPath, ok: false, error: textEn });
+		};
 		try {
 			const absWire = isAbsoluteWirePath(relPath);
 			let abs: string;
@@ -840,34 +916,19 @@ export class FilesService {
 			} else {
 				const w = workspacePath(resolve(root), relPath);
 				if (!w) {
-					this.host.emit({
-						type: "notice",
-						level: "warning",
-						text: `路径超出工作区：${relPath}`,
-						textEn: `Path is outside the workspace: ${relPath}`,
-					});
+					emitFail(`路径超出工作区：${relPath}`, `Path is outside the workspace: ${relPath}`, "warning");
 					return;
 				}
 				abs = w.abs;
 				rel = w.rel;
 			}
 			if (Buffer.byteLength(text, "utf8") > 2 * 1024 * 1024) {
-				this.host.emit({
-					type: "notice",
-					level: "warning",
-					text: "文件内容过大，无法保存（上限 2MB）",
-					textEn: "File too large to save (2MB max)",
-				});
+				emitFail("文件内容过大，无法保存（上限 2MB）", "File too large to save (2MB max)", "warning");
 				return;
 			}
 			const stat = statSync(abs);
 			if (!stat.isFile()) {
-				this.host.emit({
-					type: "notice",
-					level: "warning",
-					text: `不是文件：${relPath}`,
-					textEn: `Not a file: ${relPath}`,
-				});
+				emitFail(`不是文件：${relPath}`, `Not a file: ${relPath}`, "warning");
 				return;
 			}
 			await saveFilePreservingMetadata(abs, text);
@@ -877,14 +938,10 @@ export class FilesService {
 				text: `已保存：${rel}`,
 				textEn: `Saved: ${rel}`,
 			});
+			this.host.emit({ type: "file_write_result", path: relPath, ok: true });
 			await this.readFile(rel);
 		} catch (err) {
-			this.host.emit({
-				type: "notice",
-				level: "error",
-				text: `保存文件失败：${(err as Error).message}`,
-				textEn: `Failed to save file: ${(err as Error).message}`,
-			});
+			emitFail(`保存文件失败：${(err as Error).message}`, `Failed to save file: ${(err as Error).message}`, "error");
 		}
 	}
 
@@ -924,7 +981,7 @@ export class FilesService {
 				uploadRel = abs.split(sep).join("/");
 			} else {
 				const rawRel = relative(root, abs);
-				if (rawRel.startsWith("..") || rawRel.includes(`${sep}..`)) {
+				if (isOutsideRelative(rawRel)) {
 					emitErr(`文件名不合法：${name}`, `Invalid file name: ${name}`);
 					return;
 				}
@@ -1745,26 +1802,20 @@ export class FilesService {
 	}
 
 	private async writeRemoteFile(rawCwd: string, relPath: string, text: string): Promise<void> {
+		const emitFail = (textMsg: string, textEn: string, level: "warning" | "error" = "error") => {
+			this.host.emit({ type: "notice", level, text: textMsg, textEn });
+			this.host.emit({ type: "file_write_result", path: relPath, ok: false, error: textEn });
+		};
 		try {
 			const sshSvc = getGlobalRemoteSshService();
 			if (!sshSvc) throw new Error("Remote SSH service not initialized");
 			const t = this.resolveRemoteTarget(rawCwd, relPath);
 			if (!t) {
-				this.host.emit({
-					type: "notice",
-					level: "warning",
-					text: `路径超出工作区：${relPath}`,
-					textEn: `Path is outside the workspace: ${relPath}`,
-				});
+				emitFail(`路径超出工作区：${relPath}`, `Path is outside the workspace: ${relPath}`, "warning");
 				return;
 			}
 			if (Buffer.byteLength(text, "utf8") > 2 * 1024 * 1024) {
-				this.host.emit({
-					type: "notice",
-					level: "warning",
-					text: "文件内容过大，无法保存（上限 2MB）",
-					textEn: "File too large to save (2MB max)",
-				});
+				emitFail("文件内容过大，无法保存（上限 2MB）", "File too large to save (2MB max)", "warning");
 				return;
 			}
 			const info = await sshSvc.sftpStat(rawCwd, t.abs);
@@ -1777,14 +1828,14 @@ export class FilesService {
 				text: `已保存：${t.rel}`,
 				textEn: `Saved: ${t.rel}`,
 			});
+			this.host.emit({ type: "file_write_result", path: relPath, ok: true });
 			await this.readRemoteFile(rawCwd, t.rel);
 		} catch (err) {
-			this.host.emit({
-				type: "notice",
-				level: "error",
-				text: `保存远程文件失败：${(err as Error).message}`,
-				textEn: `Failed to save remote file: ${(err as Error).message}`,
-			});
+			emitFail(
+				`保存远程文件失败：${(err as Error).message}`,
+				`Failed to save remote file: ${(err as Error).message}`,
+				"error",
+			);
 		}
 	}
 

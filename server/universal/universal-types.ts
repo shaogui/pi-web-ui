@@ -20,9 +20,12 @@ export interface UniversalConversationStats {
 
 export interface UniversalConversation {
 	engine?: string;
+	cwd?: string;
 	id: string;
 	title: string;
 	driverSessionId?: string;
+	/** True after rollback or fallback fork: next turn rebuilds context from local messages into a fresh engine session. */
+	pendingContextRebuild?: boolean;
 	createdAt: number;
 	turnTiming?: { startedAt: number; finishedAt?: number } | null;
 	updatedAt: number;
@@ -43,6 +46,10 @@ export interface UniversalConversation {
 	subagentModel?: string;
 	subagentHandoffTo?: string[];
 	subagentHandoffFrom?: string[];
+	/** True for a native (engine-side) subagent session: view only, never prompted by the client. */
+	subagentReadOnly?: boolean;
+	/** The engine could no longer observe a live child (ACP `state: unknown`). */
+	subagentUnknown?: boolean;
 }
 
 export interface ActiveTurnState {

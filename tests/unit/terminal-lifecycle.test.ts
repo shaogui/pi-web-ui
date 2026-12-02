@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -60,7 +60,7 @@ describe("terminal attachment and ownership", () => {
 		expect(manager.list()[0]).toMatchObject({ ownerKind: "conversation", agentBash: false });
 	});
 	it("refreshes new-spawn project boundary without changing existing terminal ownership", () => {
-		const root = mkdtempSync(join(tmpdir(), "pi-terminal-root-"));
+		const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-terminal-root-")));
 		const first = join(root, "a"),
 			second = join(root, "b");
 		mkdirSync(first);

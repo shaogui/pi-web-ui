@@ -12,7 +12,7 @@ export interface VisionModelRef {
 	label: string;
 }
 
-const TRANSCRIBE_TIMEOUT_MS = Number(process.env.PI_WEB_VISION_TIMEOUT_MS ?? 90_000);
+const TRANSCRIBE_TIMEOUT_MS = Number(process.env.KEEL_VISION_TIMEOUT_MS ?? 90_000);
 const MAX_TRANSCRIBE_TOKENS = 4000;
 
 export function findVisionModels(runtime: ModelRuntime): VisionModelRef[] {

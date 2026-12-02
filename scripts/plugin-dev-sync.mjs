@@ -15,8 +15,8 @@
  *   node scripts/plugin-dev-sync.mjs bili-scroll --no-copy    # 目录已用 npm run plugins:link 链接时
  *
  * 选项：
- *   --port <n>      宿主端口（默认 $PI_WEB_PORT ?? 8787）
- *   --data-dir <p>  数据目录（默认 $PI_WEB_DATA_DIR ?? ~/.pi-web）
+ *   --port <n>      宿主端口（默认 $KEEL_PORT ?? 8787）
+ *   --data-dir <p>  数据目录（默认 $KEEL_DATA_DIR ?? ~/.pi-web）
  *   --once          只同步并重载一次
  *   --no-copy       只触发重载，不复制文件
  *   --no-reload     只复制文件，不触发重载
@@ -55,8 +55,8 @@ const EXCLUDED = (rel) => SKIP.some((re) => re.test(rel));
 function parseArgs(argv) {
 	const opts = {
 		id: "",
-		port: Number(process.env.PI_WEB_PORT) || 8787,
-		dataDir: process.env.PI_WEB_DATA_DIR || join(homedir(), ".pi-web"),
+		port: Number(process.env.KEEL_PORT) || 8787,
+		dataDir: process.env.KEEL_DATA_DIR || join(homedir(), ".pi-web"),
 		once: false,
 		copy: true,
 		reload: true,
@@ -261,7 +261,7 @@ async function reloadHost(opts) {
 		status = await controlStatus(opts);
 	} catch (err) {
 		log(`✗ 连不上宿主控制管道（${controlPath(opts)}）：${err.message}`);
-		log("  宿主没在跑，或用 --port 指定实际端口（PI_WEB_PORT）");
+		log("  宿主没在跑，或用 --port 指定实际端口（KEEL_PORT）");
 		return false;
 	}
 	if (!status?.authToken) {

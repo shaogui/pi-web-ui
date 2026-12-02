@@ -10,6 +10,162 @@
 
 ## [Unreleased]
 
+暂无未发布内容。
+
+## [0.128.0] - 2026-12-01
+
+### Added
+
+- **ACP 通用连接层 + Claude / Codex ACP 驱动**：把 agy 那套 ACP 实现抽成通用层（`server/universal/acp/`：驱动基类、连接、启动器、协议助手、模型重写代理），agy 驱动瘦身成薄壳，三个引擎共用同一份连接/启动/协议/模型改写逻辑；新增 `claude`、`codex` 的 ACP 驱动（codex 走 app-server），`claude` / `codex` 驱动不再各写一套历史与流式解析。新增 `acp-layer`、`claude-codex-acp-drivers`、`acp-auto-install`、`universal-history-ops` 单测。
+- **画布事件触发（webhook / watch / poll）**：新增触发器存储（`<dataDir>/canvas/triggers.json`，版本化存储，认不出就拒写）、轮询执行者与唯一运行入口 `canvas-triggers.ts`；`GET|POST /api/canvas/hooks/:triggerId` 只处理精确路径并在全局口令闸门之前自验 token，body 上限 64 KiB、`Idempotency-Key` 优先否则按载荷指纹去重；watch 只扫本机目录、不跟随符号链接、首次建基线后按路径/大小/mtime 或内容哈希去重；poll 支持 HTTP 状态、HTTP JSON、文件存在、文件大小，只在上升沿触发；按图 FIFO（上限 32）执行，支持 queue / drop / latest 合并策略与有界退避，超次数自动停用。工具栏与 `cron` / `webhook` 锚点节点可打开触发器面板（新增 `TriggersPanel`），`cron` / `webhook` 从「假装能跑的角色」改成只直通事件输入的锚点。
+- **画布语音节点与媒体产物**：`speech` 确定性节点分 `stt` / `tts` 两模式；STT 走新增的宿主注册表 `server/stt-service.ts`（`voice-input` 激活时注册本机与远端引擎，远端沿用插件的 OpenAI 兼容基址/密钥/模型 ID），TTS 复用 `ttsService.synthesize()`，不新建合成队列或凭据目录；音频产物落到 `<dataDir>/canvas/media/<graphId>/<runId>/`，`CanvasArtifact.media` 记路径/MIME/字节数/SHA-256，浏览器只能走认证后的 `/api/canvas/media/:graphId/:runId/:file` 下载；节点抽屉里可预览音频，插件缺失或端点不兼容时明确失败而不是静默换引擎。
+- **终端底栏可停靠**：终端抽屉支持停靠左 / 下 / 右三向并记住位置，标签可拖拽重排，关闭仍在运行的终端需确认（`TerminalDockControls`、`terminal-dock.ts`、`terminal-tabs.ts`、`drawer.css`）。
+- **工具桥设置页**：新增 `ToolBridgeSettings` 与 `server/tool-bridge-host.ts` / `tool-bridge-inventory.ts` / `tool-bridge-settings.ts`，按宿主工具、插件工具、原生工具三档列出并逐个开关，标明来源与外部 MCP 由各家 CLI 自管。
+- **各引擎底座的问卷桥接**：通用引擎（含 DSH）现在与内置引擎同一套问卷链路——`questionnaireEnabled` 关闭时直接回退、`questionTimeoutSeconds` 超时、队列以 `question_queue` 帧下发并按对话归属，`QuestionDialog` 复用底部输入框的文本与附件能力。
+- **CLI 生命周期短命令**：新增 `keel status` / `stop` / `restart` / `upgrade`（`keel update` 为兼容别名），`upgrade` 的版本解析固定请求官方 registry（不把镜像 `latest` 当权威），下载按已配置 registry、npmmirror、腾讯云、华为云、官方依次回退，装的是解析出的具体版本而不是镜像可能过期的 `latest`；`--dry-run` 只打印版本与下载计划，执行前要求当前目录含 `package.json`，旧包占用重叠别名时提示先卸载。
+
+### Changed
+
+- **主命令改为 `keel`**：`pwu`、`piwebui`、`pi-web-ui` 降为兼容别名，子命令与选项完全通用；`server start` 与一级 `stop` / `restart` / `status` 并存，现有脚本不用改。
+- **工具装配守卫改成扫真实挂载点**：`tool-registration` 不再比对一张手写对照表（旧版 14 个死工具也能全绿），而是要求每个工具工厂在真实挂载点被调用，缺口只能进 `NOT_MOUNTED` 棘轮表（只许变短）并说明原因；`defaultOn` 的工具在标准引擎里必须真有挂载点。
+- **删除同名死工具 `conversation_read`**：与 `conversation` 同名且从没挂载过，工具本体 840 行、合并器与测试一起删除，`READ_ONLY_CONVERSATION_ACTIONS` 从 6 个虚名收回 3 个真实 action。
+- **内置插件版本**：`quota-watch` 0.5.6（OpenCode 改查 Go 用量端点，凭据读取跟随 `PI_CODING_AGENT_DIR`）、`tts` 1.5.4 与 `voice-input` 0.5.0 设为 `alwaysOn` 常驻。
+- 全量 prettier 格式化（无行为变化）。
+
+### Fixed
+
+- **一批工具「定义在、开关在、AI 看不见」（#1050 #1051）**：子代理宿主那 10 个恒拒绝的桩全部换成真实实现（完成结算与证据对账、账本查询与重派、跨对话咨询/答复/升级、过户、结算退役），桩机制本身删掉——宿主没给的能力整条成员缺席，叶子工具的守卫第一次真正生效；`schedule` / `skill` / `present_files` / `browser_script` / `browser_design` / `claim_files` / `canvas` / `compact_context` / `plan_update` 通过宿主工具端口重新挂上（非标准引擎桥接一律 `delivery: "panel"`，不谎报能唤醒本对话；`compact_context` 只排队、登记即关压缩门，失败必清门）。
+- **剩下 5 个工具接回（#1058）**：`worktree` / `sandbox` / `mcp_manage` / `phone` / `memory` 因非 `defaultOn` 没被交叉扫描抓到——补 `HostToolPorts` 端口与 `buildKeelHostTools` 挂载面，sandbox 宿主收窄成结构化接口并与工具共用同一份 `piSandboxManager`，`mcp_manage` 走工厂（pi 用 `McpProjectRuntimeRegistry`，DSH 用自己的 mcpProjects，Claude/Codex 由各自 CLI 管），universal/dsh 补 `phoneCall` 发起端，Bot 执行面在有 `memoryRoot` 时交出 `memory` 并挂写入配额。
+- **子代理显式模型解析失败不再静默降级（#1060）**：恢复 0.122 语义——`spec.model` 或模板显式指定的模型解析不到时直接报错（缺 `provider/` 前缀、模型不存在、`setModel` 失败分别给不同文案），只有继承来的默认模型才保留 warning + 跟随主对话；新增 4 条单测覆盖三种失败与非退化路径。
+
+<!-- auto-i18n:start -->
+
+### i18n
+
+- 前端新增 key（114）：`termDockPosition`、`termDockLeft`、`termDockBottom`、`termDockRight`、`termDockDragTip`、`termTabDragTip`、`termCloseRunningConfirm`、`toolBridgeTitle`、`toolBridgeDesc`、`toolBridgeMasterDesc`、`toolBridgeHostTools`、`toolBridgePluginTools`、`toolBridgeNativeTools`、`toolBridgeSourceHost`、`toolBridgeSourcePlugin`、`toolBridgeSourceNative`、`toolBridgeNativeState`、`toolBridgeEnabledCount`、`toolBridgeEmpty`、`toolBridgeNoMatches`、`toolBridgeUnsupported`、`toolBridgeExternalMcpNote`、`canvas.toolbar.triggers`、`canvas.toolbar.triggersHint`、`canvas.metadata.field.triggerId.label`、`canvas.metadata.field.triggerId.placeholder`、`canvas.metadata.field.triggerId.hint`、`canvas.metadata.role.speech.label`、`canvas.metadata.role.speech.blurb`、`canvas.metadata.field.speech.mode.label`、`canvas.metadata.field.speech.mode.option0`、`canvas.metadata.field.speech.mode.option1`、`canvas.metadata.field.speech.provider.label`、`canvas.metadata.field.speech.provider.placeholder`、`canvas.metadata.field.speech.model.label`、`canvas.metadata.field.speech.model.placeholder`、`canvas.metadata.field.speech.lang.label`、`canvas.metadata.field.speech.lang.placeholder`、`canvas.metadata.field.speech.inputPath.label`、`canvas.metadata.field.speech.inputPath.placeholder`、`canvas.metadata.field.speech.inputPath.hint`、`canvas.metadata.field.speech.voice.label`、`canvas.metadata.field.speech.voice.placeholder`、`canvas.metadata.field.speech.rate.label`、`canvas.metadata.field.speech.format.label`、`canvas.metadata.field.speech.format.option0`、`canvas.metadata.io.speech.input`、`canvas.metadata.io.speech.output`、`canvas.metadata.io.speech.usage`、`canvas.nodeDrawer.audioArtifact`、`canvas.nodeDrawer.audioUnavailable`、`canvas.nodeDrawer.manageTriggers`、`canvas.nodeDrawer.manageSchedule`、`canvas.triggers.title`、`canvas.triggers.description`、`canvas.triggers.new`、`canvas.triggers.refresh`、`canvas.triggers.empty`、`canvas.triggers.kindLabel`、`canvas.triggers.kind.webhook`、`canvas.triggers.kind.watch`、`canvas.triggers.kind.poll`、`canvas.triggers.cwd`、`canvas.triggers.absolutePathHint`、`canvas.triggers.checkEverySec`、`canvas.triggers.minGapMs`、`canvas.triggers.coalesce`、`canvas.triggers.coalesceQueue`、`canvas.triggers.coalesceDrop`、`canvas.triggers.coalesceLatest`、`canvas.triggers.method`、`canvas.triggers.maxBodyBytes`、`canvas.triggers.webhookHint`、`canvas.triggers.watchDir`、`canvas.triggers.pattern`、`canvas.triggers.stableMs`、`canvas.triggers.recursive`、`canvas.triggers.contentHash`、`canvas.triggers.watchHint`、`canvas.triggers.probe`、`canvas.triggers.probeHttpStatus`、`canvas.triggers.probeHttpJson`、`canvas.triggers.probeFileExists`、`canvas.triggers.probeFileSize`、`canvas.triggers.url`、`canvas.triggers.filePath`、`canvas.triggers.expect`、`canvas.triggers.pollHint`、`canvas.triggers.tokenReady`、`canvas.triggers.tokenRegenerated`、`canvas.triggers.saved`、`canvas.triggers.deleted`、`canvas.triggers.updated`、`canvas.triggers.runDuplicate`、`canvas.triggers.runQueued`、`canvas.triggers.runStarted`、`canvas.triggers.failed`、`canvas.triggers.timeout`、`canvas.triggers.fired`、`canvas.triggers.skipped`、`canvas.triggers.lastCheck`、`canvas.triggers.lastFire`、`canvas.triggers.boundNode`、`canvas.triggers.notBound`、`canvas.triggers.bind`、`canvas.triggers.history`、`canvas.triggers.regenerate`、`canvas.triggers.deleteConfirm`、`canvas.triggers.anchorHint`、`canvas.triggers.tokenTitle`、`canvas.triggers.tokenOnce`、`canvas.runtime.action.speechStarted`、`canvas.runtime.action.speechCompleted`、`canvas.runtime.error.invalidRunInput`
+- 前端中文变更（12）：`termEmptySub`、`termDrawerResizeTip`、`internalMcpEnabledDesc`、`canvas.metadata.role.cron.blurb`、`canvas.metadata.role.webhook.blurb`、`canvas.metadata.field.cron.cron.hint`、`canvas.metadata.field.webhook.method.hint`、`canvas.metadata.io.cron.output`、`canvas.metadata.io.cron.usage`、`canvas.metadata.io.webhook.output`、`canvas.metadata.io.webhook.usage`、`canvas.metadata.capability.descriptionOnly`
+- 前端英文变更（11）：`termEmptySub`、`internalMcpEnabledDesc`、`canvas.metadata.role.cron.blurb`、`canvas.metadata.role.webhook.blurb`、`canvas.metadata.field.cron.cron.hint`、`canvas.metadata.field.webhook.method.hint`、`canvas.metadata.io.cron.output`、`canvas.metadata.io.cron.usage`、`canvas.metadata.io.webhook.output`、`canvas.metadata.io.webhook.usage`、`canvas.metadata.capability.descriptionOnly`
+- 服务端删除 key（28）：`convread.read.query.head`、`convread.read.chat.note`、`convread.list.bad.scope`、`convread.list.bad.kind`、`convread.list.running.more`、`convread.list.history.more`、`convread.list.head.running`、`convread.list.head.history`、`convread.list.head.all`、`convread.read.bad.view`、`convread.read.bad.args`、`convread.read.id.not.found`、`convread.read.query.empty`、`convread.read.path.not.found`、`convread.files.empty`、`convread.files.more`、`convread.files.head`、`convread.files.claims`、`convread.status.head`、`convread.status.last.tool`、`convread.status.no.tool`、`convread.status.last.say`、`convread.status.no.say`、`convread.status.touched`、`convread.status.touched.none`、`convread.status.waiting`、`convread.status.claims`、`convread.bad.action`
+
+<!-- auto-i18n:end -->
+
+## [0.127.1] - 2026-11-30
+
+### Fixed
+
+- **扩展注册的 provider 可选可用（#1039）**：`modelPusher.getModel()` 现在与模型列表同源——先问会话级 runtime（扩展 `registerProvider()` 注册的 provider 只活在那一份里），拿不到才回退进程级。之前是「面板里看得见、一选就报『模型不存在』」，子代理指定这类模型时也会静默跑在父会话模型上。解析失败文案改为「模型不存在或供应商未注册」，子代理降级 warning 同步这一口径。
+- **一条对话不再裂成多条（#1040）**：同一份转录只允许一个持有者。`ConversationRegistry.add()` 遇到「该文件已被一条活着的对话持有」直接 fail-closed，不再静默摘掉旧对话的 `sessionFile` 留一行空壳 + 一行顶着默认标题的副本；打开路径按转录记在飞表，查空到读 header 的窗口里第二个请求等第一个落定再复用；`onSessionFile` 换主人时发 warning；连接期恢复最近会话 / 预开钉住会话先查持有者。
+- **DSH 引擎的 MCP / 插件工具在界面上可见**：DSH 状态帧以前硬编码 `tools: []`，于是「MCP 工具已注入」永远看不到。现在注入清单只有一份（内置 bridged + 插件/MCP 合并），`tools/sync` 发出去的 defs 与状态帧同源，注入完成后立刻刷新一帧；`internalMcpEnabled` 关闭时同步清空。
+- **子代理完成通知不再静默丢（#1043）**：投递失败以前被 `.catch(() => {})` 吞掉，账本却先写了 `notifiedAt`。现在先补写账本、真送进去才记 `notifiedAt`，失败记 `notifyError`/`notifyAttempts` 并发 warning；60 秒熔断从「直接丢弃」改成「顺延到窗口末再投」，顺延期间的新完成合并成一批。
+- **「正在压缩上下文」横幅恢复（#1042）**：SDK 的 `compaction_start`/`compaction_end` 重新接上——手动 `/compact`、软上限自动压缩（threshold）与 overflow 压缩都会在状态帧带上 `compaction { reason, startedAt }`，前端那套横幅/秒数重新跑起来；压缩中断的 sidecar 也重新接线（进程中途被杀，重启打开会提示「上次压缩被中断」）。
+- **重连后左栏不再永久「暂无历史会话」（#1041）**：新增握手世代（`connectionEpoch`），每次成功握手 +1；重连后展开中的项目会自动重发 `list_sessions`（旧的在飞请求不再占位），不必再按 F5。
+
+## [0.127.0] - 2026-11-29
+
+### Added
+
+- **跨引擎会话生命周期统一与模型自动发现（`cli-model-discovery`）**：统一各引擎的会话列表、搜索、过户与项目级清理逻辑；新增 `CliModelDiscoveryStore` 持久化模型能力发现与手动覆盖（思考强度、上下文窗口等），并在 `quota-watch` 插件中新增 Antigravity（`agy`）配额来源。
+- **问卷与主输入框桥接（`question-composer-bridge`）**：提问卡片复用底部 `ChatInput` 的文本与附件输入能力。
+
+### Changed
+
+- **设置弹窗拆分与前端架构守卫**：拆分 `SettingsModal` 各标签页为独立模块并引入 `frontend-arch-guard` 体积棘轮守卫；优化 `DirectoryBrowser` 新建目录流程（调用 `/api/fs/mkdir` 创建并高亮定位）；`plugins/mermaid` 升级至 `1.0.4`，`plugins/run-trace` 升级至 `0.1.8`。
+- **模型上下文窗口真实性校验**：`UniversalSession` 不再为未知模型伪造默认 200k 上下文窗口，未发现时显式标记为 `unknown`。
+
+### Fixed
+
+- **文件管理、macOS 软链路径校验与多引擎修复（#1036）**：修复 `AgyDriver` 制表符分隔的模型列表解析、macOS 软链路径归属判定、文件归档/管理边界以及 DSH 沙盒会话切换的校验顺序。
+
+<!-- auto-i18n:start -->
+
+### i18n
+
+- 前端删除 key（4）：`modelQuestionCustom`、`modelQuestionOther`、`optionPreview`、`toolFlowAllOff`
+
+<!-- auto-i18n:end -->
+
+## [0.126.0] - 2026-11-28
+
+### Added
+
+- **多引擎设置工具同步与内部 MCP 桥接开关（`internalMcpEnabled`）**：Claude / Codex / Pi Durable / DSH 引擎统一支持从设置中启用或禁用宿主工具与插件工具，并支持开关内部 MCP 桥接（`pi_host`）。
+- **全局智能体指令文件管理（#1028）**：支持在设置中查看、原子化编辑与自定义管理全局智能体指令文件。
+- **项目级会话批量删除与重命名**：左栏项目右键菜单支持重命名项目与清空该项目下全部历史会话。
+- **VS Code 编辑器路径守卫与图片预览工具栏**：新增路径越界拦截及 10MB 上限的图片预览工具栏。
+
+### Changed
+
+- **默认数据目录统一与停靠终端/提问弹窗优化**：通过 `shared/data-dir.ts` 统一默认数据目录并兼容旧 `.pi-web` 目录迁移；优化底部停靠终端（`BottomDock`）与 `QuestionDialog` 交互体验。
+- **插件本地化 SDK 统一**：`plugin-sdk/client-utils.mjs` 补齐 `localStorage` 与 `<html lang>` 语言回退链；`plugins/run-trace` 升级至 `0.1.7`。
+
+### Fixed
+
+- **全引擎「设置启用工具对 AI 可见性」修复**：修复 Pi 已开会话开启插件工具未即时同步、DSH 未按设置过滤/回传 `disabledAgentTools` 与 `disabledPluginTools` 及缺少宿主桥接工具、Universal/Durable `pushSettings` 硬编码空 `disabledPluginTools` 及缺少 `bg_task` 等问题。
+- **跨引擎插件对话归属与回合收尾推送（#1032）**：修复 `pluginMgr.conversationProvider` 未按客户端当前活跃引擎过滤导致后台待命引擎覆盖快照的问题，以及回合收尾补推历史列表避免对话消失。
+
+<!-- auto-i18n:start -->
+
+### i18n
+
+- 前端新增 key（50）：`renameProject`、`renameProjectPlaceholder`、`projectNamePlaceholder`、`deleteAllProjectSessions`、`deleteAllProjectSessionsConfirm`、`modelQuestionOther`、`modelQuestionSubmitShort`、`globalPromptFilesTitle`、`globalPromptFilesDesc`、`globalPromptFilesHint`、`globalPromptRefresh`、`globalPromptLoading`、`globalPromptEmpty`、`globalPromptExists`、`globalPromptMissing`、`globalPromptPiHint`、`globalPromptOtherAgentHint`、`globalPromptEditorPlaceholder`、`globalPromptSave`、`globalPromptSaving`、`globalPromptSaved`、`globalPromptRevisionHint`、`globalPromptTruncated`、`globalPromptRulesDir`、`globalPromptRuleCount`、`globalPromptDirUnavailable`、`globalPromptCustomAdd`、`globalPromptCustomAddHint`、`globalPromptCustomPath`、`globalPromptCustomLabel`、`globalPromptAdd`、`globalPromptAdding`、`globalPromptRemove`、`globalPromptRemoveConfirm`、`globalPromptCustomStorageBlocked`、`globalPromptAgent_pi`、`globalPromptAgent_claude`、`globalPromptAgent_codex`、`globalPromptAgent_cursor`、`globalPromptAgent_windsurf`、`globalPromptAgent_gemini`、`globalPromptAgent_opencode`、`globalPromptAgent_qwen`、`globalPromptAgent_custom`、`globalPromptKind_system`、`globalPromptKind_append`、`globalPromptKind_context`、`globalPromptKind_rules`、`internalMcpEnabled`、`internalMcpEnabledDesc`
+- 前端删除 key（1）：`questionStep`
+- 前端中文变更（19）：`docTitle`、`hostResourcesTip`、`updateTabTitle`、`piSdkSplitNote`、`piSdkBundledNote`、`updatesAxisRuntimeNote`、`restartServiceTip`、`notifyWindowsHint`、`ttsPreviewLine`、`setupDesc`、`goalBarStaleBackend`、`deviceSetupCurrentHint`、`deviceHubLocalOnly`、`browserControlInstallStep4`、`projectTitleDesc`、`instanceNameDesc`、`pluginInspectNotPlugin`、`connectingServer`、`browserControlNoHostBridge`
+- 前端英文变更（19）：`docTitle`、`hostResourcesTip`、`updateTabTitle`、`piSdkSplitNote`、`piSdkBundledNote`、`updatesAxisRuntimeNote`、`restartServiceTip`、`notifyWindowsHint`、`ttsPreviewLine`、`setupDesc`、`goalBarStaleBackend`、`deviceSetupCurrentHint`、`deviceHubLocalOnly`、`browserControlInstallStep4`、`projectTitleDesc`、`instanceNameDesc`、`pluginInspectNotPlugin`、`connectingServer`、`browserControlNoHostBridge`
+
+<!-- auto-i18n:end -->
+
+## [0.125.0] - 2026-11-27
+
+### Added
+
+- **Bot 提示词组成定制与完整预览（`BotEditorForm` / `server/device-center/bot-prompt.ts`）**：支持在 Bot 编辑表单中按来源勾选要注入的系统提示词段落（`promptSections`），一键切换「仅 Bot 提示词」或「恢复默认」，并提供实时生成与复制完整系统提示词的预览能力。
+- **后台任务列表聚类卡片（`BgTaskCluster` / `web/src/bg-task-list.ts`）**：`bg_task` 工具列表结果自动解析并渲染为结构化的后台任务卡片，展示各任务状态、名称与输出摘要，支持切换查看原始文本。
+- **VS Code 编辑器图片预览与文件树快捷打开（`plugins/vscode-editor`）**：支持在内置编辑器标签页中直接预览图片并显示尺寸与格式信息，新增「在编辑器中打开」入口以在当前编辑器中直接打开工作区文件。
+
+### Changed
+
+- **Bot 执行与子代理提示词隔离优化**：细化 `execution-system-prompt.ts`、`core-settings-adapter.ts` 与 `subagent-runtime.ts` 的提示词分段装配与工具参数渲染。
+
+<!-- auto-i18n:start -->
+
+### i18n
+
+- 前端新增 key（17）：`fileOpenInEditor`、`localBotPromptComposition`、`localBotPromptPureOnly`、`localBotPromptResetDefault`、`localBotPromptFullPreview`、`localBotPromptPreviewLoading`、`localBotPromptCopy`、`localBotPromptCopied`、`promptTok_execution`、`promptTok_execution_desc`、`promptTok_memory`、`promptTok_memory_desc`、`bgTasksTitle`、`bgTasksSummary`、`bgTasksRunning`、`bgTasksRaw`、`bgTasksHideRaw`
+- 前端删除 key（4）：`localBotIdentityHint`、`localBotRuntimeHint`、`localBotPermissionsHint`、`localBotPrivatePrompt`
+
+<!-- auto-i18n:end -->
+
+## [0.124.0] - 2026-11-27
+
+### Added
+
+- **后台任务工具 `bg_task` 与超时自动转后台**：新增 `bg_task` 工具（`packages/keel/src/adapters/tools/bg-task.ts`）并在 `JobRegistry` 中支持 `awaitCompletionOrTimeout` 与 `notificationTimeoutSec`，允许长命令在超出同步等待时间后自动转入后台托管并在完成或到期时通知。
+- **Antigravity（`agy`）Universal 驱动与多引擎代理**：新增 `server/universal/drivers/agy.ts` 驱动与 `server/multi-engine.ts` 多引擎调度器，支持在 Universal 引擎与原生终端模式间协同切换。
+- **访问会话管理（`AuthSessionSection`）**：新增 `server/auth-session.ts` 与设置面板访问会话管理组件 `AuthSessionSection.tsx`，支持查看已登录设备会话、单独下线及全部吊销。
+- **对话内 Bot 草案卡片与统一编辑器**：新增 `BotDraftInlineCard.tsx` 与 `BotEditorForm.tsx`，支持在对话中直接审阅、修改并创建智能体草案。
+- **社区主题市场集成**：整合 `pi-web-ui-plugins` 社区主题目录，保留 `flow-zurich` 为默认内置主题，并在设置与主题选择处提供「获取更多主题」与 `ThemeMarketModal` 入口。
+
+### Changed
+
+- **CLI 入口更名为 `keel`**：主入口切换为 `bin/keel.mjs`（保留 `keel` / `pi-web-ui` / `piwebui` / `pwu` 命令别名），同步更新 systemd / launchd / Windows Task Scheduler 部署清单与全局安装/重启辅助脚本（`scripts/install-global-local.mjs`、`scripts/restart-helper.mjs`）。
+- **桌面端默认构建切换为壳与全局运行时分离**：桌面构建默认采用 shell-only 模式配合全局 `keel` 运行时，修复 `dist/packages` 打包闭包及 macOS / POSIX 全局路径。
+
+### Fixed
+
+- **桌面端 Agent 视图重连（#1004）**：修复 Agent 视图未就绪或处于错误状态时的自动重连逻辑。
+- **后台任务流刷盘与隔离修复**：`JobRegistry.finish()` 等待日志流 `end()` 刷盘后再读取尾部输出与唤醒等待者；修复多引擎隔离、左栏样式分层与各单元测试/冒烟守卫。
+
+<!-- auto-i18n:start -->
+
+### i18n
+
+- 前端新增 key（39）：`themeGetMore`、`themeMarketTitle`、`themeMarketDesc`、`themeMarketSync`、`themeMarketSyncing`、`themeMarketSubmit`、`themeMarketSearchPh`、`themeMarketEmpty`、`themeMarketInstall`、`themeMarketInstalling`、`themeMarketApply`、`themeMarketActive`、`themeMarketUninstall`、`themeMarketAll`、`settingsEngineAgyTitle`、`settingsEngineAgyDesc`、`sshKeyCustom`、`lpEnvAll`、`lpEnvLocal`、`lpEnvRemote`、`bgTaskEnabledDesc`、`bgTaskOffHint`、`botDraftPrompt`、`botDraftPromptPlaceholder`、`botDraftPromptHint`、`botDraftPromptReset`、`authSessionsTitle`、`authSessionsLogout`、`authSessionsRevokeAll`、`authSessionsCurrentDevice`、`authSessionsRevoke`、`agentBotsInlineTitle`、`agentBotsInlineCreated`、`agentBotsInlineDiscarded`、`agentBotsInlineRevised`、`agentBotsRevisePlaceholder`、`agentBotsReviseBtn`、`agentBotsInlineHandled`、`agentBotsComposerBadge`
+- 前端删除 key（28）：`attachHint`、`tabProjects`、`goalComposerLead`、`goalComposerMaterials`、`goalComposerRefine`、`goalComposerHelp`、`quietActivity`、`botDraftFollowDefault`、`botDraftModelHint`、`botDraftThinkingHint`、`botDraftNoModels`、`scmCommitTarget`、`scmCommitNothingStaged`、`agentBotsDrafts`、`agentBotsDraftWhy`、`agentBotsDraftErrorDismiss`、`agentBotsTools`、`agentBotsTriggerReserved`、`agentBotsTriggerReservedHint`、`agentBotsCreating`、`agentBotsCreateDone`、`agentBotsCreateEmpty`、`agentBotsDraftErrorNoModel`、`agentBotsDraftErrorUnparsable`、`agentBotsDraftErrorTimeout`、`agentBotsDraftErrorRequest`、`agentBotsDraftWorkspaceError`、`agentBotsDraftErrorFailed`
+- 前端中文变更（5）：`openFiles`、`scmTitle`、`goalBarPlaceholder`、`botDraftSettingsDesc`、`agentBotsEmpty`
+- 前端英文变更（3）：`goalBarPlaceholder`、`botDraftSettingsDesc`、`agentBotsEmpty`
+
+<!-- auto-i18n:end -->
+
 ## [0.123.0] - 2026-11-26
 
 ### Changed
@@ -2603,7 +2759,8 @@ when?, children?}`，也收 `topbar` / `settings` 这类简写别名）；宿主
 [0.90.1]: https://github.com/xing-shuyin/pi-web-ui/releases/tag/v0.90.1
 [0.90.0]: https://github.com/xing-shuyin/pi-web-ui/releases/tag/v0.90.0
 [0.89.0]: https://github.com/xing-shuyin/pi-web-ui/releases/tag/v0.89.0
-[Unreleased]: https://github.com/xing-shuyin/keel/compare/v0.123.0...main
+[Unreleased]: https://github.com/xing-shuyin/keel/compare/v0.128.0...main
+[0.128.0]: https://github.com/xing-shuyin/keel/releases/tag/v0.128.0
 [0.123.0]: https://github.com/xing-shuyin/keel/releases/tag/v0.123.0
 [0.122.0]: https://github.com/xing-shuyin/pi-web-ui/releases/tag/v0.122.0
 [0.121.3]: https://github.com/xing-shuyin/pi-web-ui/releases/tag/v0.121.3

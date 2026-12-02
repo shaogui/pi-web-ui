@@ -1,0 +1,151 @@
+.sound-menu {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	width: 100%;
+	max-width: 100%;
+}
+
+.sound-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 8px 10px;
+	border-radius: 8px;
+	cursor: pointer;
+	transition: background 0.12s;
+}
+.sound-row:hover {
+	background: var(--bg-elev2);
+}
+.sound-row.disabled {
+	opacity: 0.45;
+	pointer-events: none;
+}
+
+.sound-row input[type="checkbox"] {
+	width: 15px;
+	height: 15px;
+	accent-color: var(--accent);
+	cursor: pointer;
+	flex-shrink: 0;
+}
+
+.sound-label {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	flex: 1;
+}
+
+.sound-master .sound-name {
+	font-weight: 700;
+}
+
+.sound-icon {
+	color: var(--accent);
+	flex-shrink: 0;
+}
+
+.sound-name {
+	font-size: 13px;
+	color: var(--text);
+	white-space: nowrap;
+	flex-shrink: 0;
+}
+
+.sound-desc {
+	font-size: 11px;
+	color: var(--text-faint);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	min-width: 0;
+	flex: 1;
+}
+
+.sound-menu + .sound-menu,
+.notify-menu {
+	border-top: 1px solid var(--border-soft);
+	margin-top: 10px;
+	padding-top: 10px;
+}
+
+.sound-hint {
+	font-size: 11px;
+	line-height: 1.5;
+	color: var(--text-faint);
+	padding: 0 10px 6px;
+	white-space: normal;
+}
+
+.notify-actions {
+	display: flex;
+	justify-content: flex-end;
+	padding: 0 10px 6px;
+}
+
+.notify-test-result {
+	color: var(--text-dim);
+	border-left: 2px solid var(--border);
+	margin: 0 10px 6px;
+	padding: 2px 0 2px 8px;
+	word-break: break-word;
+}
+
+.sound-right {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-shrink: 0;
+	margin-left: auto;
+}
+
+.sound-preview {
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	background: var(--bg-elev);
+	color: var(--text-dim);
+	font-size: 11px;
+	padding: 2px 8px;
+	cursor: pointer;
+	transition:
+		border-color 0.12s,
+		color 0.12s;
+}
+.sound-preview:hover:not(:disabled) {
+	border-color: var(--accent);
+	color: var(--text);
+}
+.sound-preview:disabled {
+	opacity: 0.4;
+	cursor: default;
+}
+
+.sound-volume {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 8px 10px;
+}
+.sound-volume .sound-name {
+	min-width: 64px;
+	flex-shrink: 0;
+}
+.sound-volume.disabled {
+	opacity: 0.45;
+	pointer-events: none;
+}
+.sound-volume input[type="range"] {
+	flex: 1;
+	accent-color: var(--accent);
+	cursor: pointer;
+}
+.sound-vol-num {
+	font-size: 11px;
+	color: var(--text-faint);
+	min-width: 34px;
+	text-align: right;
+}

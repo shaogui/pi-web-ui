@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { normalize, resolve } from "node:path";
 import { sleep } from "./async-utils.js";
 import { normalizePathKey } from "./client-state.js";
@@ -192,8 +192,15 @@ export async function assertRegisteredWorktree(cwd: string, target: string, lang
 		throw new Error(pick(l, "当前目录不是 Git 仓库", "Current directory is not a Git repository", "worktree.not.git"));
 	}
 	const list = await listWorktrees(cwd);
-	const targetKey = normalizePathKey(target);
-	if (!list.some((entry) => normalizePathKey(entry.path) === targetKey)) {
+	const canonicalKey = (p: string) => {
+		try {
+			return normalizePathKey(realpathSync(p));
+		} catch {
+			return normalizePathKey(p);
+		}
+	};
+	const targetKey = canonicalKey(target);
+	if (!list.some((entry) => canonicalKey(entry.path) === targetKey)) {
 		throw new Error(
 			pick(
 				l,

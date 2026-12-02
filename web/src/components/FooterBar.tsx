@@ -14,6 +14,8 @@ interface FooterBarProps {
 	onCreateCli?: (cwd?: string) => void;
 	onOpenGlobalSearch?: () => void;
 	onOpenBgTasks?: () => void;
+	/** 工作树浮层开着没有（它不再是一个 view）。 */
+	worktreesOpen?: boolean;
 }
 
 const FALLBACK_BOTTOMBAR: { id: string; align: "start" | "end" }[] = [
@@ -39,6 +41,7 @@ export function FooterBar({
 	onCreateCli,
 	onOpenGlobalSearch,
 	onOpenBgTasks,
+	worktreesOpen = false,
 }: FooterBarProps) {
 	const workspaceRoots = useAppField("workspaceRoots");
 	const state = chat.state;
@@ -74,6 +77,7 @@ export function FooterBar({
 				bar="bottom"
 				chat={chat}
 				view={undefined}
+				worktreesOpen={worktreesOpen}
 				onViewChange={onViewChange}
 				onCreateCli={onCreateCli}
 				onOpenSettings={onOpenSettings}

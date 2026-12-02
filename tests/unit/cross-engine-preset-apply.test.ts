@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { UniversalSession } from "../../server/universal/universal-session.js";
-import { DshClientSession } from "../../server/dsh/dsh-agent-service.js";
 
-for (const Session of [UniversalSession, DshClientSession]) {
+for (const Session of [UniversalSession]) {
 	describe(`${Session.name} partial presets`, () => {
 		function harness(preset: Record<string, unknown>) {
 			const current = {
@@ -43,7 +42,6 @@ for (const Session of [UniversalSession, DshClientSession]) {
 				customSystemPrompt: "new prompt",
 			});
 			expect(persisted).toEqual({ ...current, customSystemPrompt: "new prompt" });
-			if (Session === DshClientSession) expect(session.settings).toEqual(persisted);
 		});
 
 		it("saves compose fields and explicit clears without persisting metadata or unknown fields", async () => {
@@ -63,11 +61,6 @@ for (const Session of [UniversalSession, DshClientSession]) {
 			});
 			await session.applyPreset("compose");
 			expect(saveSettings).toHaveBeenCalledExactlyOnceWith("preset-test", compose);
-			if (Session === DshClientSession) {
-				expect(session.settings).toMatchObject(compose);
-				expect(session.applyPersona).toHaveBeenCalledOnce();
-				expect(session.settings).not.toHaveProperty("plugins");
-			}
 		});
 
 		it("ignores invalid provided fields without replacing current values", async () => {

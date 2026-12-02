@@ -8,11 +8,6 @@ import { syncStreamRenderKeys, type StreamKeyTracker } from "../../web/src/compo
 import { LanguageProvider } from "../../web/src/i18n.js";
 import type { UiMessage } from "../../web/src/types.js";
 import { stripMarkers } from "../../server/markers/index.js";
-import {
-	DshStreamAccumulator,
-	assistantMessageEventToUiMessage,
-	extractDshAssistantRawText,
-} from "../../server/dsh/dsh-serialize.js";
 
 let root: Root | null = null;
 
@@ -144,7 +139,7 @@ describe("防止对话结束前后高度跳动与结构稳定性", () => {
 		expect(mapReset.size).toBe(0);
 	});
 
-	it("前后端同构剥离内联标记（含流式末尾半截标记与 DSH 序列化），且保留原始文本供 MarkerService 执行", () => {
+	it("前后端同构剥离内联标记（含流式末尾半截标记），且保留原始文本供 MarkerService 执行", () => {
 		const raw =
 			"[[conv:rename:检查 Issue #621 处理状态]]是的，代码已在本地工作区完成。\n\n[[action:suggest:立即修复,prompt=请修复]]";
 		expect(stripMarkers(raw)).toBe("是的，代码已在本地工作区完成。");
@@ -153,21 +148,5 @@ describe("防止对话结束前后高度跳动与结构稳定性", () => {
 		const streamingRaw = "正文内容 [[B]] 正常保留 [[action:suggest:半截";
 		expect(stripMarkers(streamingRaw, { stripTrailingIncomplete: true })).toBe("正文内容 [[B]] 正常保留");
 		expect(stripInlineMarkers(streamingRaw, true)).toBe("正文内容 [[B]] 正常保留");
-
-		const dshEventData = {
-			message: {
-				id: "msg-1",
-				time: 123456,
-				content: [{ type: "text", text: raw }],
-			},
-		};
-		expect(extractDshAssistantRawText(dshEventData)).toBe(raw);
-		const dshUi = assistantMessageEventToUiMessage(dshEventData);
-		expect(dshUi?.content).toEqual([{ type: "text", text: "是的，代码已在本地工作区完成。", truncated: false }]);
-
-		const acc = new DshStreamAccumulator(1, 0);
-		acc.apply({ type: "block-start", index: 0, blockType: "text" });
-		acc.apply({ type: "text-delta", index: 0, text: streamingRaw });
-		expect(acc.toUiMessage().content).toEqual([{ type: "text", text: "正文内容 [[B]] 正常保留" }]);
 	});
 });

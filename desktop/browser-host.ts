@@ -10,6 +10,7 @@ import {
 	shell,
 	WebContentsView,
 	type IpcMainInvokeEvent,
+	type Input,
 	type Session,
 	type WebContents,
 } from "electron";
@@ -17,6 +18,7 @@ import { mkdir, readFile, realpath, rm, stat, writeFile, rename } from "node:fs/
 import { basename, extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
+import { formatAgentClientIdArg } from "./agent-client-id.js";
 import { BrowserManager } from "../browser/runtime/manager.js";
 import { ElectronChromeExtensions } from "electron-chrome-extensions";
 import { extractCrxInto, readCrxManifest } from "../browser/runtime/crx.js";
@@ -81,6 +83,7 @@ import {
 	type KernelEnvironmentView,
 } from "../browser/contracts.js";
 import {
+	agentPageWindowTitle,
 	browserLayout,
 	initialBrowserMode,
 	isBrowserAssetUrl,
@@ -286,6 +289,8 @@ export class DesktopBrowserHost {
 	private disposed = false;
 	private fileGrants = new Set<string>();
 	private shortcutContents = new WeakSet<WebContents>();
+	private lastAgentShortcut = "";
+	private lastAgentShortcutAt = 0;
 	/** 主题覆盖在外壳 / 面板上的注入 key：换样式先撤旧的，不叠层 */
 	private readonly themeKeys = new WeakMap<WebContents, string>();
 	/** 自定义新标签页 / 主题的自动化入口（`browser_design` 工具经 page-call 走进来） */
@@ -319,6 +324,8 @@ export class DesktopBrowserHost {
 			assetsDir: string;
 			browserPreload: string;
 			agentPreload: string;
+			/** 桌面主 Agent 视图的持久化 clientId（仅注入主 Agent 视图，不共享给普通标签页）。 */
+			agentClientId?: string;
 			dataDir: string;
 			/** Agent 页就绪（含重新加载）：主进程用它把双击文件/点链接的待打开目标送进界面。 */
 			onAgentReady?: () => void;
@@ -1189,12 +1196,54 @@ export class DesktopBrowserHost {
 		return false;
 	}
 
+	forwardAgentShortcut(input: Input): boolean {
+		if (
+			input.type !== "keyDown" ||
+			!(input.control || input.meta) ||
+			input.alt ||
+			input.shift ||
+			input.isAutoRepeat ||
+			this.mode === "browser" ||
+			this.overlay ||
+			!this.agent ||
+			this.agent.webContents.isDestroyed()
+		)
+			return false;
+		const key = input.key.toLowerCase();
+		if (key !== "j" && key !== "w" && key !== "pageup" && key !== "pagedown") return false;
+		const signature = [input.key, input.code, input.control, input.meta, input.shift, input.alt].join(":");
+		const now = Date.now();
+		if (signature === this.lastAgentShortcut && now - this.lastAgentShortcutAt < 50) return true;
+		this.lastAgentShortcut = signature;
+		this.lastAgentShortcutAt = now;
+		const init = JSON.stringify({
+			key: input.key,
+			code: input.code,
+			ctrlKey: input.control,
+			metaKey: input.meta,
+			shiftKey: input.shift,
+			altKey: input.alt,
+			bubbles: true,
+			cancelable: true,
+		});
+		void this.agent.webContents
+			.executeJavaScript(
+				`(() => { const target = document.activeElement || document.body; target?.dispatchEvent(new KeyboardEvent("keydown", ${init})); })()`,
+			)
+			.catch(() => {});
+		return true;
+	}
+
 	private attachShortcuts(contents: WebContents): void {
 		if (this.shortcutContents.has(contents)) return;
 		this.shortcutContents.add(contents);
 		contents.on("before-input-event", (event, input) => {
 			if (input.type !== "keyDown" || !(input.control || input.meta)) return;
 			const key = input.key.toLowerCase();
+			if (contents === this.agent?.webContents && this.forwardAgentShortcut(input)) {
+				event.preventDefault();
+				return;
+			}
 			if (key === "l" || key === "k") {
 				event.preventDefault();
 				this.window.webContents.focus();
@@ -1238,6 +1287,9 @@ export class DesktopBrowserHost {
 					sandbox: true,
 					contextIsolation: true,
 					nodeIntegration: false,
+					...(this.options.agentClientId
+						? { additionalArguments: [formatAgentClientIdArg(this.options.agentClientId)] }
+						: {}),
 				},
 			});
 			this.window.contentView.addChildView(this.agent);
@@ -1286,6 +1338,12 @@ export class DesktopBrowserHost {
 			this.agent.webContents.on("render-process-gone", (_event, details) =>
 				this.setAgentError(`Agent renderer: ${details.reason}`),
 			);
+			// 隐藏窗口截图靠页面标题里的 nonce 认窗口（见 agentPageWindowTitle）。
+			this.agent.webContents.on("page-title-updated", (_event, title) => {
+				const next = agentPageWindowTitle(title);
+				if (!next || !this.agent || !isTrustedAgentUrl(this.agent.webContents.getURL(), this.agentUrl)) return;
+				this.window.setTitle(next);
+			});
 		}
 		this.publish();
 		try {

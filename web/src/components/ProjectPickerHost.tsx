@@ -3,8 +3,8 @@ import { appSend, useAppField } from "../app-globals";
 
 interface ProjectPickerHostProps {
 	open: boolean;
-	/** 来自 `chat.pathCompletions`（App 的实时补全列表）。 */
-	pathCompletions: { name: string; path: string; type: "dir" | "file" }[];
+	/** 可选覆写：不传时由 `DirectoryBrowser` 内部从 `app-globals` 读取 `pathCompletions`。 */
+	pathCompletions?: { name: string; path: string; type: "dir" | "file" }[];
 	onClose: () => void;
 }
 
@@ -26,8 +26,8 @@ export function ProjectPickerHost({ open, pathCompletions, onClose }: ProjectPic
 			pathCompletions={pathCompletions}
 			workspaceRoots={workspaceRoots}
 			onClose={onClose}
-			onSelectDirectory={(path) => appSend({ type: "set_cwd", path })}
-			onCreateProject={(path) => appSend({ type: "make_dir", path, setAsCwd: true })}
+			onSelectDirectory={(path, name) => appSend({ type: "set_cwd", path, ...(name ? { name } : {}) })}
+			onCreateProject={(path, name) => appSend({ type: "make_dir", path, setAsCwd: true, ...(name ? { name } : {}) })}
 		/>
 	);
 }

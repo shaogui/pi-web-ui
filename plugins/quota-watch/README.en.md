@@ -16,7 +16,8 @@ the browser only draws the card — credentials are never sent down, uploaded, o
 | Claude Code         | `~/.claude/.credentials.json`                                         | `api.anthropic.com/api/oauth/usage`  | 5-hour / weekly / per-model windows       |
 | Codex (ChatGPT sub) | `~/.codex/auth.json`                                                  | `chatgpt.com/backend-api/wham/usage` | primary / secondary window + bonus quota  |
 | DeepSeek            | API Key in settings, or the `DEEPSEEK_API_KEY` env var                | `api.deepseek.com/user/balance`      | Account balance (bonus / top-up split)    |
-| OpenCode (Go sub)   | The opencode credential local pi already stored, or a Key in settings | `opencode.ai/console/api/go/status`  | 5-hour / weekly / monthly remaining quota |
+| OpenCode (Go sub)   | The opencode credential local pi already stored, or a Key in settings | `opencode.ai/inference/go/v1/usage`  | 5-hour / weekly / monthly remaining quota |
+| Antigravity (agy)   | `~/.gemini/oauth_creds.json` (the agy login)                          | `cloudcode-pa.googleapis.com`        | Per-model quota pool remaining + reset    |
 
 "Auto-detected" means: as long as you've logged in through the corresponding CLI / IDE, the plugin can read it — **nothing else to fill in**.
 When the login state expires, the plugin refreshes it in memory with the refresh_token and **never rewrites** your credential files.
@@ -41,10 +42,15 @@ These platforms use exactly these endpoints for their official CLI / IDE, and th
   plus `credits`.
 - **DeepSeek**: only a balance endpoint, no subscription window, so the card shows just the balance number (with a bonus / top-up split) and draws no progress bar —
   a "percentage" of a balance has no meaning.
-- **OpenCode**: `console/api/go/status` returns the three subscription usage meters (`fiveHour` / `week` / `month` of `access.meters`,
-  micro-cents `usedMicroCents / limitMicroCents`), which the plugin converts into a remaining percentage + a `resetsAt` countdown.
-  Free models (Iceman Contributor Free etc.) are Unlimited in the Go table and don't consume subscription windows —
-  the display is always the account-level remaining quota. Accounts without a subscription window degrade to showing only the local login-state list.
+- **OpenCode**: `inference/go/v1/usage` returns used percentages for `usage.rolling` / `weekly` / `monthly`
+  with `percent` and `resetsAt`; the plugin converts them to remaining percentages and countdowns. It uses the same key as Go model calls;
+  the old `console/api/go/status` endpoint no longer accepts inference keys. Free models do not consume subscription windows.
+  A key without Go access gets HTTP 403 and an explicit subscription hint instead of being treated as a free account.
+- **Antigravity (agy)**: goes through the Cloud Code API the IDE and CLI share (`loadCodeAssist` for the tier and prompt
+  credits, `fetchAvailableModels` for each model's `quotaInfo.remainingFraction` / `resetTime`) — the same source
+  `antigravity-usage` uses. Models that share one "remaining + reset" pair form a single quota pool and are shown as one
+  row (`Claude / Gemini / GPT-OSS`); paid tiers also get a prompt-credits window. Expired logins are refreshed with
+  agy's own public OAuth client, and your credential file is **never rewritten**.
 
 The endpoints are each vendor's private but stable CLI channel; when any platform changes its protocol, the plugin shows 「查询失败 + 原因」(query failed + reason) instead of silently vanishing.
 
@@ -59,13 +65,17 @@ and the host embeds it in the **built-in cost cell**, continued with a slash —
 
 - Embedded in the cost cell rather than standing as its own footer item: users have ordered the footer in 「界面布局」(layout), and a separate item's `order`
   can't guarantee adjacency; embedded in the same cell it's always adjacent, with no orphan slash (the whole segment isn't rendered when there's no data).
-- The content follows **the current session's model** (`providerFromModel` in `badge.mjs`), showing **only that one provider**:
+- The content follows **the current session's model and engine** (`providerFromContext` in `badge.mjs`), showing **only that one provider**:
 
   | Current model                              | Detected source | Display               |
   | ------------------------------------------ | --------------- | --------------------- |
   | `auto/deepseek-v4.1-flash`, `*/deepseek-*` | DeepSeek        | `DS ¥15.82` (balance) |
   | `*/claude-sonnet-4`, `*anthropic*`         | Claude Code     | `CL 58%`              |
   | `*/gpt-5.1-codex`, `*codex*`, `*/o3-*`     | Codex           | `CX 12.3%`            |
+
+  Native CLI engines (`codex` / `claude` / `agy`) are resolved **by engine**: they _are_ the executor, so they spend
+  their own subscription — Antigravity running `claude-sonnet-4-6` should show agy's quota, not Claude Code's.
+  Other engines (pi / dsh / durable) are resolved by model name.
 
 - Only one segment of text, no multi-source mode like "current + tightest": other providers never go out to the network, so there are no numbers to put side by side.
   When the model isn't recognized (self-hosted model / the matching switch is off) **the whole segment isn't rendered** — no leftover fragment like `额度 --` that takes up space with no information.

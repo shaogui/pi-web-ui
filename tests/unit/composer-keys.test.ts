@@ -15,6 +15,7 @@ import { ChatInput } from "../../web/src/components/ChatInput.js";
 import { TemplateProvider } from "../../web/src/components/PromptTemplates.js";
 import { resetAppGlobals, setAppGlobals, setAppSend } from "../../web/src/app-globals.js";
 import { LanguageProvider, zh } from "../../web/src/i18n.js";
+import { registerActiveQuestionSubmit } from "../../web/src/question-composer-bridge.js";
 
 describe("composer-keys resolveEffectiveSendKey", () => {
 	it("显式设置优先于设备探测", () => {
@@ -281,5 +282,21 @@ describe("ChatInput 回车语义与文案联动（issue #664）", () => {
 		pressKey(c, "Enter", { isComposing: true, ctrlKey: true });
 		expect(onSent).not.toHaveBeenCalled();
 		expect(ta.value).toBe("inputting");
+	});
+
+	it("问卷接管输入框时 placeholder 改为补充说明提示", () => {
+		const c = mountChatInput({ onSent: vi.fn() });
+		const ta = c.querySelector("textarea") as HTMLTextAreaElement;
+		expect(ta.placeholder).toBe(zh.placeholderIdle.replace("{name}", "pi"));
+
+		act(() => {
+			registerActiveQuestionSubmit(() => true);
+		});
+		expect(ta.placeholder).toBe(zh.placeholderQuestionSupplement);
+
+		act(() => {
+			registerActiveQuestionSubmit(null);
+		});
+		expect(ta.placeholder).toBe(zh.placeholderIdle.replace("{name}", "pi"));
 	});
 });

@@ -86,7 +86,7 @@ function runHookScript(scriptPath: string, input: string): Promise<RunResult> {
 		const child = spawn(process.execPath, [scriptPath], {
 			stdio: ["pipe", "pipe", "pipe"],
 			// 路由键来自启动环境（CLI 继承），不是从 payload 猜；这里模拟启动时注入的那个变量。
-			env: { ...process.env, PI_WEB_NATIVE_CLI_KEY: SESSION_ID },
+			env: { ...process.env, KEEL_NATIVE_CLI_KEY: SESSION_ID },
 		});
 		let stdout = "";
 		let stderr = "";
@@ -580,7 +580,7 @@ describe("审批合成（agy 无权限事件，用 PreToolUse 决策代替）", 
 		const stdout = await new Promise<string>((resolve) => {
 			const child = spawn(process.execPath, [script], {
 				stdio: ["pipe", "pipe", "pipe"],
-				env: { ...process.env, PI_WEB_NATIVE_CLI_KEY: SESSION_ID },
+				env: { ...process.env, KEEL_NATIVE_CLI_KEY: SESSION_ID },
 			});
 			let out = "";
 			child.stdout.on("data", (c) => (out += c));

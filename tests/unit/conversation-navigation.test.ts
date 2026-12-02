@@ -3,14 +3,17 @@ import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { notifySessionSwitch, registerSessionSwitchSink, resetComposerSinks } from "../../web/src/composer-bridge";
 
-const source = readFileSync(new URL("../../web/src/use-chat.ts", import.meta.url), "utf8");
+const source = readFileSync(new URL("../../web/src/state/chat/actions/send.ts", import.meta.url), "utf8");
 const begin = source.search(/if\s*\(\s*msg\.type === "new_chat" \|\|/);
-const end = source.indexOf('\t\tif (msg.type === "set_cwd" && msg.path)', begin);
+const end = source.indexOf('\tif (msg.type === "remove_project"', begin);
 const navigation = source.slice(begin, end);
 
-const transitionBegin = source.indexOf('\t\tif (msg.type === "set_cwd" && msg.path)');
-const transitionEnd = source.indexOf("\t\tif (isWsOpen(ws)) {", transitionBegin);
-const transitionLogic = source.slice(transitionBegin, transitionEnd).replace(/\(s\?:\s*string\)/g, "(s)");
+const transitionBegin = source.indexOf('if (msg.type === "set_cwd" && msg.path)');
+const transitionEnd = source.indexOf("\tif (isWsOpen(ws)) {", transitionBegin);
+const transitionLogic = source
+	.slice(transitionBegin, transitionEnd)
+	.replace(/^\}\s*else\s+/, "")
+	.replace(/\(s\?:\s*string\)/g, "(s)");
 
 afterEach(resetComposerSinks);
 

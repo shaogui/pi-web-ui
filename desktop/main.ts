@@ -1,6 +1,11 @@
 // 第一条 import：桌面壳（GUI 子系统应用，本来就没有控制台）装上「Windows 不弹控制台」进程级开关，
 // 它对 taskkill / powershell / 更新器等子进程一律建控制台。单一实现见 shared/hide-console-windows.ts。
 import "../shared/hide-console-windows.js";
+import {
+	DESKTOP_USER_DATA_DIR_NAME,
+	LEGACY_DESKTOP_USER_DATA_NAMES,
+	migrateLegacyDirSync,
+} from "../shared/data-dir.js";
 import { app, BrowserWindow, dialog, ipcMain, session, shell, type IpcMainInvokeEvent } from "electron";
 import { ElectronChromeExtensions, setSessionPartitionResolver } from "electron-chrome-extensions";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
@@ -17,6 +22,13 @@ import {
 	type KernelEnvironmentView,
 } from "../browser/contracts.js";
 import { createHubBrowser } from "./hub-browser.js";
+import {
+	createMacCancelToken,
+	createMacSelfUpdaterAdapter,
+	hasAppleDeveloperSignature,
+	readGithubRepoFromAppUpdate,
+	resolveMacAppBundlePath,
+} from "./mac-updater.js";
 import { setupPortableMode } from "./portable.js";
 import {
 	autoUpdaterAdapter,
@@ -29,7 +41,14 @@ import {
 	type UpdaterModeReason,
 	type UpdaterPrefs,
 } from "./updater.js";
-import { buildDesktopLoadUrl, DEFAULT_DESKTOP_PORT, resolveHealthTimeoutMs, waitForHealth } from "./startup.js";
+import {
+	buildDesktopLoadUrl,
+	DEFAULT_DESKTOP_PORT,
+	needsAgentReconnect,
+	resolveHealthTimeoutMs,
+	waitForHealth,
+} from "./startup.js";
+import { resolveOrCreateAgentClientId } from "./agent-client-id.js";
 import {
 	isSameKernel,
 	planKernelBoot,
@@ -50,6 +69,7 @@ import { findNativeCliExecutable } from "../server/native-cli-discovery.js";
 import { WEB_BUILD_REPAIR_COMMAND, describeWebBuild, resolveWebBuild } from "../server/web-build.js";
 import {
 	fetchLatestVersion,
+	isLegacyGlobalBinConflict,
 	nodeInstallLaunch,
 	resolveLaunch,
 	planUpgrade,
@@ -107,6 +127,16 @@ import {
 } from "./kernel-env.js";
 
 const portablePaths = setupPortableMode(app);
+if (!portablePaths) {
+	const appDataDir = app.getPath("appData");
+	const targetUserData = join(appDataDir, DESKTOP_USER_DATA_DIR_NAME);
+	migrateLegacyDirSync(
+		targetUserData,
+		LEGACY_DESKTOP_USER_DATA_NAMES.map((name) => join(appDataDir, name)),
+		"desktop-userData",
+	);
+	app.setPath("userData", targetUserData);
+}
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -278,10 +308,10 @@ function isPortFree(port: number): Promise<boolean> {
 
 async function resolvePort(preferred?: number | null): Promise<number> {
 	if (preferred && (await isPortFree(preferred))) return preferred;
-	const want = Number(process.env.PI_WEB_PORT ?? 0);
+	const want = Number(process.env.KEEL_PORT ?? 0);
 	if (want > 0) {
 		if (await isPortFree(want)) return want;
-		console.warn(`[desktop] PI_WEB_PORT=${want} 已被占用，改用随机空闲口（不影响在跑的那个 server）`);
+		console.warn(`[desktop] KEEL_PORT=${want} 已被占用，改用随机空闲口（不影响在跑的那个 server）`);
 		return pickFreePort();
 	}
 	if (await isPortFree(DEFAULT_DESKTOP_PORT)) {
@@ -539,10 +569,10 @@ function exitOnStartupFailure(code = 1): void {
 console.log("[desktop] main started, waiting for app ready…");
 
 async function startServerSidecar(): Promise<string> {
-	const override = process.env.PI_WEB_DESKTOP_URL;
+	const override = process.env.KEEL_DESKTOP_URL;
 	if (override) {
 		if (!app.isPackaged) return override;
-		console.warn(`[desktop] 打包版忽略 PI_WEB_DESKTOP_URL=${override}（仅开发模式允许）`);
+		console.warn(`[desktop] 打包版忽略 KEEL_DESKTOP_URL=${override}（仅开发模式允许）`);
 	}
 	const entry = await resolveServerEntry();
 	if (!entry) {
@@ -554,13 +584,9 @@ async function startServerSidecar(): Promise<string> {
 	console.log(`[desktop] server entry: ${entry}`);
 	const port = await resolvePort(lastServerPort);
 	lastServerPort = port;
-	const dataDir = process.env.PI_WEB_DATA_DIR ?? join(app.getPath("userData"), "data");
-	const cwd = process.env.PI_WEB_CWD ?? homedir();
+	const dataDir = process.env.KEEL_DATA_DIR ?? join(app.getPath("userData"), "data");
 	try {
 		mkdirSync(dataDir, { recursive: true });
-	} catch {}
-	try {
-		mkdirSync(cwd, { recursive: true });
 	} catch {}
 	console.log(`[desktop] spawning server on 127.0.0.1:${port} (data: ${dataDir})`);
 	const sdkHook = join(dirname(entry), "resolve-global-sdk.js");
@@ -584,10 +610,9 @@ async function startServerSidecar(): Promise<string> {
 			env: {
 				...process.env,
 				...(systemNode ? {} : { ELECTRON_RUN_AS_NODE: "1" }),
-				PI_WEB_HOST: "127.0.0.1",
-				PI_WEB_PORT: String(port),
-				PI_WEB_CWD: cwd,
-				PI_WEB_DATA_DIR: dataDir,
+				KEEL_HOST: "127.0.0.1",
+				KEEL_PORT: String(port),
+				KEEL_DATA_DIR: dataDir,
 			},
 			stdio: "inherit",
 			windowsHide: true,
@@ -686,7 +711,7 @@ async function readHealthVersion(url: string): Promise<string | null> {
 async function syncAgentUrl(url: string): Promise<void> {
 	if (!browserHost) return;
 	const target = buildDesktopLoadUrl(url, process.env);
-	if (browserHost.getState().agentUrl !== target) await browserHost.connectAgent(target, false);
+	if (needsAgentReconnect(browserHost.getState(), target)) await browserHost.connectAgent(target, false);
 }
 
 /**
@@ -913,7 +938,9 @@ function kernelServiceInstallState(): ServiceInstallState {
 /** 把界面切到目标内核并刷新面板状态（“连谁”的唯一写法）。 */
 async function switchAgentTo(url: string, mode: KernelMode, reason: BrowserKernelState["reason"]): Promise<void> {
 	const target = buildDesktopLoadUrl(url, process.env);
-	if (browserHost?.getState().agentUrl !== target) await browserHost?.connectAgent(target, false);
+	if (browserHost && needsAgentReconnect(browserHost.getState(), target)) {
+		await browserHost.connectAgent(target, false);
+	}
 	await refreshKernelState(target, mode, reason);
 }
 
@@ -950,18 +977,18 @@ function resolveKernelPkgRoot(): string {
 	if (activeRuntimeVersion) candidates.push(join(desktopRuntimeRootDir(), activeRuntimeVersion));
 	candidates.push(bundledAppRoot());
 	for (const root of candidates) {
-		if (existsSync(join(root, "bin", "pi-web-ui.mjs"))) return root;
+		if (existsSync(join(root, "bin", "keel.mjs"))) return root;
 	}
 	return candidates[candidates.length - 1] ?? bundledAppRoot();
 }
 
 /** 内核当前用的数据目录/工作目录（与服务安装保持同一份，避免装完看不到旧会话）。 */
 function currentKernelDataDir(): string {
-	return process.env.PI_WEB_DATA_DIR ?? join(app.getPath("userData"), "data");
+	return process.env.KEEL_DATA_DIR ?? join(app.getPath("userData"), "data");
 }
 
 function currentKernelCwd(): string {
-	return process.env.PI_WEB_CWD ?? homedir();
+	return homedir();
 }
 
 /**
@@ -978,7 +1005,7 @@ async function installKernelService(): Promise<{ ok: boolean; message: string }>
 	if (decision.kind === "already")
 		return {
 			ok: true,
-			message: `已由 ${decision.supervisor} 托管（${decision.serviceName ?? "pi-web-ui"}），无需重复安装`,
+			message: `已由 ${decision.supervisor} 托管（${decision.serviceName ?? "keel"}），无需重复安装`,
 		};
 	if (decision.kind === "terminal")
 		return { ok: false, message: `Linux 安装系统服务需要超级权限，请在终端执行：${decision.command}` };
@@ -986,7 +1013,7 @@ async function installKernelService(): Promise<{ ok: boolean; message: string }>
 		return {
 			ok: false,
 			message:
-				"当前连的内核不是本机装的：本机不知道它的数据目录，装服务只会装出一份空数据。请到内核所在机器执行 pi-web-ui server install",
+				"当前连的内核不是本机装的：本机不知道它的数据目录，装服务只会装出一份空数据。请到内核所在机器执行 keel server install",
 		};
 	// 装服务要求磁盘上有全局 npm 包：否则服务会钉死在安装目录，应用一升级就失效。
 	if (kernelSource !== "global-npm" && !activeRuntimeVersion)
@@ -1064,7 +1091,7 @@ async function provisionKernelService(options: {
 		console.warn("[desktop] kernel: 已有服务配置但起不来，重装一遍服务组件");
 	}
 	const installed = await runStep(
-		buildServiceInstallArgs({ port, dataDir, cwd, engine: process.env.PI_WEB_ENGINE ?? null }),
+		buildServiceInstallArgs({ port, dataDir, cwd, engine: process.env.KEEL_ENGINE ?? null }),
 	);
 	if (installed.code !== 0) return { ok: false, message: summarize(`安装失败（退出码 ${installed.code}）`) };
 	if (!(await waitForKernelHealth(url, resolveHealthTimeoutMs(process.env))))
@@ -1163,11 +1190,21 @@ async function upgradeKernel(): Promise<{ ok: boolean; message: string }> {
 	const node = findSystemNode();
 	// 关键：npm 的 install 脚本是 `cmd /c node install.js`，靠 PATH 找 node。
 	// 不补这一行，用 fnm/nvm 的机器会报「'node' 不是内部或外部命令」，整次安装失败。
-	const result = await runCommand("npm", ["i", "-g", "keel-agent@latest"], {
+	const cmdEnv = node ? envWithNodeOnPath(process.env, node) : process.env;
+	let result = await runCommand("npm", ["i", "-g", "keel-agent@latest"], {
 		timeoutMs: 300_000,
-		env: node ? envWithNodeOnPath(process.env, node) : process.env,
+		env: cmdEnv,
 	});
-	const output = [result.stdout.trim(), result.stderr.trim()].filter(Boolean).join("\n").slice(-2000);
+	let output = [result.stdout.trim(), result.stderr.trim()].filter(Boolean).join("\n").slice(-2000);
+	if (result.code !== 0 && isLegacyGlobalBinConflict(output)) {
+		console.log("[desktop] kernel: 检测到旧版 pi-web-ui 全局命令冲突，自动卸载 pi-web-ui 后重试");
+		await runCommand("npm", ["uninstall", "-g", "pi-web-ui"], { timeoutMs: 120_000, env: cmdEnv });
+		result = await runCommand("npm", ["i", "-g", "keel-agent@latest"], {
+			timeoutMs: 300_000,
+			env: cmdEnv,
+		});
+		output = [result.stdout.trim(), result.stderr.trim()].filter(Boolean).join("\n").slice(-2000);
+	}
 	if (result.code !== 0)
 		return {
 			ok: false,
@@ -1284,6 +1321,7 @@ async function applyRuntimeSwitch(plan: RuntimePlan): Promise<void> {
 
 async function createWindow(): Promise<void> {
 	mainWin = new BrowserWindow({
+		title: "keel",
 		width: 1280,
 		height: 860,
 		minWidth: 800,
@@ -1308,6 +1346,7 @@ async function createWindow(): Promise<void> {
 		assetsDir,
 		browserPreload: join(here, "..", "browser", "preload.cjs"),
 		agentPreload: join(here, "preload.cjs"),
+		agentClientId: resolveOrCreateAgentClientId(app.getPath("userData")),
 		dataDir: join(app.getPath("userData"), "browser"),
 		// Agent 页就绪（含重新加载）后把疫情期间待打开的文件送进去
 		onAgentReady: () => flushOpenTargets(),
@@ -1336,6 +1375,9 @@ async function createWindow(): Promise<void> {
 	});
 	mainWin.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
 	mainWin.webContents.on("will-navigate", (event) => event.preventDefault());
+	mainWin.webContents.on("before-input-event", (event, input) => {
+		if (browserHost?.forwardAgentShortcut(input)) event.preventDefault();
+	});
 	await mainWin.loadFile(join(assetsDir, "shell.html"));
 	const savedAgent = browserHost.browser.getSettings().agentUrl;
 	if (savedAgent)
@@ -1364,6 +1406,7 @@ async function createWindow(): Promise<void> {
 if (!app.requestSingleInstanceLock()) {
 	// 已有实例在跑：second-instance 会把 argv（双击的文件/链接）转给主实例，那里负责打开。
 	// 第二个进程静默退出即可，不弹“已经在运行”——用户要的是直接打开，不是被对话框拦一道。
+	// 主启动回调只在拿到单实例锁的分支里注册，防止第二个进程在退出前闪出窗口或探测内核。
 	void app.whenReady().then(() => app.quit());
 } else {
 	app.on("second-instance", (_event, argv, workingDirectory) => {
@@ -1374,42 +1417,42 @@ if (!app.requestSingleInstanceLock()) {
 		// 双击关联文件 / 点链接会把目标放在新进程的 argv 里，单实例锁把参数转给这里
 		queueOpenTargets(collectOpenTargets(argv, { cwd: workingDirectory || process.cwd() }));
 	});
-}
 
-void app.whenReady().then(async () => {
-	console.log("[desktop] app ready");
-	try {
-		wireWindowControls();
-		wireSystemIntegration();
-		await createWindow();
-		// 不是从文件/链接启动时这两个数组为空，零成本
-		if (startupOpenTargets.files.length || startupOpenTargets.urls.length) queueOpenTargets(startupOpenTargets);
-		// second-instance 可能在窗口就绪前就把文件塞进队列了，这里补一次冲刷（队列为空时无成本）
-		flushOpenTargets();
-		void refreshSystemIntegrationOnStartup();
-		void startKernel().catch(async (error: unknown) => {
-			console.error("[desktop] Agent startup failed; browser remains available:", error);
-			// 运行时报废时本次启动立刻退回包内自带那份，别让用户只看到报错（文档 §十六 兜底原则）。
-			if (activeRuntimeVersion && !bypassRuntimeForThisBoot) {
-				bypassRuntimeForThisBoot = true;
-				try {
-					const url = await enqueueServerStep(() => startServerSidecar());
-					await syncAgentUrl(url);
-					await refreshKernelState(url, "local");
-					return;
-				} catch (fallbackError) {
-					console.error("[desktop] 退回安装包内运行时也失败了：", fallbackError);
+	void app.whenReady().then(async () => {
+		console.log("[desktop] app ready");
+		try {
+			wireWindowControls();
+			wireSystemIntegration();
+			await createWindow();
+			// 不是从文件/链接启动时这两个数组为空，零成本
+			if (startupOpenTargets.files.length || startupOpenTargets.urls.length) queueOpenTargets(startupOpenTargets);
+			// second-instance 可能在窗口就绪前就把文件塞进队列了，这里补一次冲刷（队列为空时无成本）
+			flushOpenTargets();
+			void refreshSystemIntegrationOnStartup();
+			void startKernel().catch(async (error: unknown) => {
+				console.error("[desktop] Agent startup failed; browser remains available:", error);
+				// 运行时报废时本次启动立刻退回包内自带那份，别让用户只看到报错（文档 §十六 兜底原则）。
+				if (activeRuntimeVersion && !bypassRuntimeForThisBoot) {
+					bypassRuntimeForThisBoot = true;
+					try {
+						const url = await enqueueServerStep(() => startServerSidecar());
+						await syncAgentUrl(url);
+						await refreshKernelState(url, "local");
+						return;
+					} catch (fallbackError) {
+						console.error("[desktop] 退回安装包内运行时也失败了：", fallbackError);
+					}
 				}
-			}
-			if (!browserHost?.browser.getSettings().agentUrl)
-				browserHost?.setAgentError(error instanceof Error ? error.message : String(error));
-		});
-		void wireAutoUpdater().catch((error: unknown) => console.warn("[desktop] updater unavailable:", error));
-	} catch (err) {
-		console.error("✖ 桌面版启动失败：", err);
-		exitOnStartupFailure(1);
-	}
-});
+				if (!browserHost?.browser.getSettings().agentUrl)
+					browserHost?.setAgentError(error instanceof Error ? error.message : String(error));
+			});
+			void wireAutoUpdater().catch((error: unknown) => console.warn("[desktop] updater unavailable:", error));
+		} catch (err) {
+			console.error("✖ 桌面版启动失败：", err);
+			exitOnStartupFailure(1);
+		}
+	});
+}
 
 app.on("window-all-closed", () => {
 	if (process.platform !== "darwin") app.quit();
@@ -1706,6 +1749,28 @@ async function wireAutoUpdater(): Promise<void> {
 		// 便携版 / 解压包 / dev：不碰 electron-updater，只把「为什么不能自更新」交给界面。
 		console.log(`[desktop] 不走应用内自动更新（${mode.reason}），界面给下载页入口`);
 		return;
+	}
+	if (process.platform === "darwin") {
+		const appBundle = resolveMacAppBundlePath(process.execPath);
+		const hasAppleDevSig = appBundle ? await hasAppleDeveloperSignature(appBundle) : false;
+		if (!hasAppleDevSig) {
+			// 无 Apple Developer ID 签名时，Squirrel.Mac (ShipIt) 会因签名校验失败拒绝更新；
+			// 改用自更新通道（下载 latest-mac.yml + zip → 校验 sha512 → ditto 解压 → 看门狗替换重启）。
+			console.log("[desktop] macOS 未检测到 Developer ID 签名，启用 macOS 原地自更新通道");
+			const githubRepo = readGithubRepoFromAppUpdate(process.resourcesPath);
+			controller.attach(
+				createMacSelfUpdaterAdapter({
+					currentVersion: app.getVersion(),
+					feedBaseUrl: feedOverride,
+					githubRepo,
+					quitApp: () => app.quit(),
+					log: (message) => console.warn(message),
+				}),
+			);
+			cancelTokenFactory = () => createMacCancelToken().token;
+			controller.start();
+			return;
+		}
 	}
 	const updaterModule = (await import("electron-updater")) as typeof import("electron-updater") & {
 		default?: { autoUpdater?: (typeof import("electron-updater"))["autoUpdater"] };

@@ -10,6 +10,7 @@ import {
 } from "./plugin-assets.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { ttsService, type TtsClient, type TtsEngine } from "./tts-service.js";
+import { sttService, type SttClient, type SttEngine } from "./stt-service.js";
 import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { cpSync, existsSync, lstatSync, readFileSync, readdirSync, watch as fsWatch } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -154,6 +155,8 @@ export interface PluginConversationSnapshot {
 	sessionDir?: string;
 	title: string;
 	model?: string;
+	/** 执行这一轮的引擎：额度类插件靠它分清「谁在花订阅」（与 `contracts/plugin.ts` 同口径）。 */
+	engine?: string;
 	at: number;
 	isStreaming: boolean;
 	messages: UiMessage[];
@@ -246,6 +249,10 @@ export interface PluginAgentTool {
 	namespace?: { name: string; description?: string; instructions?: string };
 	/** 模型怎么拿到这个工具：`direct`（默认）/ `codemode` / `deferred` / `model-only` / `hidden`。 */
 	exposure?: "direct" | "model-only" | "codemode" | "deferred" | "hidden";
+	/** 声明工具是否为只读（布尔或按参数动态判定）；缺省在只读模式下默认拒绝。 */
+	readOnly?: boolean | ((params: Record<string, unknown>) => boolean);
+	/** 外部工具（如 MCP `annotations.readOnlyHint`）提供的非受信任只读提示。 */
+	readOnlyHint?: boolean;
 	execute(
 		toolCallId: string,
 		params: Record<string, unknown>,
@@ -370,6 +377,7 @@ export interface PluginHost {
 		promptSnippet?: string;
 		promptGuidelines?: string[];
 		parameters?: Record<string, unknown>;
+		readOnly?: boolean | ((params: Record<string, unknown>) => boolean);
 		execute(args: Record<string, unknown>): Promise<unknown>;
 	}): () => void;
 	registerMarker<State = unknown>(marker: PluginMarkerDef<State>): () => void;
@@ -420,6 +428,7 @@ export interface PluginHost {
 		getAll(): Record<string, string>;
 	};
 	tts: TtsClient & { registerEngine(engine: TtsEngine): () => void };
+	stt: SttClient & { registerEngine(engine: SttEngine): () => void };
 	ensureDeps(specs: string[], opts?: { onProgress?: (msg: string) => void }): Promise<boolean>;
 	route(
 		method: "GET" | "POST" | "PUT" | "DELETE" | "OPTIONS",
@@ -3998,6 +4007,12 @@ export class PluginManager {
 				listVoices: (engine, options) => ttsService.listVoices(engine, options),
 				synthesize: (request) => ttsService.synthesize(request),
 			},
+			stt: {
+				registerEngine: (engine) => effects.add(`stt:${engine.id}`, sttService.registerEngine(info.id, engine)),
+				listEngines: () => sttService.listEngines(),
+				listModels: (engine, options) => sttService.listModels(engine, options),
+				transcribe: (request) => sttService.transcribe(request),
+			},
 			provide: (name, service) => host.services.provide(name, service),
 			get: (name) => host.services.get(name),
 			onService: (name, handler) => host.services.on(name, handler),
@@ -4059,6 +4074,7 @@ export class PluginManager {
 					promptSnippet: tool.promptSnippet,
 					promptGuidelines: tool.promptGuidelines,
 					parameters: tool.parameters,
+					...(tool.readOnly !== undefined ? { readOnly: tool.readOnly } : {}),
 					execute: async (
 						toolCallId: string,
 						params: Record<string, unknown>,

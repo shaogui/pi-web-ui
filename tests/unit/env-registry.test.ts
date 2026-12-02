@@ -24,21 +24,21 @@ const SCAN_ROOTS = [
 ];
 /** 生成物/依赖目录不参与（web/dist 的压缩产物、plugins/*\/node_modules 会把名字带进来）。 */
 const SKIP_DIRS = new Set(["node_modules", "dist", "build", "out", "artifacts", ".git", "coverage"]);
-/** 清单自身不是「读取点」——它当然会写出每个名字（含 docOnly 的说明）。 */
-const SKIP_FILES = new Set(["server/env-registry.ts"]);
+/** 清单自身与旧变量兼容层不是「新配置读取点」。 */
+const SKIP_FILES = new Set(["server/env-registry.ts", "shared/env-compat.ts", "bin/lib/env-compat.mjs"]);
 const SOURCE_EXT = /\.(ts|tsx|mts|cts|mjs|cjs|js|jsx)$/;
 
 /**
  * 四种真实读法，缺一个就会漏：
- * - `process.env.PI_WEB_PORT`（绝大多数）
- * - `env.PI_WEB_MANAGED`（注入式 `env` 参数，测试可直接塞假体）
- * - `env["PI_WEB_MANAGED"]` / `process.env[KEY_ENV]`（常量持名）
- * - `const X_ENV = "PI_WEB_RESTART_CHILD"`（名字只以字符串字面量出现）
+ * - `process.env.KEEL_PORT`（绝大多数）
+ * - `env.KEEL_MANAGED`（注入式 `env` 参数，测试可直接塞假体）
+ * - `env["KEEL_MANAGED"]` / `process.env[KEY_ENV]`（常量持名）
+ * - `const X_ENV = "KEEL_RESTART_CHILD"`（名字只以字符串字面量出现）
  */
 const PATTERNS = [
-	/\b(?:process\s*\.\s*env|env)\s*\.\s*(PI_[A-Z0-9_]+)/g,
-	/\b(?:process\s*\.\s*env|env)\s*\[\s*["'`](PI_[A-Z0-9_]+)["'`]\s*\]/g,
-	/["'`](PI_[A-Z0-9_]+)["'`]/g,
+	/\b(?:process\s*\.\s*env|env)\s*\.\s*((?:PI|KEEL)_[A-Z0-9_]+)/g,
+	/\b(?:process\s*\.\s*env|env)\s*\[\s*["'`]((?:PI|KEEL)_[A-Z0-9_]+)["'`]\s*\]/g,
+	/["'`]((?:PI|KEEL)_[A-Z0-9_]+)["'`]/g,
 ];
 
 type Hit = { name: string; at: string };
@@ -67,8 +67,8 @@ function collectEnvHits(): Hit[] {
 					pattern.lastIndex = 0;
 					for (const match of line.matchAll(pattern)) {
 						const name = match[1];
-						// 模板前缀（`__PI_WEB_ATTACH_${token}`）不是完整变量名。
-						if (!/^PI_[A-Z0-9_]+$/.test(name) || name.endsWith("_")) continue;
+						// 模板前缀（`__KEEL_ATTACH_${token}`）不是完整变量名。
+						if (!/^(?:PI|KEEL)_[A-Z0-9_]+$/.test(name) || name.endsWith("_")) continue;
 						hits.push({ name, at: `${rel}:${index + 1}` });
 					}
 				}
@@ -81,7 +81,7 @@ function collectEnvHits(): Hit[] {
 
 function documentedNames(file: string): Set<string> {
 	const text = readFileSync(join(ROOT, file), "utf8");
-	return new Set([...text.matchAll(/`(PI_[A-Z0-9_]+)`/g)].map((match) => match[1]));
+	return new Set([...text.matchAll(/`((?:PI|KEEL)_[A-Z0-9_]+)`/g)].map((match) => match[1]));
 }
 
 function mentions(text: string, name: string): boolean {

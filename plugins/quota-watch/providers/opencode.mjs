@@ -6,10 +6,9 @@ export const NAME = "OpenCode";
 export const NAME_EN = "OpenCode";
 
 /**
- * Console 网页右上角 Billing 抽屉背后调的同一批接口。
- * Bearer 推理 Key（`oc_sk_...`）可直接调用，无需浏览器登录态 cookie。
+ * Go 推理 API 的公开用量端点，接受调用模型时使用的同一把 Bearer Key。
  */
-const STATUS_URL = "https://opencode.ai/console/api/go/status";
+const STATUS_URL = "https://opencode.ai/inference/go/v1/usage";
 
 const PLAN_LABEL = { go: "Go", "go-plus": "Go Plus", "go-teams": "Go Teams" };
 
@@ -104,8 +103,7 @@ function keyFromPiEntry(entry) {
 
 /**
  * OpenCode Key 的取值顺序：设置里填的（含加密机密）→ 环境变量 → 本机 pi 已存的 provider 凭据。
- * 目标是「本机登录/配置过就不用再填」——用量接口认的是 Console 推理 Key（`oc_sk_...`），
- * 它就躺在 `~/.pi/agent/auth.json` / `provider-keys.json` 的 opencode 条目里。
+ * pi 配置目录遵循 PI_CODING_AGENT_DIR，便携版与隔离部署不能回读错误的默认目录。
  * @param {any} host
  * @param {Record<string, unknown>} settings
  * @param {string} home
@@ -121,8 +119,16 @@ function resolveKey(host, settings, home) {
 	}
 	const env = process.env.OPENCODE_API_KEY;
 	if (typeof env === "string" && env.trim()) return env.trim();
+	const configured = String(process.env.PI_CODING_AGENT_DIR ?? "").trim();
+	const agentDir = !configured
+		? join(home, ".pi", "agent")
+		: configured === "~"
+			? home
+			: /^~[/\\]/.test(configured)
+				? join(home, configured.slice(2))
+				: configured;
 	for (const file of ["auth.json", "provider-keys.json"]) {
-		const data = readJson(join(home, ".pi", "agent", file));
+		const data = readJson(join(agentDir, file));
 		if (!data || typeof data !== "object") continue;
 		for (const [name, value] of Object.entries(data)) {
 			if (!/opencode/i.test(name)) continue;
@@ -135,19 +141,22 @@ function resolveKey(host, settings, home) {
 
 /**
  * 一档用量计（5 小时 / 每周 / 每月）→ 卡片窗口。
- * Console 给的是微美分（1 美元 = 1e8 microcents）：limitMicroCents 为 0/缺失 = 免费不限量，不画窗口。
  * @param {string} id
  * @param {string} label
  * @param {string} labelEn
  * @param {any} meter
  */
 function meterWindow(id, label, labelEn, meter) {
-	const limit = Number(meter?.limitMicroCents);
-	if (!Number.isFinite(limit) || limit <= 0) return null;
-	const usedRaw = Number(meter?.usedMicroCents);
-	const used = Number.isFinite(usedRaw) && usedRaw > 0 ? usedRaw : 0;
-	const remaining = Math.min(100, Math.max(0, (1 - used / limit) * 100));
-	return makeWindow({ id, label, labelEn, remainingPercent: remaining, resetAt: meter?.resetsAt ?? "" });
+	if (meter?.percent === null || meter?.percent === undefined || meter?.percent === "") return null;
+	const used = Number(meter.percent);
+	if (!Number.isFinite(used)) return null;
+	return makeWindow({
+		id,
+		label,
+		labelEn,
+		usedPercent: Math.min(100, Math.max(0, used)),
+		resetAt: meter?.resetsAt ?? "",
+	});
 }
 
 /**
@@ -157,7 +166,7 @@ function planOf(status) {
 	const product = String(status?.product ?? "")
 		.trim()
 		.toLowerCase();
-	return PLAN_LABEL[product] ?? (product || "OpenCode");
+	return PLAN_LABEL[product] ?? (product || "Go");
 }
 
 /**
@@ -218,6 +227,17 @@ export async function collect({ host, settings = {}, home }) {
 				hintEn: "OpenCode key expired. Regenerate one in the Console and update it.",
 			});
 		}
+		if (error?.status === 403) {
+			return makeProvider(ID, {
+				name: NAME,
+				status: "unsupported",
+				source,
+				extra,
+				error: message,
+				hint: "该 Key 没有 Go 订阅权限：请确认账号已订阅 Go，或改用订阅者的个人 API Key。",
+				hintEn: "This key has no Go subscription access. Check the subscription or use a member's personal API key.",
+			});
+		}
 		const network = isNetworkError(error);
 		return makeProvider(ID, {
 			name: NAME,
@@ -230,22 +250,25 @@ export async function collect({ host, settings = {}, home }) {
 		});
 	}
 
-	const meters = status?.access?.meters ?? {};
+	const meters = status?.usage ?? {};
 	const windows = [
-		meterWindow("five-hour", "5 小时窗口", "5-hour window", meters.fiveHour),
-		meterWindow("weekly", "每周窗口", "Weekly window", meters.week),
-		meterWindow("monthly", "每月窗口", "Monthly window", meters.month),
+		meterWindow("five-hour", "5 小时窗口", "5-hour window", meters.rolling),
+		meterWindow("weekly", "每周窗口", "Weekly window", meters.weekly),
+		meterWindow("monthly", "每月窗口", "Monthly window", meters.monthly),
 	].filter(Boolean);
 	const plan = planOf(status);
 	if (!windows.length) {
-		// 该账号没有 Go 订阅窗口：免费模型不限量，订阅额度无从谈起
-		return localOnly({
-			plan,
-			hint: "该账号没有 Go 订阅用量窗口（免费模型不限量）。订阅 Go 后这里会显示 5 小时 / 每周 / 每月剩余额度。",
-			hintEn: "No Go subscription windows on this account (free models are unlimited).",
+		return makeProvider(ID, {
+			name: NAME,
+			status: "error",
+			source,
+			extra,
+			error: "接口未返回 usage 额度窗口",
+			hint: "OpenCode 用量接口没有返回可识别的额度数据，请稍后重试。",
+			hintEn: "The OpenCode usage endpoint returned no recognizable quota windows. Retry later.",
 		});
 	}
-	const endsAt = String(status?.access?.endsAt ?? "");
+	const endsAt = String(meters.monthly?.resetsAt ?? "");
 	const renewal = endsAt.length >= 10 ? ` · ${endsAt.slice(5, 10)} 续期` : "";
 	host.log?.(
 		"info",

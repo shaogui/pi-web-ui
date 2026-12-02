@@ -59,7 +59,7 @@ export function buildAssetCandidateUrls(specUrls: string[]): string[] {
 		out.push(trimmed);
 	}
 
-	const mirrorPrefix = process.env.PI_WEB_ASSET_MIRROR?.trim();
+	const mirrorPrefix = process.env.KEEL_ASSET_MIRROR?.trim();
 
 	for (const url of specUrls) {
 		if (!url) continue;
@@ -73,8 +73,8 @@ export function buildAssetCandidateUrls(specUrls: string[]): string[] {
 		push(url);
 
 		if (
-			process.env.PI_WEB_ASSET_AUTO_MIRROR !== "0" &&
-			process.env.PI_WEB_ASSET_AUTO_MIRROR !== "false" &&
+			process.env.KEEL_ASSET_AUTO_MIRROR !== "0" &&
+			process.env.KEEL_ASSET_AUTO_MIRROR !== "false" &&
 			(url.includes("github.com/") || url.includes("githubusercontent.com/"))
 		) {
 			push(`https://ghfast.top/${url}`);

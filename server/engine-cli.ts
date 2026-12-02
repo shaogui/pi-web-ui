@@ -84,10 +84,7 @@ export function resolveEngineCliLaunch(id: NativeCliEngineId, options: EngineCli
 	const args = options.args ?? [];
 	if (options.executablePath)
 		return resolveCliExecutableLaunch(options.executablePath, args, { ...options, autoDetect: false });
-	let file = findNativeCliExecutable(meta.cliCommand, { ...options, autoDetect: true });
-	if (!file && id === "dsh") {
-		file = findNativeCliExecutable("dst", { ...options, autoDetect: true });
-	}
+	const file = findNativeCliExecutable(meta.cliCommand, { ...options, autoDetect: true });
 	if (file) return unwrapExecutable(file, args, options);
 
 	const cliPackage = (meta as { cliPackageName?: string | null }).cliPackageName ?? meta.packageName;
@@ -97,10 +94,7 @@ export function resolveEngineCliLaunch(id: NativeCliEngineId, options: EngineCli
 			const manifest = JSON.parse(readFileSync(resolve(pkg.packagePath, "package.json"), "utf8")) as {
 				bin?: string | Record<string, string>;
 			};
-			const bin =
-				typeof manifest.bin === "string"
-					? manifest.bin
-					: (manifest.bin?.[meta.cliCommand] ?? (id === "dsh" ? manifest.bin?.dst : undefined));
+			const bin = typeof manifest.bin === "string" ? manifest.bin : manifest.bin?.[meta.cliCommand];
 			if (typeof bin === "string") {
 				const entry = resolve(pkg.packagePath, bin);
 				if (statSync(entry).isFile()) return unwrapExecutable(entry, args, options);
@@ -115,9 +109,10 @@ export function resolveEngineCliLaunch(id: NativeCliEngineId, options: EngineCli
 export async function probeEngineCliVersion(
 	id: NativeCliEngineId,
 	executablePath?: string,
+	refresh = false,
 ): Promise<{ available: boolean; version?: string; error?: string }> {
 	try {
-		const launch = resolveEngineCliLaunch(id, { executablePath, args: ["--version"] });
+		const launch = resolveEngineCliLaunch(id, { executablePath, args: ["--version"], refresh });
 		const result = await runProcess({ cmd: launch.file, args: launch.args, timeoutMs: 4000, maxBytes: 8192 });
 		if (result.spawnError) return { available: false, error: result.spawnError };
 		if (result.timedOut) return { available: false, error: "engine CLI --version timed out" };

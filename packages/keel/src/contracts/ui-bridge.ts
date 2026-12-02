@@ -126,6 +126,12 @@ export interface UiBridgePort {
 	 * `undefined` = headless（子代理 / 后台会话：dialog 立刻 `null`、不依赖浏览器）。
 	 */
 	uiContextFor(conversationId?: string): unknown;
+	/** 活动会话切换 / 列表变化时刷新 UI（重新投影当前会话的 statuses / widgets 并清理已关闭会话）。 */
+	refresh?(): void;
+	/** 连接初始化 / 重连时把当前活动会话的 statuses / widgets 同步给新连接。 */
+	syncCurrent?(): void;
+	/** 客户端运行时彻底销毁时释放宿主资源。 */
+	dispose?(): void;
 	installCli(): Promise<UiCliInstallResult>;
 	probe(): UiCliProbe;
 }

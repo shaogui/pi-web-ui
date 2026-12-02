@@ -528,30 +528,30 @@ describe("目录解析与缓存", () => {
 
 describe("env 读取", () => {
 	it("默认仓库与目录地址；off/空串可关掉", () => {
-		const saved = { repo: process.env["PI_WEB_PRESET_REPO"], url: process.env["PI_WEB_PRESET_CATALOG_URL"] };
+		const saved = { repo: process.env["KEEL_PRESET_REPO"], url: process.env["KEEL_PRESET_CATALOG_URL"] };
 		try {
-			delete process.env["PI_WEB_PRESET_REPO"];
-			delete process.env["PI_WEB_PRESET_CATALOG_URL"];
+			delete process.env["KEEL_PRESET_REPO"];
+			delete process.env["KEEL_PRESET_CATALOG_URL"];
 			expect(presetShareRepo()).toBe(DEFAULT_PRESET_REPO);
 			expect(presetCatalogUrl()).toBe(`https://raw.githubusercontent.com/${DEFAULT_PRESET_REPO}/main/index.json`);
 			expect(presetRepoUrl()).toBe(`https://github.com/${DEFAULT_PRESET_REPO}`);
 
-			process.env["PI_WEB_PRESET_REPO"] = "https://github.com/me/my-presets.git";
+			process.env["KEEL_PRESET_REPO"] = "https://github.com/me/my-presets.git";
 			expect(presetShareRepo()).toBe("me/my-presets");
 			expect(presetCatalogUrl()).toBe("https://raw.githubusercontent.com/me/my-presets/main/index.json");
 
-			process.env["PI_WEB_PRESET_CATALOG_URL"] = "https://example.com/c.json";
+			process.env["KEEL_PRESET_CATALOG_URL"] = "https://example.com/c.json";
 			expect(presetCatalogUrl()).toBe("https://example.com/c.json");
-			process.env["PI_WEB_PRESET_CATALOG_URL"] = "off";
+			process.env["KEEL_PRESET_CATALOG_URL"] = "off";
 			expect(presetCatalogUrl()).toBe("");
-			process.env["PI_WEB_PRESET_REPO"] = "0";
+			process.env["KEEL_PRESET_REPO"] = "0";
 			expect(presetShareRepo()).toBe("");
 			expect(presetCatalogUrl()).toBe("");
 		} finally {
-			if (saved.repo === undefined) delete process.env["PI_WEB_PRESET_REPO"];
-			else process.env["PI_WEB_PRESET_REPO"] = saved.repo;
-			if (saved.url === undefined) delete process.env["PI_WEB_PRESET_CATALOG_URL"];
-			else process.env["PI_WEB_PRESET_CATALOG_URL"] = saved.url;
+			if (saved.repo === undefined) delete process.env["KEEL_PRESET_REPO"];
+			else process.env["KEEL_PRESET_REPO"] = saved.repo;
+			if (saved.url === undefined) delete process.env["KEEL_PRESET_CATALOG_URL"];
+			else process.env["KEEL_PRESET_CATALOG_URL"] = saved.url;
 		}
 	});
 });
@@ -592,13 +592,13 @@ describe("issue 文本", () => {
 
 describe("分享令牌（无 gh 的直连 API 路径）", () => {
 	const saved = {
-		token: process.env["PI_WEB_PRESET_TOKEN"],
+		token: process.env["KEEL_PRESET_TOKEN"],
 		gh: process.env["GH_TOKEN"],
 		gha: process.env["GITHUB_TOKEN"],
 	};
 	const restore = () => {
 		for (const [k, v] of [
-			["PI_WEB_PRESET_TOKEN", saved.token],
+			["KEEL_PRESET_TOKEN", saved.token],
 			["GH_TOKEN", saved.gh],
 			["GITHUB_TOKEN", saved.gha],
 		] as const) {
@@ -607,9 +607,9 @@ describe("分享令牌（无 gh 的直连 API 路径）", () => {
 		}
 	};
 
-	it("令牌优先级：PI_WEB_PRESET_TOKEN > GH_TOKEN > GITHUB_TOKEN", () => {
+	it("令牌优先级：KEEL_PRESET_TOKEN > GH_TOKEN > GITHUB_TOKEN", () => {
 		try {
-			delete process.env["PI_WEB_PRESET_TOKEN"];
+			delete process.env["KEEL_PRESET_TOKEN"];
 			delete process.env["GH_TOKEN"];
 			delete process.env["GITHUB_TOKEN"];
 			expect(presetShareToken()).toBe("");
@@ -617,7 +617,7 @@ describe("分享令牌（无 gh 的直连 API 路径）", () => {
 			expect(presetShareToken()).toBe("g");
 			process.env["GH_TOKEN"] = "h";
 			expect(presetShareToken()).toBe("h");
-			process.env["PI_WEB_PRESET_TOKEN"] = "p";
+			process.env["KEEL_PRESET_TOKEN"] = "p";
 			expect(presetShareToken()).toBe("p");
 		} finally {
 			restore();
@@ -673,16 +673,16 @@ describe("分享令牌（无 gh 的直连 API 路径）", () => {
 	});
 
 	it("分享顺序：gh 不可用但有令牌 → method=api；两者都没有 → method=browser", async () => {
-		const savedRepo = process.env["PI_WEB_PRESET_REPO"];
-		const savedGh = process.env["PI_WEB_PRESET_GH"];
-		process.env["PI_WEB_PRESET_REPO"] = "o/r";
-		process.env["PI_WEB_PRESET_GH"] = join(tmpdir(), "pi-web-ui-no-such-gh-binary");
+		const savedRepo = process.env["KEEL_PRESET_REPO"];
+		const savedGh = process.env["KEEL_PRESET_GH"];
+		process.env["KEEL_PRESET_REPO"] = "o/r";
+		process.env["KEEL_PRESET_GH"] = join(tmpdir(), "pi-web-ui-no-such-gh-binary");
 		try {
 			vi.stubGlobal(
 				"fetch",
 				async () => new Response(JSON.stringify({ html_url: "https://github.com/o/r/issues/9" }), { status: 201 }),
 			);
-			process.env["PI_WEB_PRESET_TOKEN"] = "tok";
+			process.env["KEEL_PRESET_TOKEN"] = "tok";
 			const a = makePort({ presets: () => [{ ...SETTINGS, name: "P" } as never] });
 			await sharePresetVia(a.port, { type: "preset_share", name: "P" });
 			const apiMsg = a.sent[0] as Extract<ServerMessage, { type: "preset_share_result" }>;
@@ -690,7 +690,7 @@ describe("分享令牌（无 gh 的直连 API 路径）", () => {
 			expect(apiMsg.method).toBe("api");
 			expect(apiMsg.url).toContain("/issues/9");
 
-			delete process.env["PI_WEB_PRESET_TOKEN"];
+			delete process.env["KEEL_PRESET_TOKEN"];
 			const b = makePort({ presets: () => [{ ...SETTINGS, name: "P" } as never] });
 			await sharePresetVia(b.port, { type: "preset_share", name: "P" });
 			const webMsg = b.sent[0] as Extract<ServerMessage, { type: "preset_share_result" }>;
@@ -699,11 +699,11 @@ describe("分享令牌（无 gh 的直连 API 路径）", () => {
 			expect(webMsg.url).toContain("github.com/o/r/issues/new");
 		} finally {
 			vi.unstubAllGlobals();
-			delete process.env["PI_WEB_PRESET_TOKEN"];
-			if (savedRepo === undefined) delete process.env["PI_WEB_PRESET_REPO"];
-			else process.env["PI_WEB_PRESET_REPO"] = savedRepo;
-			if (savedGh === undefined) delete process.env["PI_WEB_PRESET_GH"];
-			else process.env["PI_WEB_PRESET_GH"] = savedGh;
+			delete process.env["KEEL_PRESET_TOKEN"];
+			if (savedRepo === undefined) delete process.env["KEEL_PRESET_REPO"];
+			else process.env["KEEL_PRESET_REPO"] = savedRepo;
+			if (savedGh === undefined) delete process.env["KEEL_PRESET_GH"];
+			else process.env["KEEL_PRESET_GH"] = savedGh;
 		}
 	});
 });
@@ -863,27 +863,27 @@ describe("编排：导入", () => {
 });
 
 describe("编排：分享与目录", () => {
-	it("分享关闭（PI_WEB_PRESET_REPO=0）时明确回执", async () => {
-		const saved = process.env["PI_WEB_PRESET_REPO"];
-		process.env["PI_WEB_PRESET_REPO"] = "0";
+	it("分享关闭（KEEL_PRESET_REPO=0）时明确回执", async () => {
+		const saved = process.env["KEEL_PRESET_REPO"];
+		process.env["KEEL_PRESET_REPO"] = "0";
 		try {
 			const { port, sent } = makePort({ presets: () => [{ ...SETTINGS, name: "P" } as never] });
 			await sharePresetVia(port, { type: "preset_share", name: "P" });
 			const msg = sent[0] as Extract<ServerMessage, { type: "preset_share_result" }>;
 			expect(msg.ok).toBe(false);
-			expect(msg.error).toContain("PI_WEB_PRESET_REPO");
+			expect(msg.error).toContain("KEEL_PRESET_REPO");
 			expect(msg.json).toBeTruthy();
 		} finally {
-			if (saved === undefined) delete process.env["PI_WEB_PRESET_REPO"];
-			else process.env["PI_WEB_PRESET_REPO"] = saved;
+			if (saved === undefined) delete process.env["KEEL_PRESET_REPO"];
+			else process.env["KEEL_PRESET_REPO"] = saved;
 		}
 	});
 
-	it("gh 不可用（PI_WEB_PRESET_GH 指向不存在的文件）时回落浏览器路径：method=browser + url + json", async () => {
-		const savedRepo = process.env["PI_WEB_PRESET_REPO"];
-		const savedGh = process.env["PI_WEB_PRESET_GH"];
-		process.env["PI_WEB_PRESET_REPO"] = "o/r";
-		process.env["PI_WEB_PRESET_GH"] = join(tmpdir(), "pi-web-ui-no-such-gh-binary");
+	it("gh 不可用（KEEL_PRESET_GH 指向不存在的文件）时回落浏览器路径：method=browser + url + json", async () => {
+		const savedRepo = process.env["KEEL_PRESET_REPO"];
+		const savedGh = process.env["KEEL_PRESET_GH"];
+		process.env["KEEL_PRESET_REPO"] = "o/r";
+		process.env["KEEL_PRESET_GH"] = join(tmpdir(), "pi-web-ui-no-such-gh-binary");
 		try {
 			const { port, sent } = makePort({ presets: () => [{ ...SETTINGS, name: "P" } as never] });
 			await sharePresetVia(port, { type: "preset_share", name: "P" });
@@ -895,10 +895,10 @@ describe("编排：分享与目录", () => {
 			expect(msg.name).toBe("P");
 			expect(msg.error).toContain("GitHub CLI");
 		} finally {
-			if (savedRepo === undefined) delete process.env["PI_WEB_PRESET_REPO"];
-			else process.env["PI_WEB_PRESET_REPO"] = savedRepo;
-			if (savedGh === undefined) delete process.env["PI_WEB_PRESET_GH"];
-			else process.env["PI_WEB_PRESET_GH"] = savedGh;
+			if (savedRepo === undefined) delete process.env["KEEL_PRESET_REPO"];
+			else process.env["KEEL_PRESET_REPO"] = savedRepo;
+			if (savedGh === undefined) delete process.env["KEEL_PRESET_GH"];
+			else process.env["KEEL_PRESET_GH"] = savedGh;
 		}
 	});
 
@@ -910,7 +910,7 @@ describe("编排：分享与目录", () => {
 		});
 		expect(zh).toContain("未检测到 GitHub CLI (gh)");
 		expect(zh).toContain("winget install --id GitHub.cli");
-		expect(zh).toContain("PI_WEB_PRESET_TOKEN");
+		expect(zh).toContain("KEEL_PRESET_TOKEN");
 
 		const en = diagnoseShareFailure({
 			ghError: "spawn gh ENOENT",
@@ -955,8 +955,8 @@ describe("编排：分享与目录", () => {
 		expect(perm).toContain("issues: write required");
 	});
 
-	it("PRESET_FIELD_META：75 个预设字段全部具有人类可读的中英文名称与说明", () => {
-		expect(PRESET_FIELD_NAMES.length).toBe(75);
+	it("PRESET_FIELD_META：76 个预设字段全部具有人类可读的中英文名称与说明", () => {
+		expect(PRESET_FIELD_NAMES.length).toBe(76);
 		for (const name of PRESET_FIELD_NAMES) {
 			const meta = PRESET_FIELD_META[name];
 			expect(meta, `meta for ${name}`).toBeDefined();
@@ -1130,10 +1130,10 @@ describe("编排：分享与目录", () => {
 	});
 
 	it("目录：抓取成功回执带 entries 与来源；关闭时 ok:false", async () => {
-		const savedUrl = process.env["PI_WEB_PRESET_CATALOG_URL"];
-		const savedRepo = process.env["PI_WEB_PRESET_REPO"];
-		delete process.env["PI_WEB_PRESET_REPO"];
-		process.env["PI_WEB_PRESET_CATALOG_URL"] = "https://example.com/main/index.json";
+		const savedUrl = process.env["KEEL_PRESET_CATALOG_URL"];
+		const savedRepo = process.env["KEEL_PRESET_REPO"];
+		delete process.env["KEEL_PRESET_REPO"];
+		process.env["KEEL_PRESET_CATALOG_URL"] = "https://example.com/main/index.json";
 		clearPresetCatalogCache();
 		vi.stubGlobal(
 			"fetch",
@@ -1153,10 +1153,10 @@ describe("编排：分享与目录", () => {
 			expect(msg.requestId).toBe("catalog:1");
 		} finally {
 			vi.unstubAllGlobals();
-			if (savedUrl === undefined) delete process.env["PI_WEB_PRESET_CATALOG_URL"];
-			else process.env["PI_WEB_PRESET_CATALOG_URL"] = savedUrl;
-			if (savedRepo === undefined) delete process.env["PI_WEB_PRESET_REPO"];
-			else process.env["PI_WEB_PRESET_REPO"] = savedRepo;
+			if (savedUrl === undefined) delete process.env["KEEL_PRESET_CATALOG_URL"];
+			else process.env["KEEL_PRESET_CATALOG_URL"] = savedUrl;
+			if (savedRepo === undefined) delete process.env["KEEL_PRESET_REPO"];
+			else process.env["KEEL_PRESET_REPO"] = savedRepo;
 			clearPresetCatalogCache();
 		}
 	});

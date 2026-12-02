@@ -26,7 +26,7 @@
 
 在 Meta 开发者平台启用 WhatsApp Business，配置 Phone Number ID 与具有 `whatsapp_business_messaging` 权限的 Access Token。在插件面板测试、保存并启动机器人。Token 通过宿主 secrets 保存，文件访问通过宿主 fs 权限控制。
 
-插件接收入口是 `POST /plugins-api/whatsapp/inbox`（反向代理子路径部署需加宿主前缀），接受 Meta webhook 的 `entry[].changes[].value.messages[]` JSON。入口受宿主 `PI_WEB_TOKEN` 鉴权；机器人关闭时返回 503。需要配置可信的 webhook 中继验证 Meta 签名，再携带宿主鉴权转发 JSON。本插件没有公开直连 webhook 的 GET challenge 和 Meta 签名验证，不能直接把未鉴权公网回调当作可信输入。
+插件接收入口是 `POST /plugins-api/whatsapp/inbox`（反向代理子路径部署需加宿主前缀），接受 Meta webhook 的 `entry[].changes[].value.messages[]` JSON。入口受宿主 `KEEL_TOKEN` 鉴权；机器人关闭时返回 503。需要配置可信的 webhook 中继验证 Meta 签名，再携带宿主鉴权转发 JSON。本插件没有公开直连 webhook 的 GET challenge 和 Meta 签名验证，不能直接把未鉴权公网回调当作可信输入。
 
 ## 能力边界
 

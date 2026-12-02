@@ -14,7 +14,7 @@ describe("canvas references", () => {
 	it("loads graph metadata, escapes the title, and instructs get before an explicit run", async () => {
 		const dataDir = tempDir();
 		const cwd = tempDir();
-		vi.stubEnv("PI_WEB_DATA_DIR", dataDir);
+		vi.stubEnv("KEEL_DATA_DIR", dataDir);
 		const graph = createDefaultCanvasGraph("pipeline.png");
 		graph.name = 'Build "UI" <safe> & test';
 		await saveCanvasGraph(dataDir, graph);
@@ -45,7 +45,7 @@ describe("canvas references", () => {
 		"rejects invalid or missing graph %j without a file fallback",
 		async (id) => {
 			const dataDir = tempDir();
-			vi.stubEnv("PI_WEB_DATA_DIR", dataDir);
+			vi.stubEnv("KEEL_DATA_DIR", dataDir);
 			mkdirSync(join(dataDir, "canvas"));
 			writeFileSync(join(dataDir, "canvas", "corrupt.json"), "invalid JSON");
 			writeFileSync(join(dataDir, "canvas", "mismatch.json"), JSON.stringify({ id: "other" }));
@@ -160,6 +160,7 @@ function makeCtx(opts: {
 			softCapByModel: {},
 			botDraftModel: null,
 			botDraftThinking: "off" as const,
+			botDraftPrompt: "",
 		},
 		session: { model: null, modelRuntime: null } as unknown as AttachmentContext["session"],
 	};
@@ -190,8 +191,8 @@ describe("buildAttachmentMessages — 编辑重问附件恢复", () => {
 	});
 	it("新 fileData 上传的 aside 卡带 upload:true（供按路径恢复）", async () => {
 		const dataDir = tempDir();
-		const oldDataDir = process.env.PI_WEB_DATA_DIR;
-		process.env.PI_WEB_DATA_DIR = dataDir;
+		const oldDataDir = process.env.KEEL_DATA_DIR;
+		process.env.KEEL_DATA_DIR = dataDir;
 		try {
 			const notices: { level: string; text: string }[] = [];
 			const ctx = makeCtx({ dataDir, cwd: tempDir(), notices });
@@ -212,15 +213,15 @@ describe("buildAttachmentMessages — 编辑重问附件恢复", () => {
 			expect(abs.startsWith(uploadsRoot(dataDir).replace(/\\/g, "/"))).toBe(true);
 			expect(out[0].message.content[0].text).toBe(`<file path="${abs}" size="15" />`);
 		} finally {
-			if (oldDataDir === undefined) delete process.env.PI_WEB_DATA_DIR;
-			else process.env.PI_WEB_DATA_DIR = oldDataDir;
+			if (oldDataDir === undefined) delete process.env.KEEL_DATA_DIR;
+			else process.env.KEEL_DATA_DIR = oldDataDir;
 		}
 	});
 
 	it("恢复的 uploadPath 从 uploads 目录重读字节、按同路径附加", async () => {
 		const dataDir = tempDir();
-		const oldDataDir = process.env.PI_WEB_DATA_DIR;
-		process.env.PI_WEB_DATA_DIR = dataDir;
+		const oldDataDir = process.env.KEEL_DATA_DIR;
+		process.env.KEEL_DATA_DIR = dataDir;
 		try {
 			const clientId = "edit-client";
 			const { abs, displayName } = saveUpload(clientId, "data.bin", Buffer.from([0, 1, 2, 3, 4]), dataDir);
@@ -241,15 +242,15 @@ describe("buildAttachmentMessages — 编辑重问附件恢复", () => {
 			expect(out[0].message.details.path).toBe(abs.replace(/\\/g, "/"));
 			expect(out[0].message.content[0].text).toContain('size="5"');
 		} finally {
-			if (oldDataDir === undefined) delete process.env.PI_WEB_DATA_DIR;
-			else process.env.PI_WEB_DATA_DIR = oldDataDir;
+			if (oldDataDir === undefined) delete process.env.KEEL_DATA_DIR;
+			else process.env.KEEL_DATA_DIR = oldDataDir;
 		}
 	});
 
 	it("恢复的 uploadPath 越出本客户端 uploads 目录 → 拒绝 + notice", async () => {
 		const dataDir = tempDir();
-		const oldDataDir = process.env.PI_WEB_DATA_DIR;
-		process.env.PI_WEB_DATA_DIR = dataDir;
+		const oldDataDir = process.env.KEEL_DATA_DIR;
+		process.env.KEEL_DATA_DIR = dataDir;
 		try {
 			const other = saveUpload("other-client", "x.txt", Buffer.from("x"), dataDir);
 			const notices: { level: string; text: string }[] = [];
@@ -264,15 +265,15 @@ describe("buildAttachmentMessages — 编辑重问附件恢复", () => {
 			expect(out.length).toBe(0);
 			expect(notices.some((n) => /路径不在本客户端上传目录/.test(n.text))).toBe(true);
 		} finally {
-			if (oldDataDir === undefined) delete process.env.PI_WEB_DATA_DIR;
-			else process.env.PI_WEB_DATA_DIR = oldDataDir;
+			if (oldDataDir === undefined) delete process.env.KEEL_DATA_DIR;
+			else process.env.KEEL_DATA_DIR = oldDataDir;
 		}
 	});
 
 	it("恢复的 uploadPath 文件已被清理 → notice + 跳过", async () => {
 		const dataDir = tempDir();
-		const oldDataDir = process.env.PI_WEB_DATA_DIR;
-		process.env.PI_WEB_DATA_DIR = dataDir;
+		const oldDataDir = process.env.KEEL_DATA_DIR;
+		process.env.KEEL_DATA_DIR = dataDir;
 		try {
 			const notices: { level: string; text: string }[] = [];
 			const ctx = makeCtx({ dataDir, cwd: tempDir(), clientId: "edit-client", notices });
@@ -286,8 +287,8 @@ describe("buildAttachmentMessages — 编辑重问附件恢复", () => {
 			expect(out.length).toBe(0);
 			expect(notices.some((n) => /已被清理或不可读/.test(n.text))).toBe(true);
 		} finally {
-			if (oldDataDir === undefined) delete process.env.PI_WEB_DATA_DIR;
-			else process.env.PI_WEB_DATA_DIR = oldDataDir;
+			if (oldDataDir === undefined) delete process.env.KEEL_DATA_DIR;
+			else process.env.KEEL_DATA_DIR = oldDataDir;
 		}
 	});
 

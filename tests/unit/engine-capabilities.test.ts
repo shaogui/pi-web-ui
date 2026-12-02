@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-	DEFAULT_DSH_CAPABILITIES,
-	DEFAULT_PI_CAPABILITIES,
-	resolveEngineCapabilities,
-} from "../../server/engine-capabilities.js";
+import { DEFAULT_PI_CAPABILITIES, resolveEngineCapabilities } from "../../server/engine-capabilities.js";
 import { BaseAgentDriver, type AgentCapabilities, type AgentEventSink } from "../../server/universal/driver-base.js";
 
 class DummyDriver extends BaseAgentDriver {
@@ -32,15 +28,6 @@ describe("engine-capabilities", () => {
 		expect(DEFAULT_PI_CAPABILITIES.subagents).toBe(true);
 		expect(DEFAULT_PI_CAPABILITIES.lazyTools).toBe(true);
 		expect(DEFAULT_PI_CAPABILITIES.softCap).toBe(true);
-	});
-
-	it("DSH 引擎明确禁用不支持的特性", () => {
-		expect(DEFAULT_DSH_CAPABILITIES.remoteSsh).toBe(false);
-		expect(DEFAULT_DSH_CAPABILITIES.conversationRef).toBe(false);
-		expect(DEFAULT_DSH_CAPABILITIES.pageRef).toBe(false);
-		expect(DEFAULT_DSH_CAPABILITIES.planMode).toBe(false);
-		expect(DEFAULT_DSH_CAPABILITIES.subagents).toBe(false);
-		expect(DEFAULT_DSH_CAPABILITIES.lazyTools).toBe(false);
 	});
 
 	it("resolveEngineCapabilities 能够正确合并 patch", () => {

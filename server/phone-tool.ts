@@ -1,12 +1,13 @@
 import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { PHONE_TOOL_NAME } from "./tool-manager.js";
+import type { PhoneCallFn } from "../packages/keel/src/contracts/phone.js";
 
 const PHONE_CALL_DEFAULT_TIMEOUT_MS = 20_000;
 const PHONE_CALL_MIN_TIMEOUT_MS = 1_000;
 const PHONE_CALL_MAX_TIMEOUT_MS = 60_000;
 
-export type PhoneCallResult = { ok: true; result?: unknown } | { ok: false; error: string };
+export type { PhoneCallResult } from "../packages/keel/src/contracts/phone.js";
 
 /** `op` 的枚举：schema 显式列出，运行时仍接受任意非空字符串（旧客户端兼容）。 */
 export const PHONE_OPS = [
@@ -108,11 +109,7 @@ export function extractPhoneShot(
 
 export function makePhoneTool(
 	clientSession: {
-		phoneCall: (
-			req: { op: string; args?: Record<string, unknown>; timeoutMs: number },
-			sig: { aborted?: boolean },
-			conversationId?: string,
-		) => Promise<PhoneCallResult>;
+		phoneCall: PhoneCallFn;
 		canSeeImages?: () => boolean;
 		transcribeToolImage?: (
 			image: { data: string; mimeType: string },

@@ -40,16 +40,10 @@ describe("引擎列表元数据与安装检测 (SUPPORTED_ENGINES & EnginePicker
 
 	it("SUPPORTED_ENGINES 完整定义了各引擎的全局包名与一键安装命令", () => {
 		const pi = SUPPORTED_ENGINES.find((e) => e.id === "pi");
-		const dsh = SUPPORTED_ENGINES.find((e) => e.id === "dsh");
 		const claude = SUPPORTED_ENGINES.find((e) => e.id === "claude");
 
 		expect(pi).toBeDefined();
 		expect(pi?.packageName).toBe("@earendil-works/pi-coding-agent");
-
-		// DSH 的可卸载包与安装命令同时覆盖 TUI，避免只装库却启动不了 dsh-tui。
-		expect(dsh).toBeDefined();
-		expect(dsh?.packageName).toBe("@deepseek-ai/dsh");
-		expect(dsh?.installCommand).toBe("npm i -g @deepseek-ai/dsh @deepseek-harness-tui/dsh-tui");
 
 		expect(claude).toBeDefined();
 		expect(claude?.packageName).toBe("@anthropic-ai/claude-code");
@@ -62,8 +56,8 @@ describe("引擎列表元数据与安装检测 (SUPPORTED_ENGINES & EnginePicker
 	it("包名与安装命令单一来源于引擎目录，界面不再手抄一份", () => {
 		for (const item of SUPPORTED_ENGINES) {
 			const engine = ENGINE_CATALOG[item.id as keyof typeof ENGINE_CATALOG];
-			expect(item.packageName).toBe(engine.packageName);
-			expect(item.installCommand).toBe(engine.installCommand);
+			expect(item.packageName ?? null).toBe(engine.packageName);
+			expect(item.installCommand ?? null).toBe(engine.packageName ? engine.installCommand : null);
 		}
 	});
 
@@ -72,7 +66,7 @@ describe("引擎列表元数据与安装检测 (SUPPORTED_ENGINES & EnginePicker
 			engine: "pi",
 			engines: [
 				{ id: "pi", installed: true, packageName: "@earendil-works/pi-coding-agent" },
-				{ id: "dsh", installed: false, packageName: "@deepseek-ai/dsh" },
+				{ id: "codex", installed: false, packageName: "@openai/codex" },
 				{ id: "claude", installed: false, packageName: "@anthropic-ai/claude-code" },
 			],
 		});
@@ -93,15 +87,15 @@ describe("引擎列表元数据与安装检测 (SUPPORTED_ENGINES & EnginePicker
 		const items = container.querySelectorAll(".engine-picker-item");
 		expect(items.length).toBe(SUPPORTED_ENGINES.length);
 
-		const dshItem = Array.from(items).find((el) => el.classList.contains("engine-dsh")) as HTMLElement;
-		expect(dshItem).toBeTruthy();
-		expect(dshItem.classList.contains("uninstalled")).toBe(true);
+		const codexItem = Array.from(items).find((el) => el.classList.contains("engine-codex")) as HTMLElement;
+		expect(codexItem).toBeTruthy();
+		expect(codexItem.classList.contains("uninstalled")).toBe(true);
 
-		const uninstalledTag = dshItem.querySelector(".engine-picker-item-tag.uninstalled");
+		const uninstalledTag = codexItem.querySelector(".engine-picker-item-tag.uninstalled");
 		expect(uninstalledTag).toBeTruthy();
 		expect(uninstalledTag?.textContent).toBe("未安装");
 
-		const installBtn = dshItem.querySelector(".engine-picker-install-btn") as HTMLButtonElement;
+		const installBtn = codexItem.querySelector(".engine-picker-install-btn") as HTMLButtonElement;
 		expect(installBtn).toBeTruthy();
 		expect(installBtn.textContent).toContain("安装");
 
@@ -111,16 +105,16 @@ describe("引擎列表元数据与安装检测 (SUPPORTED_ENGINES & EnginePicker
 		});
 		expect(sentMessages.filter((m) => m.type === "switch_engine")).toHaveLength(0);
 		expect(runCommandEvents).toHaveLength(1);
-		expect(runCommandEvents[0].detail.command).toBe("npm i -g @deepseek-ai/dsh @deepseek-harness-tui/dsh-tui");
-		expect(runCommandEvents[0].detail.title).toBe("安装 DSH 引擎");
+		expect(runCommandEvents[0].detail.command).toBe("npm i -g @openai/codex");
+		expect(runCommandEvents[0].detail.title).toBe("安装 CODEX 引擎");
 
 		act(() => {
 			triggerBtn.click();
 		});
-		const newDshItem = container.querySelector(".engine-picker-item.engine-dsh") as HTMLElement;
-		expect(newDshItem).toBeTruthy();
+		const newCodexItem = container.querySelector(".engine-picker-item.engine-codex") as HTMLElement;
+		expect(newCodexItem).toBeTruthy();
 		act(() => {
-			newDshItem.click();
+			newCodexItem.click();
 		});
 		expect(sentMessages.filter((m) => m.type === "switch_engine")).toHaveLength(0);
 		expect(runCommandEvents).toHaveLength(2);
@@ -131,7 +125,7 @@ describe("引擎列表元数据与安装检测 (SUPPORTED_ENGINES & EnginePicker
 			engine: "pi",
 			engines: [
 				{ id: "pi", installed: true, packageName: "@earendil-works/pi-coding-agent" },
-				{ id: "dsh", installed: true, packageName: "@deepseek-ai/dsh", version: "0.2.0" },
+				{ id: "codex", installed: true, packageName: "@openai/codex", version: "0.2.0" },
 			],
 		});
 
@@ -145,18 +139,18 @@ describe("引擎列表元数据与安装检测 (SUPPORTED_ENGINES & EnginePicker
 			triggerBtn.click();
 		});
 
-		const dshItem = container.querySelector(".engine-picker-item.engine-dsh") as HTMLElement;
-		expect(dshItem).toBeTruthy();
-		expect(dshItem.classList.contains("uninstalled")).toBe(false);
+		const codexItem = container.querySelector(".engine-picker-item.engine-codex") as HTMLElement;
+		expect(codexItem).toBeTruthy();
+		expect(codexItem.classList.contains("uninstalled")).toBe(false);
 
-		expect(dshItem.querySelector(".engine-picker-item-tag.uninstalled")).toBeNull();
-		expect(dshItem.querySelector(".engine-picker-install-btn")).toBeNull();
+		expect(codexItem.querySelector(".engine-picker-item-tag.uninstalled")).toBeNull();
+		expect(codexItem.querySelector(".engine-picker-install-btn")).toBeNull();
 
 		sentMessages = [];
 		act(() => {
-			dshItem.click();
+			codexItem.click();
 		});
-		expect(sentMessages).toContainEqual({ type: "switch_engine", engine: "dsh" });
+		expect(sentMessages).toContainEqual({ type: "switch_engine", engine: "codex" });
 		expect(runCommandEvents).toHaveLength(0);
 	});
 
@@ -185,9 +179,9 @@ describe("引擎列表元数据与安装检测 (SUPPORTED_ENGINES & EnginePicker
 			engines: [
 				{ id: "pi", installed: true, packageName: "@earendil-works/pi-coding-agent" },
 				{
-					id: "dsh",
+					id: "codex",
 					installed: true,
-					packageName: "@deepseek-ai/dsh",
+					packageName: "@openai/codex",
 					version: "0.1.0",
 					latestVersion: "0.2.0",
 					hasUpdate: true,
@@ -205,14 +199,14 @@ describe("引擎列表元数据与安装检测 (SUPPORTED_ENGINES & EnginePicker
 			triggerBtn.click();
 		});
 
-		const dshItem = container.querySelector(".engine-picker-item.engine-dsh") as HTMLElement;
-		expect(dshItem).toBeTruthy();
+		const codexItem = container.querySelector(".engine-picker-item.engine-codex") as HTMLElement;
+		expect(codexItem).toBeTruthy();
 
-		const updateTag = dshItem.querySelector(".engine-picker-item-tag.update-available");
+		const updateTag = codexItem.querySelector(".engine-picker-item-tag.update-available");
 		expect(updateTag).toBeTruthy();
 		expect(updateTag?.textContent).toBe("可更新");
 
-		const updateBtn = dshItem.querySelector(".engine-picker-update-btn") as HTMLButtonElement;
+		const updateBtn = codexItem.querySelector(".engine-picker-update-btn") as HTMLButtonElement;
 		expect(updateBtn).toBeTruthy();
 		expect(updateBtn.textContent).toContain("更新");
 
@@ -222,16 +216,16 @@ describe("引擎列表元数据与安装检测 (SUPPORTED_ENGINES & EnginePicker
 		});
 		expect(sentMessages.filter((m) => m.type === "switch_engine")).toHaveLength(0);
 		expect(runCommandEvents).toHaveLength(0);
-		expect(sentMessages).toContainEqual({ type: "update_engine", engineId: "dsh" });
+		expect(sentMessages).toContainEqual({ type: "update_engine", engineId: "codex" });
 
 		act(() => {
 			triggerBtn.click();
 		});
-		const newDshItem = container.querySelector(".engine-picker-item.engine-dsh") as HTMLElement;
+		const newCodexItem = container.querySelector(".engine-picker-item.engine-codex") as HTMLElement;
 		act(() => {
-			newDshItem.click();
+			newCodexItem.click();
 		});
-		expect(sentMessages).toContainEqual({ type: "switch_engine", engine: "dsh" });
+		expect(sentMessages).toContainEqual({ type: "switch_engine", engine: "codex" });
 	});
 
 	it("正在执行后台更新的引擎显示「更新中…」标签与禁用旋转按钮，点击不重复触发更新", () => {
@@ -240,9 +234,9 @@ describe("引擎列表元数据与安装检测 (SUPPORTED_ENGINES & EnginePicker
 			engines: [
 				{ id: "pi", installed: true, packageName: "@earendil-works/pi-coding-agent" },
 				{
-					id: "dsh",
+					id: "codex",
 					installed: true,
-					packageName: "@deepseek-ai/dsh",
+					packageName: "@openai/codex",
 					version: "0.1.0",
 					latestVersion: "0.2.0",
 					hasUpdate: true,
@@ -261,14 +255,14 @@ describe("引擎列表元数据与安装检测 (SUPPORTED_ENGINES & EnginePicker
 			triggerBtn.click();
 		});
 
-		const dshItem = container.querySelector(".engine-picker-item.engine-dsh") as HTMLElement;
-		expect(dshItem).toBeTruthy();
+		const codexItem = container.querySelector(".engine-picker-item.engine-codex") as HTMLElement;
+		expect(codexItem).toBeTruthy();
 
-		const updateTag = dshItem.querySelector(".engine-picker-item-tag.update-available");
+		const updateTag = codexItem.querySelector(".engine-picker-item-tag.update-available");
 		expect(updateTag).toBeTruthy();
 		expect(updateTag?.textContent).toBe("更新中…");
 
-		const updateBtn = dshItem.querySelector(".engine-picker-update-btn") as HTMLButtonElement;
+		const updateBtn = codexItem.querySelector(".engine-picker-update-btn") as HTMLButtonElement;
 		expect(updateBtn).toBeTruthy();
 		expect(updateBtn.disabled).toBe(true);
 		expect(updateBtn.textContent).toContain("更新中…");
@@ -286,7 +280,7 @@ describe("引擎列表元数据与安装检测 (SUPPORTED_ENGINES & EnginePicker
 			engine: "pi",
 			engines: [
 				{ id: "pi", installed: true, packageName: "@earendil-works/pi-coding-agent" },
-				{ id: "dsh", installed: true, packageName: "@deepseek-ai/dsh" },
+				{ id: "codex", installed: true, packageName: "@openai/codex" },
 			],
 		});
 
@@ -315,7 +309,7 @@ describe("引擎列表元数据与安装检测 (SUPPORTED_ENGINES & EnginePicker
 			engine: "pi",
 			engines: [
 				{ id: "pi", installed: true, packageName: "@earendil-works/pi-coding-agent" },
-				{ id: "dsh", installed: true, packageName: "@deepseek-ai/dsh", version: "0.1.0" },
+				{ id: "codex", installed: true, packageName: "@openai/codex", version: "0.1.0" },
 			],
 		});
 
@@ -329,10 +323,10 @@ describe("引擎列表元数据与安装检测 (SUPPORTED_ENGINES & EnginePicker
 			triggerBtn.click();
 		});
 
-		const dshItem = container.querySelector(".engine-picker-item.engine-dsh") as HTMLElement;
-		expect(dshItem).toBeTruthy();
+		const codexItem = container.querySelector(".engine-picker-item.engine-codex") as HTMLElement;
+		expect(codexItem).toBeTruthy();
 
-		const uninstallBtn = dshItem.querySelector(".engine-picker-uninstall-btn") as HTMLButtonElement;
+		const uninstallBtn = codexItem.querySelector(".engine-picker-uninstall-btn") as HTMLButtonElement;
 		expect(uninstallBtn).toBeTruthy();
 		expect(uninstallBtn.textContent).toContain("卸载");
 		expect(uninstallBtn.disabled).toBe(false);
@@ -348,15 +342,15 @@ describe("引擎列表元数据与安装检测 (SUPPORTED_ENGINES & EnginePicker
 		act(() => {
 			uninstallBtn.click();
 		});
-		expect(sentMessages).toContainEqual({ type: "uninstall_engine", engineId: "dsh" });
+		expect(sentMessages).toContainEqual({ type: "uninstall_engine", engineId: "codex" });
 	});
 
 	it("内置核心引擎 pi 不显示卸载按钮", () => {
 		setAppGlobals({
-			engine: "dsh",
+			engine: "codex",
 			engines: [
 				{ id: "pi", installed: true, packageName: "@earendil-works/pi-coding-agent" },
-				{ id: "dsh", installed: true, packageName: "@deepseek-ai/dsh", version: "0.1.0" },
+				{ id: "codex", installed: true, packageName: "@openai/codex", version: "0.1.0" },
 			],
 		});
 
@@ -377,10 +371,10 @@ describe("引擎列表元数据与安装检测 (SUPPORTED_ENGINES & EnginePicker
 
 	it("当前激活选中的第三方引擎卸载按钮处于禁用态，不可触发卸载", () => {
 		setAppGlobals({
-			engine: "dsh",
+			engine: "codex",
 			engines: [
 				{ id: "pi", installed: true, packageName: "@earendil-works/pi-coding-agent" },
-				{ id: "dsh", installed: true, packageName: "@deepseek-ai/dsh", version: "0.1.0" },
+				{ id: "codex", installed: true, packageName: "@openai/codex", version: "0.1.0" },
 			],
 		});
 
@@ -394,10 +388,10 @@ describe("引擎列表元数据与安装检测 (SUPPORTED_ENGINES & EnginePicker
 			triggerBtn.click();
 		});
 
-		const dshItem = container.querySelector(".engine-picker-item.engine-dsh") as HTMLElement;
-		expect(dshItem).toBeTruthy();
+		const codexItem = container.querySelector(".engine-picker-item.engine-codex") as HTMLElement;
+		expect(codexItem).toBeTruthy();
 
-		const uninstallBtn = dshItem.querySelector(".engine-picker-uninstall-btn") as HTMLButtonElement;
+		const uninstallBtn = codexItem.querySelector(".engine-picker-uninstall-btn") as HTMLButtonElement;
 		expect(uninstallBtn).toBeTruthy();
 		expect(uninstallBtn.disabled).toBe(true);
 
@@ -414,9 +408,9 @@ describe("引擎列表元数据与安装检测 (SUPPORTED_ENGINES & EnginePicker
 			engines: [
 				{ id: "pi", installed: true, packageName: "@earendil-works/pi-coding-agent" },
 				{
-					id: "dsh",
+					id: "codex",
 					installed: true,
-					packageName: "@deepseek-ai/dsh",
+					packageName: "@openai/codex",
 					version: "0.1.0",
 					uninstalling: true,
 				},
@@ -433,14 +427,14 @@ describe("引擎列表元数据与安装检测 (SUPPORTED_ENGINES & EnginePicker
 			triggerBtn.click();
 		});
 
-		const dshItem = container.querySelector(".engine-picker-item.engine-dsh") as HTMLElement;
-		expect(dshItem).toBeTruthy();
+		const codexItem = container.querySelector(".engine-picker-item.engine-codex") as HTMLElement;
+		expect(codexItem).toBeTruthy();
 
-		const uninstallTag = dshItem.querySelector(".engine-picker-item-tag.uninstalling");
+		const uninstallTag = codexItem.querySelector(".engine-picker-item-tag.uninstalling");
 		expect(uninstallTag).toBeTruthy();
 		expect(uninstallTag?.textContent).toBe("卸载中…");
 
-		const uninstallBtn = dshItem.querySelector(".engine-picker-uninstall-btn") as HTMLButtonElement;
+		const uninstallBtn = codexItem.querySelector(".engine-picker-uninstall-btn") as HTMLButtonElement;
 		expect(uninstallBtn).toBeTruthy();
 		expect(uninstallBtn.disabled).toBe(true);
 		expect(uninstallBtn.textContent).toContain("卸载中…");

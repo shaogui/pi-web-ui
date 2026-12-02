@@ -14,6 +14,7 @@ export function createMockHost(overrides) {
 	const logs = [];
 	const settingsState = { ...(isPlainObject(overrides.settings) ? overrides.settings : {}) };
 	const ttsEngines = new Map();
+	const sttEngines = new Map();
 	const handlerMap = new Map();
 	const handlersOf = (method) => {
 		let arr = handlerMap.get(method);
@@ -258,6 +259,39 @@ export function createMockHost(overrides) {
 					rate: request.rate ?? 1,
 					signal: request.signal ?? new AbortController().signal,
 				});
+			},
+		},
+		stt: {
+			registerEngine: (engine) => {
+				if (sttEngines.has(engine.id)) throw new Error(`mock: STT engine already registered: ${engine.id}`);
+				sttEngines.set(engine.id, engine);
+				return () => {
+					if (sttEngines.get(engine.id) === engine) sttEngines.delete(engine.id);
+				};
+			},
+			listEngines: () =>
+				[...sttEngines.values()].map(({ id, label, labelEn }) => ({
+					id,
+					label,
+					...(labelEn ? { labelEn } : {}),
+				})),
+			listModels: async (id, options = {}) => {
+				const engine = sttEngines.get(id);
+				if (!engine) throw new Error(`mock: STT engine unavailable: ${id}`);
+				if (!engine.listModels) return [];
+				return engine.listModels({ ...options, signal: options.signal ?? new AbortController().signal });
+			},
+			transcribe: async (request) => {
+				const id = request.engine || sttEngines.keys().next().value;
+				const engine = sttEngines.get(id);
+				if (!engine) throw new Error(`mock: STT engine unavailable: ${id || "unspecified"}`);
+				const result = await engine.transcribe({
+					...request,
+					engine: id,
+					allowInstall: request.allowInstall === true,
+					signal: request.signal ?? new AbortController().signal,
+				});
+				return { ...result, engine: id };
 			},
 		},
 		provide: (name, service) => host.services.provide(name, service),

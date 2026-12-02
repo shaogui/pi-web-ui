@@ -31,7 +31,7 @@ rootfs（Ubuntu 24.04 arm64，APK assets 内分卷）
   └─ node-pty 原生绑定（构建期在 rootfs 内编译，ABI 与运行期完全一致）
 ```
 
-启动链：WebView 调 `start` → Service 用 proot 拉起 `node dist/server/index.js`（`PI_WEB_HOST=127.0.0.1`、`PI_WEB_PORT` 随机、`PI_WEB_TOKEN` 随机、`PI_WEB_DATA_DIR=filesDir/data/`、`PI_WEB_CWD=filesDir/workspace/`）→ 解析 stdout 拿 `<port>` 与 token → WebView `loadUrl("http://127.0.0.1:<port>/?token=…")`。之后一切走既有协议与快照。
+启动链：WebView 调 `start` → Service 用 proot 拉起 `node dist/server/index.js`（`KEEL_HOST=127.0.0.1`、`KEEL_PORT` 随机、`KEEL_TOKEN` 随机、`KEEL_DATA_DIR=filesDir/data/`、`--cwd filesDir/workspace/`）→ 解析 stdout 拿 `<port>` 与 token → WebView `loadUrl("http://127.0.0.1:<port>/?token=…")`。之后一切走既有协议与快照。
 
 **UI 零重写**：不用 Flutter 自研聊天界面，直接复用 `web/dist` 构建产物（dsh-go 也把「官方 Web + WebView」做了兜底路线，证明此路可用；我们把这当主线，收益是所有既有 UI 能力与主题免移植）。
 
@@ -53,15 +53,15 @@ rootfs（Ubuntu 24.04 arm64，APK assets 内分卷）
 
 ## 事实源（★=本篇唯一单源）
 
-| 功能                                          | 事实源                                                                                                                 |
-| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| 本机引擎文档（本篇）★                         | `docs/mobile-local-engine.md`                                                                                          |
-| Runtime 构建脚本 ★                            | `mobile/local-engine/runtime/build-runtime.sh`（已建，Linux/CI 用）                                                    |
-| Android 原生层 ★                              | `mobile/native/local-engine/`（本地 Capacitor 插件：TS 桥 + Java 原生层）                                              |
-| 连接入口与三模式                              | `mobile/src/connections.ts` · `mobile/src/connection.ts` · `mobile/src/ConnectionScreen.tsx`                           |
-| 服务器连接方式 / env 全表                     | [`env-vars.md`](env-vars.md)（`PI_WEB_PORT`/`PI_WEB_HOST`/`PI_WEB_TOKEN`/`PI_WEB_DATA_DIR`/`PI_WEB_CWD`/`PI_WEB_SDK`） |
-| 移动端通知与构建                              | [`mobile.md`](mobile.md)                                                                                               |
-| 生产形态（dist/server、web/dist、bin 启动器） | `package.json` scripts · `bin/pi-web-ui.mjs`                                                                           |
+| 功能                                          | 事实源                                                                                                            |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| 本机引擎文档（本篇）★                         | `docs/mobile-local-engine.md`                                                                                     |
+| Runtime 构建脚本 ★                            | `mobile/local-engine/runtime/build-runtime.sh`（已建，Linux/CI 用）                                               |
+| Android 原生层 ★                              | `mobile/native/local-engine/`（本地 Capacitor 插件：TS 桥 + Java 原生层）                                         |
+| 连接入口与三模式                              | `mobile/src/connections.ts` · `mobile/src/connection.ts` · `mobile/src/ConnectionScreen.tsx`                      |
+| 服务器连接方式 / env 全表                     | [`env-vars.md`](env-vars.md)（`KEEL_PORT`/`KEEL_HOST`/`KEEL_TOKEN`/`KEEL_DATA_DIR`/`KEEL_SDK`，工作区走 `--cwd`） |
+| 移动端通知与构建                              | [`mobile.md`](mobile.md)                                                                                          |
+| 生产形态（dist/server、web/dist、bin 启动器） | `package.json` scripts · `bin/keel.mjs`                                                                           |
 
 ## Runtime 打包（`mobile/local-engine/runtime/`）
 
@@ -69,7 +69,7 @@ rootfs（Ubuntu 24.04 arm64，APK assets 内分卷）
 
 1. **Ubuntu 24.04 arm64 base rootfs**（官方 ubuntu-base 压缩档）+ `dpkg` 装 `tzdata ca-certificates git python3 make g++`；x64 构建机经 `qemu-user-static` chroot 组装。
 2. **Node 22.x LTS**（≥22.19.0，见 `engines`）官方 linux-arm64 tar.xz，解进 `/usr/local`。
-3. **npm 包**：`pi-web-ui`（发布包含 `dist/server`、`web/dist`、`bin/`）+ `@earendil-works/pi-coding-agent` 全局安装；`PI_WEB_SDK` 指进 rootfs 固定路径，绕开任何全局发现逻辑。
+3. **npm 包**：`pi-web-ui`（发布包含 `dist/server`、`web/dist`、`bin/`）+ `@earendil-works/pi-coding-agent` 全局安装；`KEEL_SDK` 指进 rootfs 固定路径，绕开任何全局发现逻辑。
 4. **node-pty** ^1.1.0 必须随 rootfs 内 `npm install` 原生编译（Python + make + g++ 在第 1 步已就位；之后可裁掉构建工具减体积）。
 5. **proot** 二进制以 `libproot.so` 放 jniLibs（`useLegacyPackaging` 解压到 `nativeLibraryDir` 才可执行）；proot 为 GPL，发布时在 THIRD_PARTY 附源码引用。
 6. 产物 `out/arm64-v8a/`：`rootfs.tgz` 分卷 + `runtime.json`（abi、builtinVersion、baseId）。可选 x86_64 flavor 供模拟器。
@@ -135,7 +135,7 @@ MethodChannel `pwu/localengine`，事件流推送状态：
 - `connections.ts`/`connection.ts` 增加 `kind: "local"`：仅 `Capacitor.isNativePlatform()`（Android）显示；。
 - `ConnectionScreen.tsx` 增加本机向导：安装运行环境（进度/失败重试）→ 启动 → 进入工作区；失败分支提供「查看引擎日志」「重置运行环境」。
 - 本机模式不设 JPush 推送：前台服务常驻，任务完成提醒直接走系统通知（服务自身具备 UI，无需极光）。
-- 工作区目录引导：本机模式默认工作区在应用私有目录；`PI_WEB_CWD` 一次性写死，避免用户误把 `filesDir` 外路径当根。
+- 工作区目录引导：本机模式默认工作区在应用私有目录；启动时用 `--cwd filesDir/workspace/` 一次性指定，避免用户误把 `filesDir` 外路径当根。
 
 ## 服务器侧预期改动（尽量为零）
 
@@ -147,12 +147,12 @@ MethodChannel `pwu/localengine`，事件流推送状态：
 
 ## 分阶段计划与验收
 
-| 阶段                      | 内容                                                                      | 验收                                                       | 状态                                     |
-| ------------------------- | ------------------------------------------------------------------------- | ---------------------------------------------------------- | ---------------------------------------- |
-| A. Runtime 冒烟（开发机） | 脚本产出 arm64 rootfs；qemu 内 `node dist/server/index.js` 拉起           | 本机 curl 首页 200、`PI_WEB_TOKEN` 生效、node-pty 加载成功 | 脚本已建，待 CI/qemu 执行                |
-| B. Android 壳             | 插件 + 前台服务 + 安装向导；WebView 打开本地服务                          | 真机一键安装→聊天可用                                      | TS 桥 + Java 原生层 + 连接层已接，待真机 |
-| C. 能力验证               | 终端 PTY 跷跷板、git 工具、附件、截图、设置保存、前台服务后台存活 30 分钟 | 真机全绿；后台被杀后冷启自恢复会话                         | 待 B                                     |
-| D. 升级与打磨             | 发新运行环境包走升级事务；x86_64 模拟器包                                 | 换版本不破坏用户数据                                       | 未开始（MVP 用重置代替升级）             |
+| 阶段                      | 内容                                                                      | 验收                                                     | 状态                                     |
+| ------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------- | ---------------------------------------- |
+| A. Runtime 冒烟（开发机） | 脚本产出 arm64 rootfs；qemu 内 `node dist/server/index.js` 拉起           | 本机 curl 首页 200、`KEEL_TOKEN` 生效、node-pty 加载成功 | 脚本已建，待 CI/qemu 执行                |
+| B. Android 壳             | 插件 + 前台服务 + 安装向导；WebView 打开本地服务                          | 真机一键安装→聊天可用                                    | TS 桥 + Java 原生层 + 连接层已接，待真机 |
+| C. 能力验证               | 终端 PTY 跷跷板、git 工具、附件、截图、设置保存、前台服务后台存活 30 分钟 | 真机全绿；后台被杀后冷启自恢复会话                       | 待 B                                     |
+| D. 升级与打磨             | 发新运行环境包走升级事务；x86_64 模拟器包                                 | 换版本不破坏用户数据                                     | 未开始（MVP 用重置代替升级）             |
 
 ### MVP 实施状态
 
@@ -165,14 +165,14 @@ MethodChannel `pwu/localengine`，事件流推送状态：
 
 ## 风险与对策
 
-| 风险                                                      | 对策                                                                                                                  |
-| --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| node-pty 在 ARM rootfs 编译失败                           | 阶段 A 前置验证；备选：rootfs 内预装 `package.json` 锁定版本 + 离线 native 模块；终端不可用时可置灰终端面板运行主链路 |
-| 手机厂商杀后台                                            | 前台服务 + 白名单引导；文档教用户关闭 PiPilot 省电限制                                                                |
-| ROM 对 `exec` 私有目录的策略                              | 维持 targetSdk 28；禁止上架 Play 前贸然提升 targetSdk                                                                 |
-| `bin/pi-web-ui.mjs` 在 rootfs 内有桌面假设（frp/homedir） | 启动绕过 bin 包装，直接 `node dist/server/index.js`；bin 启动器作为 PC 形态继续单源                                   |
-| AGPL 边界                                                 | 不引 dsh-go 代码，只复述思路；proot GPL 源码引用随发布包                                                              |
-| 模拟器/小众 ABI                                           | MVP 只承诺 arm64-v8a；x86_64 flavor 属可选产物                                                                        |
+| 风险                                                 | 对策                                                                                                                  |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| node-pty 在 ARM rootfs 编译失败                      | 阶段 A 前置验证；备选：rootfs 内预装 `package.json` 锁定版本 + 离线 native 模块；终端不可用时可置灰终端面板运行主链路 |
+| 手机厂商杀后台                                       | 前台服务 + 白名单引导；文档教用户关闭 PiPilot 省电限制                                                                |
+| ROM 对 `exec` 私有目录的策略                         | 维持 targetSdk 28；禁止上架 Play 前贸然提升 targetSdk                                                                 |
+| `bin/keel.mjs` 在 rootfs 内有桌面假设（frp/homedir） | 启动绕过 bin 包装，直接 `node dist/server/index.js`；bin 启动器作为 PC 形态继续单源                                   |
+| AGPL 边界                                            | 不引 dsh-go 代码，只复述思路；proot GPL 源码引用随发布包                                                              |
+| 模拟器/小众 ABI                                      | MVP 只承诺 arm64-v8a；x86_64 flavor 属可选产物                                                                        |
 
 ## 不做的事
 

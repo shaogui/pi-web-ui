@@ -8,6 +8,7 @@ import { LanguageProvider } from "../../web/src/i18n.js";
 import { getContextMenu, resetContextMenu } from "../../web/src/context-menu-state.js";
 import type { UiSlotEntry } from "../../web/src/ui-slots.js";
 import type { ChatState } from "../../web/src/use-chat.js";
+import { readStylesCss } from "./helpers/styles-css.js";
 
 const chatStub = {
 	status: "open",
@@ -71,7 +72,7 @@ function renderBarItem(
 }
 
 describe("上下左右四栏通用 BarItem 渲染测试", () => {
-	it("工作树入口显示数量与改动点，点击进入页内视图且尊重显式改名", () => {
+	it("工作树入口显示数量与改动点，点击打开浮层且尊重显式改名", () => {
 		const state = chatStub.state!;
 		const original = state.worktree;
 		state.worktree = {
@@ -103,6 +104,9 @@ describe("上下左右四栏通用 BarItem 渲染测试", () => {
 					expect(container.querySelector(".worktree-count")?.textContent).toBe("2");
 					expect(container.querySelector(".worktree-dirty-dot")).not.toBeNull();
 					expect(container.querySelector(".bar-item-text")?.textContent).toBe(labelExplicit ? "项目分支" : undefined);
+					// 工作树是浮层：入口点击仍然只是发 `worktrees`（开关由 handleViewChange 翻），
+					// 高亮不靠 `view`，靠 `worktreesOpen`。
+					expect(container.querySelector(".tb-tab.active")).toBeNull();
 					act(() => container.querySelector<HTMLButtonElement>("button")!.click());
 					expect(onViewChange).toHaveBeenCalledWith("worktrees");
 				} finally {
@@ -110,13 +114,37 @@ describe("上下左右四栏通用 BarItem 渲染测试", () => {
 					container.remove();
 				}
 			}
+			// 浮层开着时入口保持高亮：`view` 仍是 chat。
+			const { container, root } = renderBarItem(
+				{
+					id: "host:worktrees",
+					slot: "topbar.primary",
+					source: "host",
+					label: "工作树",
+					kind: "action",
+					order: 4,
+					align: "start",
+					hidden: false,
+					userOverrides: [],
+					arrangedBy: [],
+				},
+				"top",
+				vi.fn(),
+				{ worktreesOpen: true },
+			);
+			try {
+				expect(container.querySelector(".tb-tab.active")).not.toBeNull();
+			} finally {
+				act(() => root.unmount());
+				container.remove();
+			}
 		} finally {
 			state.worktree = original;
 		}
 	});
-	it("顶栏「新对话」保文字，CLI 是它右侧的独立 chip；其他栏仍用展开式 CLI 快捷区", () => {
+	it("「新对话」与「CLI」彻底分开为两个独立按钮，各自在四栏独立渲染", () => {
 		const onCreateCli = vi.fn();
-		const entry: UiSlotEntry = {
+		const newChatEntry: UiSlotEntry = {
 			id: "host:new-chat",
 			slot: "topbar.primary",
 			source: "host",
@@ -128,29 +156,45 @@ describe("上下左右四栏通用 BarItem 渲染测试", () => {
 			userOverrides: [],
 			arrangedBy: [],
 		};
-		const top = renderBarItem(entry, "top", undefined, { onCreateCli });
-		try {
-			const button = top.container.querySelector<HTMLButtonElement>('[data-bar-item="host:new-chat"]')!;
-			expect(button.querySelector(".bar-item-text")?.textContent).toBe("新对话");
-			const cli = top.container.querySelector<HTMLButtonElement>(".native-cli-inline-button")!;
-			expect(cli.textContent).toBe("CLI");
-			expect(cli.closest(".native-cli-create-entry")?.getAttribute("data-cli-variant")).toBe("inline");
-			expect(top.container.querySelector(".native-cli-create-hover")).toBeNull();
-			act(() => cli.click());
-			expect(onCreateCli).toHaveBeenCalledOnce();
-		} finally {
-			act(() => top.root.unmount());
-			top.container.remove();
-		}
+		const newCliEntry: UiSlotEntry = {
+			id: "host:new-cli",
+			slot: "topbar.primary",
+			source: "host",
+			label: "新建 CLI 对话",
+			kind: "action",
+			order: 96.2,
+			align: "end",
+			hidden: false,
+			userOverrides: [],
+			arrangedBy: [],
+		};
+		for (const bar of ["top", "bottom", "left", "right"] as const) {
+			const chatBar = renderBarItem(newChatEntry, bar, undefined, { onCreateCli });
+			try {
+				const button = chatBar.container.querySelector<HTMLButtonElement>('[data-bar-item="host:new-chat"]')!;
+				expect(button).not.toBeNull();
+				expect(button.querySelector(".bar-item-text")?.textContent).toBe("新对话");
+				expect(chatBar.container.querySelector(".native-cli-create-entry")).toBeNull();
+				expect(chatBar.container.querySelector(".native-cli-inline-button")).toBeNull();
+				expect(chatBar.container.querySelector(".native-cli-create-hover")).toBeNull();
+			} finally {
+				act(() => chatBar.root.unmount());
+				chatBar.container.remove();
+			}
 
-		const left = renderBarItem(entry, "left", undefined, { onCreateCli });
-		try {
-			expect(left.container.querySelector(".native-cli-create-entry")).not.toBeNull();
-			expect(left.container.querySelector(".native-cli-inline-button")).toBeNull();
-		} finally {
-			act(() => left.root.unmount());
-			left.container.remove();
+			const cliBar = renderBarItem(newCliEntry, bar, undefined, { onCreateCli });
+			try {
+				const cli = cliBar.container.querySelector<HTMLButtonElement>('[data-bar-item="host:new-cli"]')!;
+				expect(cli).not.toBeNull();
+				expect(cli.querySelector(".bar-item-text")?.textContent).toBe("CLI");
+				expect(cli.closest(".native-cli-create-entry")).toBeNull();
+				act(() => cli.click());
+			} finally {
+				act(() => cliBar.root.unmount());
+				cliBar.container.remove();
+			}
 		}
+		expect(onCreateCli).toHaveBeenCalledTimes(4);
 	});
 	it.each(["top", "bottom", "left", "right"] as const)("设备中心在 %s 栏显示图标和名称", (bar) => {
 		const entry: UiSlotEntry = {
@@ -431,17 +475,15 @@ describe("上下左右四栏通用 BarItem 渲染测试", () => {
 	});
 
 	it("styles.css 中锁定纯图标按钮在 no-labels 模式下边框为圆形（border-radius: 50%）", () => {
-		const fs = require("node:fs");
 		const path = require("node:path");
-		const css = fs.readFileSync(path.join(__dirname, "../../web/src/styles.css"), "utf8").replace(/^\t/gm, "");
+		const css = readStylesCss(path.join(__dirname, "../../web/src/styles.css")).replace(/^\t/gm, "");
 		expect(css).toContain("border-radius: 50%;");
 		expect(css).toMatch(/\.topbar\.no-labels[\s\S]*?border-radius:\s*50%/);
 	});
 
 	it("styles.css 中锁定带角标/额外内容的顶栏按钮在 no-labels 模式下悬浮与常态均为 7px 圆角矩形，防止畸变为椭圆", () => {
-		const fs = require("node:fs");
 		const path = require("node:path");
-		const css = fs.readFileSync(path.join(__dirname, "../../web/src/styles.css"), "utf8").replace(/^\t/gm, "");
+		const css = readStylesCss(path.join(__dirname, "../../web/src/styles.css")).replace(/^\t/gm, "");
 		expect(css).toMatch(
 			/\.topbar\.no-labels\s+\.chip:not\(:has\(svg ~ svg\)\):not\(:has\(\.bg-task-badge\)\):not\(:has\(\.update-badge\)\):not\(:has\(\.update-dot\)\):hover/,
 		);
@@ -449,9 +491,8 @@ describe("上下左右四栏通用 BarItem 渲染测试", () => {
 	});
 
 	it("styles.css 中锁定侧边栏隐藏文字，且有文字时是小圆角（7px），默认不显示边框", () => {
-		const fs = require("node:fs");
 		const path = require("node:path");
-		const css = fs.readFileSync(path.join(__dirname, "../../web/src/styles.css"), "utf8").replace(/^\t/gm, "");
+		const css = readStylesCss(path.join(__dirname, "../../web/src/styles.css")).replace(/^\t/gm, "");
 		expect(css).toMatch(/\.side-dock\s+\.bar-item-text\s*\{[^}]*display:\s*none;/);
 		expect(css).toMatch(/\.bar-item\s*\{[^}]*border:\s*1px\s*solid\s*transparent/);
 		expect(css).toMatch(/\.bar-item\s*\{[^}]*border-radius:\s*7px/);

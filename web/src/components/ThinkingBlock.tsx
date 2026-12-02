@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FiCheck, FiCheckCircle, FiClock, FiCopy, FiCpu } from "react-icons/fi";
 import { useT } from "../i18n";
 import { useCopyFeedback } from "../use-copy-feedback";
@@ -93,7 +93,7 @@ interface ThinkingBlockProps {
 	thinkingId?: string;
 }
 
-export function ThinkingBlock({
+export const ThinkingBlock = memo(function ThinkingBlock({
 	thinking,
 	streaming,
 	wrap = true,
@@ -131,8 +131,8 @@ export function ThinkingBlock({
 	const activeStream = live || draining;
 
 	const displayedThinking = useSmoothStreamText(thinking, activeStream, !live && draining, handleStreamSettled);
-	const bodyText = formatThinkingBody(displayedThinking);
-	const preview = thinkingPreview(displayedThinking, activeStream);
+	const bodyText = useMemo(() => formatThinkingBody(displayedThinking), [displayedThinking]);
+	const preview = useMemo(() => thinkingPreview(displayedThinking, activeStream), [displayedThinking, activeStream]);
 	const { copied, copy } = useCopyFeedback({ duration: 1200 });
 	const copyThinking = () => {
 		void copy(thinking);
@@ -391,4 +391,4 @@ export function ThinkingBlock({
 			)}
 		</div>
 	);
-}
+});

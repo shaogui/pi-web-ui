@@ -3,8 +3,10 @@ import type { QuickAskSettings } from "./quick-ask-settings.js";
 import type {
 	QueueMode,
 	ThinkingLevel,
+	ToolBridgeEngineId,
 	UiLayoutPrefs,
 	UiPresetPluginDependency,
+	UiToolBridgeConfig,
 	UiToolPromptOverride,
 } from "./protocol.js";
 import { DEFAULT_TOOL_LAZY_LOADING, DEFAULT_TOOL_WATCHDOG_TIMEOUT_MS } from "./settings-normalize.js";
@@ -37,6 +39,10 @@ export interface ClientSettings {
 	/** 按需列表：列内工具直接关闭（`effectiveDisabledAgentTools` 取并集）。 */
 	toolOnDemandTools: string[];
 	disabledPluginTools?: string[];
+	/** 用户显式允许只读放行的工具名（计划模式 / 只读子代理）。 */
+	trustedReadOnlyTools?: string[];
+	/** 用户显式信任其 `readOnlyHint` 的插件/MCP ID。 */
+	trustedReadOnlyPlugins?: string[];
 	questionnaireEnabled: boolean;
 	questionPresentation?: "queue" | "all" | "manual";
 	toolApprovalPresentation?: "queue" | "all" | "manual";
@@ -58,6 +64,7 @@ export interface ClientSettings {
 	quickAskThinking: ThinkingLevel;
 	botDraftModel: string | null;
 	botDraftThinking: ThinkingLevel;
+	botDraftPrompt: string;
 	quickAskSystemPrompt: string;
 	quickAskExplainPrompt: string;
 	quickAskTranslateModel: QuickAskSettings["quickAskTranslateModel"];
@@ -107,6 +114,10 @@ export interface ClientSettings {
 	defaultPermissionPreset?: string;
 	/** Claude Code engine: permission mode surfaced in Settings (env remains the fallback). */
 	claudePermissionMode?: string;
+	/** Legacy global host-tool bridge switch; non-pi engines now use toolBridgeByEngine. */
+	internalMcpEnabled?: boolean;
+	/** Non-pi engine tool bridge selections, persisted independently per engine. */
+	toolBridgeByEngine?: Partial<Record<ToolBridgeEngineId, UiToolBridgeConfig>>;
 }
 
 export const DEFAULT_DARK_MINIMAL_SETTINGS: ClientSettings = Object.freeze({
@@ -319,6 +330,7 @@ export const DEFAULT_DARK_MINIMAL_SETTINGS: ClientSettings = Object.freeze({
 	quickAskThinking: "off",
 	botDraftModel: null,
 	botDraftThinking: "off",
+	botDraftPrompt: "",
 	quickAskSystemPrompt: "",
 	quickAskExplainPrompt: "解释下: {{input}}",
 	quickAskTranslateModel: null,

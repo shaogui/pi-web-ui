@@ -54,6 +54,28 @@ describe("sessionLookupKeys", () => {
 		expect(keys.some((k) => k.startsWith("fn:"))).toBe(true);
 		expect(sessionIdentityKeys({ path: FILE }).some((k) => k.startsWith("fn:"))).toBe(false);
 	});
+
+	it("dsh 固定文件名 events.jsonl / events.jsonl.zstd / session.v4.jsonl.zstd 不生成 fn: 键，避免跨项目历史行误关联", () => {
+		for (const fileName of ["events.jsonl", "events.jsonl.zstd", "session.v4.jsonl", "session.v4.jsonl.zstd"]) {
+			const dshA = `C:/Users/u/.dsh/sessions/web-111/${fileName}`;
+			const dshB = `C:/Users/u/.dsh/sessions/web-222/${fileName}`;
+			expect(sessionLookupKeys({ sessionFile: dshA, sessionId: "web-111" }).some((k) => k.startsWith("fn:"))).toBe(
+				false,
+			);
+			const index = new SessionIdentityIndex<string>();
+			index.add(
+				{ id: "dsh-1", sessionId: "web-111", sessionFile: dshA },
+				"conv-a",
+				sessionLookupKeys({ id: "dsh-1", sessionId: "web-111", sessionFile: dshA }),
+			);
+			expect(
+				index.get({ path: dshB, sessionId: "web-222" }, sessionLookupKeys({ path: dshB, sessionId: "web-222" })),
+			).toBeUndefined();
+			expect(
+				index.get({ path: dshA, sessionId: "web-111" }, sessionLookupKeys({ path: dshA, sessionId: "web-111" })),
+			).toBe("conv-a");
+		}
+	});
 });
 
 describe("SessionIdentityIndex", () => {

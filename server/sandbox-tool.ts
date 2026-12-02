@@ -4,8 +4,7 @@ import { homedir } from "node:os";
 import type { AgentToolResult, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { pick, type ServerLang } from "./i18n.js";
 import type { SandboxInfo } from "./protocol.js";
-import type { SandboxManager } from "./sandbox-service.js";
-import type { AskApprovalFn } from "./tool-guards.js";
+import type { HostToolAskApproval } from "../packages/keel/src/contracts/host-tools.js";
 
 export const SANDBOX_TOOL_NAME = "sandbox";
 
@@ -44,16 +43,51 @@ const SandboxParameters = Type.Object({
 
 export type SandboxToolInput = Static<typeof SandboxParameters>;
 
+/**
+ * 工具真正需要的沙盒能力（**窄面，不是 `SandboxManager` 本身**）。
+ *
+ * 只为回答一件事：工具要不要在宿主叶子之外再造一个 manager。`SandboxManager` 结构化满足
+ * 这个接口，所以宿主可以直接把自己的**同一个实例**递进来（`SandboxManager` 的注册表本来就按
+ * dataDir 共享），不会出现「两份实例写同一注册表」。
+ */
+export interface SandboxToolStore {
+	list(): SandboxInfo[];
+	get(target: string): SandboxInfo | undefined;
+	getByCwd(cwd: string): SandboxInfo | undefined;
+	create(opts: {
+		name?: string;
+		sourcePath?: string;
+		ephemeral?: boolean;
+	}): Promise<{ sandbox: SandboxInfo; copiedFiles: number; skippedFiles: number }>;
+	persist(target: string): Promise<SandboxInfo>;
+	promote(
+		target: string,
+		targetPath: string,
+	): Promise<{ sandbox: SandboxInfo; targetPath: string; copiedFiles: number }>;
+	diffWithSource(target: string): Promise<{
+		sandbox: SandboxInfo;
+		sourcePath?: string;
+		added: string[];
+		modified: string[];
+		deleted: string[];
+		unchangedCount: number;
+		expectedRevision?: string;
+	}>;
+}
+
 export interface SandboxToolHost {
-	sandboxes: SandboxManager;
+	sandboxes: SandboxToolStore;
 	getCwd: () => string;
 	setCwd: (newCwd: string) => Promise<void>;
 	onSandboxesChanged: () => Promise<void>;
-	askApproval?: AskApprovalFn;
+	askApproval?: HostToolAskApproval;
 	getConversationId?: () => string | undefined;
-	resetSandbox: (target: string) => ReturnType<SandboxManager["reset"]>;
-	destroySandbox: (target: string) => ReturnType<SandboxManager["destroy"]>;
-	applySandboxToSource: (target: string, expectedRevision: string) => ReturnType<SandboxManager["applyToSource"]>;
+	resetSandbox: (target: string) => Promise<{ sandbox: SandboxInfo; copiedFiles: number }>;
+	destroySandbox: (target: string) => Promise<SandboxInfo | undefined>;
+	applySandboxToSource: (
+		target: string,
+		expectedRevision: string,
+	) => Promise<{ sandbox: SandboxInfo; sourcePath: string; copiedFiles: number; deletedFiles?: number }>;
 }
 
 const MAX_DIFF_FILES_IN_DETAILS = 100;

@@ -82,10 +82,17 @@ export async function checkChain(path: string, allowMissing = false, signal?: Ab
 			if (allowMissing && missing(e)) return;
 			throw e;
 		}
-		if (s.isSymbolicLink()) throw new Error("Symlink paths are denied");
-		if (i < parts.length - 1 && !s.isDirectory()) throw new Error("Path ancestor is not a directory");
+		const isMacSystemSymlink =
+			process.platform === "darwin" && (current === "/var" || current === "/tmp" || current === "/etc");
+		if (s.isSymbolicLink() && !isMacSystemSymlink) throw new Error("Symlink paths are denied");
+		if (i < parts.length - 1 && !s.isDirectory() && !isMacSystemSymlink)
+			throw new Error("Path ancestor is not a directory");
 		const canonical = await realpath(current);
 		checkSignal(signal);
+		if (isMacSystemSymlink) {
+			current = canonical;
+			continue;
+		}
 		if (relative(resolve(current), canonical) !== "") throw new Error("Real path changed");
 	}
 }

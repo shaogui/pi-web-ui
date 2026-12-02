@@ -9,6 +9,7 @@ export interface TtsVoice {
 export interface TtsRequest {
 	text: string;
 	engine?: string;
+	model?: string;
 	voice?: string;
 	rate?: number;
 	signal?: AbortSignal;
@@ -130,7 +131,14 @@ export class TtsService implements TtsClient {
 			signal.throwIfAborted();
 			const audio = await abortable(
 				Promise.resolve().then(() =>
-					entry.engine.synthesize({ text, engine: entry.engine.id, voice: String(request.voice || ""), rate, signal }),
+					entry.engine.synthesize({
+						text,
+						engine: entry.engine.id,
+						model: String(request.model || ""),
+						voice: String(request.voice || ""),
+						rate,
+						signal,
+					}),
 				),
 				signal,
 			);

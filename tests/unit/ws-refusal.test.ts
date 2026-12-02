@@ -14,8 +14,8 @@ function collect(): { sent: ServerMessage[]; send: (message: ServerMessage) => v
 	return { sent, send: (message) => sent.push(message) };
 }
 
-/** 复现 #980 的拒绝环境：PI_WEB_TABS=chat，search/git/terminal 都被关掉。 */
-const CHAT_ONLY_TABS = parseTabs({ PI_WEB_TABS: "chat" });
+/** 复现 #980 的拒绝环境：KEEL_TABS=chat，search/git/terminal 都被关掉。 */
+const CHAT_ONLY_TABS = parseTabs({ KEEL_TABS: "chat" });
 const MANAGED = true;
 
 function refusalOf(type: string): string {

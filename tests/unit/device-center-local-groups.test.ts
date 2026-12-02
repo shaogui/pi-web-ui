@@ -572,7 +572,7 @@ describe("device user group authority", () => {
 	});
 });
 
-describe("local-only device center behind a reverse proxy (PI_WEB_ALLOW_HOSTS)", () => {
+describe("local-only device center behind a reverse proxy (KEEL_ALLOW_HOSTS)", () => {
 	async function boot(allowHosts?: readonly string[]) {
 		const dataDir = await directory();
 		const app = express();

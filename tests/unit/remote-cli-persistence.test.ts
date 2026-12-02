@@ -60,7 +60,7 @@ function setup(host = remote()) {
 			host.commands.push(command);
 			const id = /pi-web-cli-([0-9a-f-]{36})/.exec(command)?.[1];
 			if (!id) throw new Error("Missing private socket key");
-			const prefix = /__PI_WEB_ATTACH_[a-f0-9]{32}_/.exec(command)?.[0];
+			const prefix = /__KEEL_ATTACH_[a-f0-9]{32}_/.exec(command)?.[0];
 			if (prefix) host.beforeAttach?.();
 			else host.beforeOpenAttach?.();
 			const session = host.sessions.get(id);
@@ -70,7 +70,7 @@ function setup(host = remote()) {
 					host.payloads.push(payload);
 					if (session?.state === "starting") {
 						session.state = "running";
-						queueMicrotask(() => channel.emit("data", Buffer.from(`__PI_WEB_STARTED_${session.nonce}__first-output`)));
+						queueMicrotask(() => channel.emit("data", Buffer.from(`__KEEL_STARTED_${session.nonce}__first-output`)));
 					}
 				}),
 				close: vi.fn(() => channel.emit("close", 0)),
@@ -94,7 +94,7 @@ function setup(host = remote()) {
 				return;
 			}
 			if (session?.state === "starting")
-				queueMicrotask(() => channel.emit("data", Buffer.from(`__PI_WEB_READY_${session.nonce}__`)));
+				queueMicrotask(() => channel.emit("data", Buffer.from(`__KEEL_READY_${session.nonce}__`)));
 		}),
 	});
 	const conn = (service as any).registerConnection(client, {
@@ -114,7 +114,7 @@ function setup(host = remote()) {
 		if (command.includes("new-session -d")) {
 			await host.gate;
 			if (host.sessions.has(id)) return result("existing\n");
-			const nonce = /PI_WEB_READY_([a-f0-9]{48})/.exec(command)?.[1];
+			const nonce = /KEEL_READY_([a-f0-9]{48})/.exec(command)?.[1];
 			if (!nonce) throw new Error("Missing pane bootstrap");
 			host.sessions.set(id, { nonce, state: "starting", owner: id, generation: nonce.slice(0, 32) });
 			return result("created\n");
@@ -181,7 +181,7 @@ describe("remote CLI tmux persistence", () => {
 		expect(commands).not.toContain("export API_KEY");
 		expect(commands).toContain("-f /dev/null");
 		expect(commands).toContain("remain-on-exit on");
-		expect(commands).toContain("PI_WEB_BOOTSTRAP_WATCHDOG");
+		expect(commands).toContain("KEEL_BOOTSTRAP_WATCHDOG");
 		expect(commands).toContain("@pi-web-state running");
 		const received = vi.fn();
 		handle.pty.onData(received);
@@ -329,7 +329,7 @@ describe("remote CLI tmux persistence", () => {
 		const output = vi.fn();
 		first.pty.onData(output);
 		expect(output).toHaveBeenCalledWith("attached-output");
-		expect(output.mock.calls.join()).not.toContain("__PI_WEB_ATTACH");
+		expect(output.mock.calls.join()).not.toContain("__KEEL_ATTACH");
 		first.pty.resize(120, 50);
 		expect(first.pty.cols).toBe(120);
 		s.host.sessions.get(key)!.dead = 17;

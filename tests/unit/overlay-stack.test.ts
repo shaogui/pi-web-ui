@@ -2,6 +2,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readStylesCss } from "./helpers/styles-css.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -181,7 +182,7 @@ describe("浮层层级的样式契约", () => {
 	});
 
 	it("图片预览的静态层级不得回落到固定的低值（否则又会被详情弹窗压住）", () => {
-		const css = readText(STYLES_CSS);
+		const css = readStylesCss(STYLES_CSS);
 		const rule = css.match(/\.img-lightbox\s*\{[^}]*\}/);
 		expect(rule, ".img-lightbox 规则缺失").not.toBeNull();
 		expect(rule![0]).toMatch(/z-index:\s*var\(--z-overlay-stack\)/);

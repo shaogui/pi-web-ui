@@ -17,7 +17,7 @@
  *
  * 为什么默认跟随（#321）：用户升级全局 pi 后界面「显示没更新」，每个版本都有人踩，
  * 每次都要人肉排查。可复现性的代价用两条路补回来：界面更新面板与 /api/health 的
- * `piSdkCopies` 都如实报出实际加载的那份；`PI_WEB_SDK=bundled` 随时显式换回自带。
+ * `piSdkCopies` 都如实报出实际加载的那份；`KEEL_SDK=bundled` 随时显式换回自带。
  * 「全局 SDK 比宿主新」的兼容风险是被接受的：pi 与 pi-web-ui 同步演进，跟随全局
  * 正是用户升级 pi 的本意。
  *
@@ -109,8 +109,8 @@ export function pickGlobalSdk(
 	const validCopies = copies.filter(isUsable);
 	const validBundled = bundledCopy && isUsable(bundledCopy) ? bundledCopy : null;
 
-	if (process.env.PI_WEB_SDK_DIR) {
-		const hostCopy = validCopies.find((c) => dirname(c.path) === process.env.PI_WEB_SDK_DIR);
+	if (process.env.KEEL_SDK_DIR) {
+		const hostCopy = validCopies.find((c) => dirname(c.path) === process.env.KEEL_SDK_DIR);
 		if (hostCopy && (!validBundled || compareVersions(hostCopy.version, validBundled.version) >= 0)) {
 			return hostCopy;
 		}
@@ -140,7 +140,7 @@ export function pickGlobalSdk(
 	return best;
 }
 
-export function registerGlobalSdkPreference(mode = process.env.PI_WEB_SDK, fromFile = import.meta.url): SdkCopy | null {
+export function registerGlobalSdkPreference(mode = process.env.KEEL_SDK, fromFile = import.meta.url): SdkCopy | null {
 	try {
 		const copies = sdkCopies(fromFile);
 		for (const copy of copies) {
@@ -189,6 +189,6 @@ const used = registerGlobalSdkPreference();
 if (used) {
 	console.log(
 		`[pi-web-ui] following a newer pi SDK on this machine: ${used.path} (v${used.version}; ` +
-			"set PI_WEB_SDK=bundled to pin the bundled copy)",
+			"set KEEL_SDK=bundled to pin the bundled copy)",
 	);
 }

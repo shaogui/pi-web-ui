@@ -36,7 +36,7 @@ describe("Dockerfile structure and hermetic packaging guard", () => {
 		expect(runtimeStage).toContain("/app/.pi-web");
 	});
 
-	it("sets default PI_WEB_HOST to 0.0.0.0 for container networking", () => {
-		expect(dockerfile).toMatch(/ENV\s+PI_WEB_HOST=0\.0\.0\.0/);
+	it("sets default KEEL_HOST to 0.0.0.0 for container networking", () => {
+		expect(dockerfile).toMatch(/ENV\s+KEEL_HOST=0\.0\.0\.0/);
 	});
 });

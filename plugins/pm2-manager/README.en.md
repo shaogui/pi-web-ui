@@ -52,7 +52,7 @@ hasn't arrived yet).
 
 pm2 is a global npm package, **it runs on Windows / macOS / Linux**, and the plugin uses the same call chain on all three:
 
-1. Look for pm2's **JS entry** via `设置.pm2Bin` (the `pm2Bin` setting) → the `PI_WEB_PM2` env var → the node prefix (`dirname(process.execPath)/node_modules/pm2/bin/pm2`);
+1. Look for pm2's **JS entry** via `设置.pm2Bin` (the `pm2Bin` setting) → the `KEEL_PM2` env var → the node prefix (`dirname(process.execPath)/node_modules/pm2/bin/pm2`);
 2. Only when none of those hit does it ask `npm root -g` (the one step that spawns a child process, and only on the on-demand path);
 3. Every call is `node <pm2's JS entry> <args>` — **never PATH, never the `.cmd` shim**, dodging two traps: `execFile("pm2")`
    failing straight with EINVAL on Windows, and a service runtime whose PATH has no global bin directory.

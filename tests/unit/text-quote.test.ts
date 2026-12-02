@@ -8,7 +8,6 @@ import {
 	splitQuotedPrompt,
 	messageTextWithQuotes,
 } from "../../server/text-quote.js";
-import { userMessageEventToUiMessage } from "../../server/dsh/dsh-serialize.js";
 import { serializeMessage } from "../../server/serialize.js";
 
 const quote = {
@@ -30,29 +29,6 @@ describe("文字引用", () => {
 			quotes: [],
 		});
 	});
-	it("历史转上下文保留已展示为卡片的引用", () => {
-		const message = userMessageEventToUiMessage({
-			id: "u1",
-			content: [
-				{ type: "text", text: "解释这段" },
-				{ type: "text", text: formatTextQuote(quote) },
-			],
-		});
-		expect(messageTextWithQuotes(message)).toBe(`解释这段\n\n${formatTextQuote(quote)}`);
-	});
-	it("仅有引用的乐观消息与持久事件具有相同且非空的识别文本", () => {
-		const optimistic = { content: [{ type: "text", text: "" }], details: { quotes: [quote] } };
-		const persisted = userMessageEventToUiMessage({
-			id: "u1",
-			content: [
-				{ type: "text", text: "" },
-				{ type: "text", text: formatTextQuote(quote) },
-			],
-		});
-		expect(messageTextWithQuotes(optimistic)).toBe(`\n\n${formatTextQuote(quote)}`);
-		expect(messageTextWithQuotes(persisted)).toBe(messageTextWithQuotes(optimistic));
-		expect(splitQuotedPrompt(messageTextWithQuotes(persisted))).toEqual({ text: "", quotes: [quote] });
-	});
 	it("排队消息原文中的引用还原为卡片，不混入提问正文", () => {
 		const message = serializeMessage(
 			{ role: "user", timestamp: 1, content: [{ type: "text", text: `解释这段\n\n${formatTextQuote(quote)}` }] },
@@ -72,17 +48,6 @@ describe("文字引用", () => {
 	);
 	it.each(["普通消息", "<quoted-text>\n错误数据\n</quoted-text>"])("普通文字或损坏标记不解析为引用", (text) => {
 		expect(parseTextQuote(text)).toBeNull();
-	});
-	it("DeepSeek 引擎历史回放还原引用卡片，提问正文不混入引用标记", () => {
-		const message = userMessageEventToUiMessage({
-			id: "u1",
-			content: [
-				{ type: "text", text: "解释这段" },
-				{ type: "text", text: formatTextQuote(quote) },
-			],
-		});
-		expect(message.content).toEqual([{ type: "text", text: "解释这段" }]);
-		expect(message.details).toEqual({ quotes: [quote] });
 	});
 	it("流式排队提示词格式化与拆分：附件标记与引用完整提取且正文保持纯净", () => {
 		const formatted = formatStreamingPrompt(

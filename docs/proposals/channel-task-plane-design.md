@@ -406,7 +406,7 @@ accepted ──┴──► running ────┘
 - 提问桥（含超时、撤回、模糊回复不猜）+ 审批 `policy`/`bridge`
 - QQ `windowed` 报告的 `pending_delivery` 与"窗口重开批量补发"
 - 并发配额与排队、重启 `orphaned` 标记
-- 验收：任务中途提问 → 飞书里回 `1` → 任务继续；把 `PI_WEB_UNATTENDED_APPROVAL_TIMEOUT=1` 调小 → 渠道收到"审批超时已拒绝"；QQ 断窗后报告在网页收件箱可见、下次发消息时补发一次
+- 验收：任务中途提问 → 飞书里回 `1` → 任务继续；把 `KEEL_UNATTENDED_APPROVAL_TIMEOUT=1` 调小 → 渠道收到"审批超时已拒绝"；QQ 断窗后报告在网页收件箱可见、下次发消息时补发一次
 
 ### P2 — 隔离档与隐式提案（3–5 人日）
 

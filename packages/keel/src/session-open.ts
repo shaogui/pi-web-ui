@@ -116,7 +116,7 @@ type SessionManagerCtor = new (
 export async function openSessionManagerAsync(path: string): Promise<SessionManager> {
 	const resolvedPath = resolve(path);
 	assertSupportedTranscriptVersion(resolvedPath);
-	if (process.env.PI_WEB_ASYNC_SESSION_OPEN === "0") return SessionManager.open(resolvedPath);
+	if (process.env.KEEL_ASYNC_SESSION_OPEN === "0") return SessionManager.open(resolvedPath);
 	let raw: string;
 	try {
 		raw = await fsPromises.readFile(resolvedPath, "utf8");

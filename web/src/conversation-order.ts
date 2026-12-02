@@ -19,6 +19,8 @@ interface Position {
 
 const normalize = (value: string) => value.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 
+const PROMOTED_STORAGE_KEY = "pi-web-ui:conv-order-promoted:v1";
+
 export const conversationOrderScope = (engine = "pi", cwd: string) => JSON.stringify([engine, normalize(cwd)]);
 
 export class ConversationOrder {
@@ -29,6 +31,43 @@ export class ConversationOrder {
 	private version = 0;
 	private listeners = new Set<() => void>();
 	private submittedEvents = new Set<string>();
+	private persistedPromoted = new Map<string, number>();
+
+	constructor() {
+		this.restorePromoted();
+	}
+
+	private restorePromoted() {
+		try {
+			if (typeof sessionStorage === "undefined") return;
+			const raw = sessionStorage.getItem(PROMOTED_STORAGE_KEY);
+			if (!raw) return;
+			const parsed = JSON.parse(raw) as { version?: number; entries?: [string, number][] };
+			if (typeof parsed.version === "number" && parsed.version > this.version) {
+				this.version = parsed.version;
+			}
+			if (Array.isArray(parsed.entries)) {
+				for (const [key, val] of parsed.entries) {
+					if (typeof key === "string" && typeof val === "number" && val > 0) {
+						this.persistedPromoted.set(key, val);
+					}
+				}
+			}
+		} catch {}
+	}
+
+	private savePromoted() {
+		try {
+			if (typeof sessionStorage === "undefined") return;
+			while (this.persistedPromoted.size > 512) {
+				this.persistedPromoted.delete(this.persistedPromoted.keys().next().value!);
+			}
+			sessionStorage.setItem(
+				PROMOTED_STORAGE_KEY,
+				JSON.stringify({ version: this.version, entries: [...this.persistedPromoted.entries()] }),
+			);
+		} catch {}
+	}
 
 	subscribe = (listener: () => void) => {
 		this.listeners.add(listener);
@@ -38,8 +77,12 @@ export class ConversationOrder {
 	getSnapshot = () => this.version;
 
 	private aliases(scope: string, target: ConversationOrderTarget): string[] {
+		const realSessionId =
+			target.sessionId && (!target.id || normalize(target.sessionId) !== normalize(target.id))
+				? normalize(target.sessionId)
+				: "";
 		return [
-			target.sessionId ? `session:${normalize(target.sessionId)}` : "",
+			realSessionId ? `session:${realSessionId}` : "",
 			target.sessionFile || target.path ? `file:${normalize(target.sessionFile || target.path!)}` : "",
 			target.id ? `conversation:${target.id}` : "",
 		]
@@ -50,14 +93,22 @@ export class ConversationOrder {
 	private remember(scope: string, target: ConversationOrderTarget): Position {
 		const aliases = this.aliases(scope, target);
 		const candidates = aliases.flatMap((key) => this.positions.get(key) ?? []);
-		const sessionId = target.sessionId
-			? normalize(target.sessionId)
-			: candidates.find((entry) => entry.sessionId)?.sessionId;
+		const realTargetSessionId =
+			target.sessionId && (!target.id || normalize(target.sessionId) !== normalize(target.id))
+				? normalize(target.sessionId)
+				: undefined;
+		const sessionId = realTargetSessionId ?? candidates.find((entry) => entry.sessionId)?.sessionId;
 		const known = [
 			...new Set(candidates.filter((entry) => !sessionId || !entry.sessionId || entry.sessionId === sessionId)),
 		].sort((a, b) => a.key - b.key);
 		const modified = this.initialized.has(scope) ? (this.bottom.get(scope) ?? 0) - 1 : (target.modified ?? Date.now());
 		const position: Position = known[0] ?? { key: this.nextKey++, modified, promoted: 0 };
+		if (position.promoted === 0 && this.persistedPromoted.size > 0) {
+			for (const key of aliases) {
+				const saved = this.persistedPromoted.get(key);
+				if (saved && saved > position.promoted) position.promoted = saved;
+			}
+		}
 		if (sessionId) position.sessionId = sessionId;
 		if (!this.initialized.has(scope) && target.modified != null) position.modified = target.modified;
 		this.bottom.set(scope, Math.min(this.bottom.get(scope) ?? position.modified, position.modified));
@@ -121,6 +172,11 @@ export class ConversationOrder {
 			if (this.submittedEvents.size > 512) this.submittedEvents.delete(this.submittedEvents.values().next().value!);
 		}
 		position.promoted = ++this.version;
+		for (const key of this.aliases(scope, target)) {
+			this.persistedPromoted.delete(key);
+			this.persistedPromoted.set(key, position.promoted);
+		}
+		this.savePromoted();
 		this.promoteAncestors(position);
 		for (const listener of this.listeners) listener();
 	}
@@ -130,6 +186,10 @@ export class ConversationOrder {
 		this.initialized.clear();
 		this.bottom.clear();
 		this.submittedEvents.clear();
+		this.persistedPromoted.clear();
+		try {
+			if (typeof sessionStorage !== "undefined") sessionStorage.removeItem(PROMOTED_STORAGE_KEY);
+		} catch {}
 		this.nextKey = 0;
 		this.version++;
 		for (const listener of this.listeners) listener();
@@ -161,9 +221,15 @@ export function recordUserPrompt(
 		ancestry.push(parent);
 		root = parent;
 	}
-	const scope = conversationOrderScope(state.engine, root?.cwd ?? state.cwd);
-	conversationOrder.observe(scope, ancestry, false);
-	conversationOrder.promote(scope, target, eventId);
+	const targetCwd = root?.cwd ?? state.cwd;
+	const allScope = conversationOrderScope("all", targetCwd);
+	conversationOrder.observe(allScope, ancestry, false);
+	conversationOrder.promote(allScope, target, eventId);
+	if (state.engine && state.engine !== "all") {
+		const engineScope = conversationOrderScope(state.engine, targetCwd);
+		conversationOrder.observe(engineScope, ancestry, false);
+		conversationOrder.promote(engineScope, target, eventId);
+	}
 }
 
 export function useConversationOrderVersion(): number {

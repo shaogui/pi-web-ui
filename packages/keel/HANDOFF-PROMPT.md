@@ -25,13 +25,13 @@
 - `npm run typecheck`：6 个 tsconfig 零错
 - `npx vitest run tests/unit`：**16018 用例 / 0 ✗**（并行有 6 条已知 flake，单跑必绿，见 HANDOFF §6）
 - `node tests/run-smoke.mjs --no-build`：**96/98**，余下两条与 keel 无关
-  （`universal-stream-ui-test` 纯前端 fixture；`native-cli-smoke-test` 用 `PI_WEB_PI_ENGINE=legacy` 同样红）
+  （`universal-stream-ui-test` 纯前端 fixture；`native-cli-smoke-test` 用 `KEEL_PI_ENGINE=legacy` 同样红）
 
 ## 待你接手的第一件事
 
 先问用户要哪个方向（不要自己拍）：
 
-1. **下线 legacy 回滚开关**（`PI_WEB_PI_ENGINE=legacy`）—— 代价：删 `server/agent-service.ts`（约 1.6 万行）
+1. **下线 legacy 回滚开关**（`KEEL_PI_ENGINE=legacy`）—— 代价：删 `server/agent-service.ts`（约 1.6 万行）
    - 重写 78 个引用 `tests/helpers/fake-session.ts` 的白盒测试；收益：不留一份会漂移的第二实现。
      我的建议是**先不下线**，让 keel 独自跑满一个发布周期。
 2. **P5 独立发布**（`workspaces` + `dist` 产物 + 主应用改依赖 + 删 30 个老 shim）—— 纯节奏问题，随时可做。

@@ -8,7 +8,7 @@ export interface LoadTiming {
 const disabled: LoadTiming = { mark() {}, finish() {} };
 
 export function startLoadTiming(
-	enabled = /^(1|true|on|yes)$/i.test(process.env.PI_WEB_LOAD_TIMING ?? ""),
+	enabled = /^(1|true|on|yes)$/i.test(process.env.KEEL_LOAD_TIMING ?? ""),
 	now: () => number = () => performance.now(),
 	report: (record: { event: string; outcome: string; totalMs: number; stages: Stage[] }) => void = (record) =>
 		console.info("[load-timing]", JSON.stringify(record)),

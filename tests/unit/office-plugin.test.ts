@@ -1,4 +1,4 @@
-import { readFileSync, mkdtempSync, rmSync, existsSync } from "node:fs";
+import { readFileSync, realpathSync, mkdtempSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -21,7 +21,7 @@ describe("office plugin verification (plugins/office)", () => {
 
 	it("assertInWorkspace 纯函数工作区边界防护（无 ReferenceError 且拦截越界路径）", async () => {
 		const { assertInWorkspace } = await import(join(pluginDir, "index.mjs"));
-		const mockCwd = mkdtempSync(join(tmpdir(), "office-boundary-"));
+		const mockCwd = realpathSync(mkdtempSync(join(tmpdir(), "office-boundary-")));
 
 		const normalFile = join(mockCwd, "sub", "test.xlsx");
 		expect(assertInWorkspace(normalFile, mockCwd)).toBe(normalFile);

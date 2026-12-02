@@ -138,6 +138,27 @@ describe("openTurnSession：新建会话", () => {
 		expect(opened.session).toBe(session);
 	});
 
+	it("把转录里的会话名交给 app 层恢复标题", async () => {
+		const cwd = await makeTempDir();
+		const agentDir = await makeTempDir();
+		const namedSession = {
+			...makeSession("/sessions/new.jsonl"),
+			sessionManager: { getSessionName: () => "持久化标题" },
+			agent: { state: { messages: [{ role: "user", content: "首条问题" }] } },
+		};
+		const { mod } = await importOpener({
+			createAgentSessionFromServices: vi.fn(async () => ({
+				session: namedSession,
+				extensionsResult: {},
+				warning: undefined,
+			})),
+		});
+
+		const opened = await mod.openTurnSession({ cwd, agentDir });
+
+		expect(opened.title).toBe("持久化标题");
+	});
+
 	it("没有转录文件时不返回 sessionFile 字段（不编一个假路径出来）", async () => {
 		const cwd = await makeTempDir();
 		const agentDir = await makeTempDir();
@@ -147,6 +168,38 @@ describe("openTurnSession：新建会话", () => {
 
 		expect(opened.sessionId).toBe("sess-mem");
 		expect("sessionFile" in opened).toBe(false);
+	});
+
+	it("传入 tools 白名单时自动并入扩展工具与 customTools 名（#1026）", async () => {
+		const cwd = await makeTempDir();
+		const agentDir = await makeTempDir();
+		const services = {
+			resourceLoader: {
+				getExtensions: () => ({
+					extensions: [
+						{
+							tools: new Map([
+								["hindsight_recall", {}],
+								["web_search", {}],
+							]),
+						},
+					],
+				}),
+			},
+		};
+		const { mod, sdk } = await importOpener({
+			createAgentSessionServices: vi.fn(async () => services),
+		});
+
+		await mod.openTurnSession({
+			cwd,
+			agentDir,
+			tools: ["read", "bash"],
+			customTools: [{ name: "conversation" }],
+		});
+
+		const fromServicesArg = sdk.createAgentSessionFromServices.mock.calls[0][0] as { tools?: string[] };
+		expect(fromServicesArg.tools).toEqual(["read", "bash", "hindsight_recall", "web_search", "conversation"]);
 	});
 });
 

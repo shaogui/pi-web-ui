@@ -7,6 +7,11 @@ import { QuestionDialog } from "../../web/src/components/QuestionDialog.js";
 import { setAppSend } from "../../web/src/app-globals.js";
 import { LanguageProvider } from "../../web/src/i18n.js";
 import { clearQuestionDraft } from "../../web/src/question-draft.js";
+import {
+	registerComposerConsumer,
+	setComposerQuestionSnapshot,
+	submitActiveQuestionFromComposer,
+} from "../../web/src/question-composer-bridge.js";
 
 type Question = Parameters<typeof QuestionDialog>[0]["question"];
 
@@ -16,11 +21,7 @@ const baseQuestion: Question = {
 		{
 			id: "c1",
 			question: "Which **one**?",
-			detail: "Pick an <em>option</em> below.",
-			options: [
-				{ label: "A", description: "Opt **A**", preview: "**preview A**\n\n- a1\n- a2" },
-				{ label: "B", description: "Opt B" },
-			],
+			options: [{ label: "A" }, { label: "B" }],
 		},
 	],
 };
@@ -66,22 +67,10 @@ function click(container: HTMLElement, sel: string | HTMLElement) {
 	});
 }
 
-function setNativeValue(input: HTMLInputElement, value: string) {
-	const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-	act(() => {
-		setter.call(input, value);
-		input.dispatchEvent(new CompositionEvent("input", { bubbles: true, data: value }));
-	});
-}
-
-function pressEnter(input: HTMLInputElement, isComposing = false) {
-	act(() => {
-		input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, isComposing }));
-	});
-}
-
 afterEach(() => {
 	setAppSend(null);
+	registerComposerConsumer(null);
+	setComposerQuestionSnapshot({ text: "", attachmentSummary: "" });
 	if (root) {
 		act(() => root!.unmount());
 		root = null;
@@ -101,27 +90,25 @@ describe("QuestionDialog rich rendering", () => {
 		expect(strong?.textContent).toBe("one");
 	});
 
-	it("detail 里的内嵌 HTML 按 rawHtml 渲染成 <em>", () => {
-		const c = mount();
-		expect(c.container.querySelector(".set-hint em")?.textContent).toBe("option");
-	});
-
-	it("选项描述按 markdown 渲染", () => {
-		const c = mount();
-		expect(c.container.querySelector(".question-option .set-row-desc strong")?.textContent).toBe("A");
-	});
-
-	it("未选中带 preview 选项时无预览框，选中后出现富文本预览", () => {
-		const c = mount();
-		expect(c.container.querySelector(".question-preview")).toBeNull();
-
-		click(c.container, ".question-option");
-
-		const preview = c.container.querySelector(".question-preview");
-		expect(preview).not.toBeNull();
-		expect(preview?.querySelector(".question-preview-label")?.textContent?.length).toBeGreaterThan(0);
-		expect(preview?.querySelector("strong")?.textContent).toBe("preview A");
-		expect(preview?.querySelectorAll("li").length).toBe(2);
+	it("渲染原生问卷的 header、detail、选项说明与选中预览", () => {
+		const { container } = mount({
+			id: "q1",
+			questions: [
+				{
+					id: "c1",
+					question: "Which one?",
+					header: "Approach",
+					detail: "More **detail**",
+					options: [{ label: "A", description: "Simple", preview: "Preview **A**" }, { label: "B" }],
+				},
+			],
+		});
+		expect(container.querySelector(".question-header-tag")?.textContent).toBe("Approach");
+		expect(container.querySelector(".question-head strong")?.textContent).toBe("detail");
+		expect(container.querySelector(".set-row-desc")?.textContent).toBe("Simple");
+		expect(container.querySelector(".question-preview")).toBeNull();
+		click(container, ".question-option");
+		expect(container.querySelector(".question-preview strong")?.textContent).toBe("A");
 	});
 });
 
@@ -181,40 +168,26 @@ describe("QuestionDialog wizard", () => {
 		expect(msg.answers).toEqual([{ id: "c1", selected: ["A"] }]);
 	});
 
-	it("返回后再次点击已选项取消并停留，可只提交说明", () => {
+	it("返回后再次点击已选项取消并停留，可复用主输入框提交补充说明", () => {
 		const c = mount(wizardQuestion);
+		const consumed = vi.fn();
+		registerComposerConsumer(consumed);
 		click(c.container, ".question-option");
 		click(c.container, ".dialog-prev");
 		click(c.container, ".question-option.active");
 		expect(c.container.textContent).toContain("Q1");
 		expect(c.container.querySelector(".question-option.active")).toBeNull();
-		setNativeValue(c.container.querySelector(".question-custom")!, "Neither option fits");
+		act(() => {
+			setComposerQuestionSnapshot({ text: "Neither option fits", attachmentSummary: "" });
+		});
 		click(c.container, ".dialog-submit");
+		expect(consumed).toHaveBeenCalledTimes(1);
+		act(() => {
+			setComposerQuestionSnapshot({ text: "", attachmentSummary: "" });
+		});
 		click(c.container, ".question-option");
 		click(c.container, ".dialog-submit");
 		expect((c.sent[0] as any).answers[0]).toEqual({ id: "c1", selected: [], custom: "Neither option fits" });
-	});
-
-	it("改选后跳过隐藏条件题并且不提交其旧答案", () => {
-		const c = mount({
-			id: "q3",
-			questions: [
-				{ id: "route", question: "Route", options: [{ label: "A" }, { label: "B" }] },
-				{ id: "detail", question: "Detail", dependsOn: { questionId: "route", value: "A" }, options: [{ label: "D" }] },
-				{ id: "end", question: "End", options: [{ label: "E" }] },
-			],
-		});
-		click(c.container, ".question-option");
-		click(c.container, ".question-option");
-		click(c.container, ".dialog-prev");
-		click(c.container, ".dialog-prev");
-		click(c.container, c.container.querySelectorAll<HTMLElement>(".question-option")[1]);
-		click(c.container, ".question-option");
-		click(c.container, ".dialog-submit");
-		expect((c.sent[0] as any).answers).toEqual([
-			{ id: "route", selected: ["B"] },
-			{ id: "end", selected: ["E"] },
-		]);
 	});
 
 	it("数字键支持选中和取消，Enter 明确提交", () => {
@@ -326,81 +299,6 @@ describe("QuestionDialog wizard", () => {
 	});
 });
 
-describe("QuestionDialog 选项详情浮层", () => {
-	const tip = () => document.body.querySelector(".question-desc-tip");
-
-	it("hover 选项时以顶层浮层渲染：内容富文本，且不在对话框子树里", () => {
-		const c = mount();
-		expect(tip()).toBeNull();
-
-		const row = c.container.querySelector(".question-option") as HTMLElement;
-		act(() => {
-			row.dispatchEvent(new MouseEvent("mouseenter"));
-		});
-
-		const el = tip();
-		expect(el).not.toBeNull();
-		expect(el?.getAttribute("role")).toBe("tooltip");
-		expect(c.container.querySelector(".question-desc-tip")).toBeNull();
-		expect(el?.querySelector("strong")?.textContent).toBe("A");
-	});
-
-	it("指针移开后留宽限期再收起（浮层可悬停/滚动）", () => {
-		vi.useFakeTimers();
-		try {
-			const c = mount();
-			const row = c.container.querySelector(".question-option") as HTMLElement;
-			act(() => {
-				row.dispatchEvent(new MouseEvent("mouseenter"));
-			});
-			expect(tip()).not.toBeNull();
-
-			act(() => {
-				row.dispatchEvent(new MouseEvent("mouseleave"));
-			});
-			expect(tip()).not.toBeNull();
-
-			act(() => {
-				vi.advanceTimersByTime(500);
-			});
-			expect(tip()).toBeNull();
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
-	it("鼠标移进浮层时不收起：relatedTarget 在浮层内（真实浏览器里这条 leave 晚于浮层 enter）", () => {
-		vi.useFakeTimers();
-		try {
-			const c = mount();
-			const row = c.container.querySelector(".question-option") as HTMLElement;
-			act(() => {
-				row.dispatchEvent(new MouseEvent("mouseenter"));
-			});
-			const inner = tip()?.querySelector("strong") as HTMLElement;
-			expect(inner).toBeTruthy();
-
-			act(() => {
-				row.dispatchEvent(new MouseEvent("mouseleave", { relatedTarget: inner }));
-			});
-			act(() => {
-				vi.advanceTimersByTime(500);
-			});
-			expect(tip()).not.toBeNull();
-
-			act(() => {
-				row.dispatchEvent(new MouseEvent("mouseleave", { relatedTarget: row }));
-			});
-			act(() => {
-				vi.advanceTimersByTime(500);
-			});
-			expect(tip()).toBeNull();
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-});
-
 describe("QuestionDialog 对话名字展示", () => {
 	it("当 question 携带 conversationTitle 时在头部展示", () => {
 		const q: Question = {
@@ -496,18 +394,11 @@ describe("QuestionDialog 折叠与展开", () => {
 		expect(container.querySelector(".set-section")).not.toBeNull();
 	});
 
-	it("折叠并重新展开后，用户输入与选项勾选状态完整保留", () => {
+	it("折叠并重新展开后，选项勾选状态完整保留", () => {
 		const { container } = mount(baseQuestion);
 		const optA = container.querySelector(".question-option") as HTMLElement;
 		click(container, optA);
 		expect(optA.classList.contains("active")).toBe(true);
-
-		const input = container.querySelector(".question-custom") as HTMLInputElement;
-		const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-		act(() => {
-			setter.call(input, "my custom reply");
-			input.dispatchEvent(new Event("change", { bubbles: true }));
-		});
 
 		click(container, ".dialog-toggle-collapse");
 		expect(container.querySelector(".set-section")).toBeNull();
@@ -515,8 +406,6 @@ describe("QuestionDialog 折叠与展开", () => {
 		click(container, ".dialog-toggle-collapse");
 		const optAReopened = container.querySelector(".question-option") as HTMLElement;
 		expect(optAReopened.classList.contains("active")).toBe(true);
-		const inputReopened = container.querySelector(".question-custom") as HTMLInputElement;
-		expect(inputReopened.value).toBe("my custom reply");
 	});
 
 	it("新提问到来时自动重置为展开状态", () => {
@@ -561,55 +450,47 @@ describe("QuestionDialog 折叠与展开", () => {
 	});
 });
 
-describe("QuestionDialog 输入法上屏回车不提交（issue #560）", () => {
-	it("组合态回车（isComposing=true）不提交，仅让文字上屏", () => {
+describe("QuestionDialog 复用主输入框提交补充说明", () => {
+	it("从主输入框直接发送时，合并当前选项与输入文本提交问卷并清空输入框", () => {
 		const { container, sent } = mount(baseQuestion);
-		const input = container.querySelector(".question-custom") as HTMLInputElement;
-
+		const consumed = vi.fn();
+		registerComposerConsumer(consumed);
+		click(container, ".question-option");
 		act(() => {
-			input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+			setComposerQuestionSnapshot({ text: "补充说明", attachmentSummary: "[附件: README.md]" });
 		});
-		setNativeValue(input, "hello");
-		pressEnter(input, true);
 
-		expect(sent).toEqual([]);
-		expect(input.value).toBe("hello");
-		expect(container.querySelector(".question-custom")).not.toBeNull();
-	});
-
-	it("compositionend 刚结束时那个 isComposing=false 的回车也不提交（#248 的 macOS 变体）", () => {
-		const { container, sent } = mount(baseQuestion);
-		const input = container.querySelector(".question-custom") as HTMLInputElement;
-
-		setNativeValue(input, "hello");
+		let handled = false;
 		act(() => {
-			input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "hello" }));
+			handled = submitActiveQuestionFromComposer();
 		});
-		pressEnter(input, false);
-
-		expect(sent).toEqual([]);
-		expect(input.value).toBe("hello");
-	});
-
-	it("上屏回车之后再按一次回车才是提交（答案含刚上屏的文本）", () => {
-		const { container, sent } = mount(baseQuestion);
-		const input = container.querySelector(".question-custom") as HTMLInputElement;
-
-		setNativeValue(input, "hello");
-		act(() => {
-			input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "hello" }));
-		});
-		pressEnter(input, false);
-		expect(sent).toEqual([]);
-
-		vi.useFakeTimers();
-		vi.setSystemTime(Date.now() + 1000);
-		pressEnter(input, false);
-		vi.useRealTimers();
-
+		expect(handled).toBe(true);
+		expect(consumed).toHaveBeenCalledTimes(1);
 		expect(sent).toHaveLength(1);
-		const msg = sent[0] as { type: string; answers: { id: string; custom?: string }[] };
-		expect(msg.type).toBe("question_answer");
-		expect(msg.answers[0]?.custom).toBe("hello");
+		expect((sent[0] as any).answers).toEqual([{ id: "c1", selected: ["A"], custom: "补充说明\n[附件: README.md]" }]);
+	});
+});
+
+describe("QuestionDialog AJY 交互优化", () => {
+	it("单题点击 Skip 直接以空选择提交", () => {
+		const { container, sent } = mount(baseQuestion);
+		click(container, ".question-option");
+		click(container, ".question-skip");
+		expect(sent).toHaveLength(1);
+		const msg = sent[0] as { cancelled?: boolean; answers: unknown[] };
+		expect(msg.cancelled ?? false).toBe(false);
+		expect(msg.answers).toEqual([{ id: "c1", selected: [] }]);
+	});
+
+	it("多题点击 Skip 跳过当前题并进入下一题，头部箭头可前后切换", () => {
+		const { container, sent } = mount(wizardQuestion);
+		click(container, ".question-skip");
+		expect(sent).toHaveLength(0);
+		expect(container.textContent).toContain("Q2");
+		expect(container.querySelector(".question-progress")?.textContent).toBe("2 / 2");
+
+		click(container, ".dialog-prev");
+		expect(container.textContent).toContain("Q1");
+		expect(container.querySelector(".question-progress")?.textContent).toBe("1 / 2");
 	});
 });

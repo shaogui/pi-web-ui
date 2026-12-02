@@ -1,15 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { readStylesCss } from "./helpers/styles-css.js";
 
-const CSS = readFileSync(fileURLToPath(new URL("../../web/src/styles.css", import.meta.url)), "utf8");
+const CSS = readStylesCss(fileURLToPath(new URL("../../web/src/styles.css", import.meta.url)));
 const DOCK_TSX = readFileSync(fileURLToPath(new URL("../../web/src/components/SideDock.tsx", import.meta.url)), "utf8");
 
 /** 取出某个选择器的规则体（只取第一处，够用）。 */
 function ruleBody(selector: string): string {
 	const at = CSS.indexOf(`${selector} {`);
 	if (at < 0) return "";
-	const end = CSS.indexOf("\n\t}", at);
+	const end = CSS.indexOf("}", at);
 	return end < 0 ? "" : CSS.slice(at, end);
 }
 
@@ -63,9 +64,9 @@ describe("侧栏贯通列（SideDock）", () => {
 	});
 
 	it("触屏/窄屏有独立的列宽与命中区（手机版不吃掉内容宽度）", () => {
-		const at = CSS.indexOf("@media (max-width: 768px) {\n\t\t.layout {\n\t\t\t--side-dock-w: 46px;");
-		expect(at).toBeGreaterThan(0);
-		const slice = CSS.slice(at, at + 900);
+		const hit = /@media\s*\(max-width:\s*768px\)\s*\{\s*\.layout\s*\{\s*--side-dock-w:\s*46px;/.exec(CSS);
+		expect(hit).not.toBeNull();
+		const slice = CSS.slice(hit!.index, hit!.index + 900);
 		expect(slice).toContain(".side-dock .bar-item");
 		expect(slice).toContain("width: 38px");
 	});

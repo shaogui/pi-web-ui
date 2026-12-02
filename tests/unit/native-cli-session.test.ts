@@ -43,11 +43,7 @@ afterEach(async () => {
 	vi.unstubAllEnvs();
 	await rm(root, { recursive: true, force: true });
 });
-async function prepare(
-	preset: "pi" | "claude" | "codex" | "agy" | "dsh" | "custom",
-	args: string[] = [],
-	ref = { key },
-) {
+async function prepare(preset: "pi" | "claude" | "codex" | "agy" | "custom", args: string[] = [], ref = { key }) {
 	const launch = await prepareNativeCliSessionLaunch({ preset, args }, ref, ctx);
 	launches.push(launch);
 	return launch;
@@ -220,7 +216,7 @@ describe("native CLI exact session binding", () => {
 			// Codex 在自动化下不会执行未信任的 hook，注入时必须带 bypass 开关。
 			expect(launch.config.args).toContain("--dangerously-bypass-hook-trust");
 		}
-		expect(launch.env).toMatchObject({ PI_WEB_NATIVE_CLI_KEY: key });
+		expect(launch.env).toMatchObject({ KEEL_NATIVE_CLI_KEY: key });
 	});
 	it("does not treat a Codex model value as the resume subcommand", async () => {
 		const launch = await prepare("codex", ["--model", "resume"], { key, nativeId } as any);
@@ -235,13 +231,10 @@ describe("native CLI exact session binding", () => {
 		const codex = await prepare("codex", ["resume", "--last"]);
 		expect(codex.capabilities.resume).toBe("explicit-only");
 	});
-	it("keeps dsh and custom honest about process-only lifecycle and initial identity", async () => {
+	it("keeps agy (disabled-hooks) and custom honest about process-only lifecycle and initial identity", async () => {
 		const agyDisabled = await prepare("agy", ["--disable-hooks"]);
 		expect(agyDisabled.config.args).toEqual(["--disable-hooks"]);
 		expect(agyDisabled.capabilities).toEqual({ resume: "explicit-only", events: "process" });
-		const dsh = await prepare("dsh");
-		expect(dsh.config.args).toEqual([]);
-		expect(dsh.capabilities).toEqual({ resume: "explicit-only", events: "process" });
 		const custom = await prepare("custom", ["--my-option"]);
 		expect(custom.config.args).toEqual(["--my-option"]);
 		expect(custom.capabilities).toEqual({ resume: "none", events: "process" });
@@ -252,7 +245,7 @@ describe("native CLI exact session binding", () => {
 		expect(agy.config.args).not.toContain("--settings");
 		expect(agy.config.args).toEqual([]);
 		expect(agy.capabilities).toEqual({ resume: "explicit-only", events: "hooks" });
-		expect(agy.env).toMatchObject({ PI_WEB_NATIVE_CLI_KEY: key });
+		expect(agy.env).toMatchObject({ KEEL_NATIVE_CLI_KEY: key });
 		const shared = JSON.parse(await readFile(join(os.home, ".gemini", "config", "hooks.json"), "utf8"));
 		const entry = shared["pi-web-ui-observer"];
 		expect(entry.SessionStart[0].type).toBe("command");
@@ -688,7 +681,7 @@ describe("native CLI event observation", () => {
 			ctx.service = { execInWorkspace: execute } as any;
 			ctx.cwd = "ssh://fixture/work";
 			const launch = await prepare("pi");
-			const directory = join(os.home, ".pi-web", "native-cli", key);
+			const directory = join(os.home, ".keel", "native-cli", key);
 			await writeFile(join(directory, "events", "100.json"), '{"eventId":"100","type":"done"}');
 			launch.start();
 			await vi.waitFor(() => expect(received).toEqual([{ type: "done", eventId: "100" }]));

@@ -17,7 +17,7 @@ import {
 import type { NativeCliSessionEvent } from "./native-cli-runtime.js";
 import type { NativeCliRuntimeHooks } from "./native-cli-runtime.js";
 import { persistNativeCliBinding, type NativeCliBinding } from "./native-cli-state.js";
-import { nativeCliTitleFromTerminalOutput } from "./native-cli-title.js";
+import { nativeCliTitleFromSessionFile, nativeCliTitleFromTerminalOutput } from "./native-cli-title.js";
 import {
 	formatRemoteWorkspaceUri,
 	isRemoteWorkspaceUri,
@@ -63,7 +63,7 @@ export interface NativeCliHostTerminals extends NativeCliTerminalsHandle {
 }
 
 export interface NativeCliHostOptions {
-	/** CLI 转录与 hook 暂存目录的根（宿主 `PI_WEB_DATA_DIR`）。 */
+	/** CLI 转录与 hook 暂存目录的根（宿主 `KEEL_DATA_DIR`）。 */
 	dataDir: string;
 	/** 该对话的 PTY 管理器（内核按对话递出来的那一支；`cwd` 只用于懒建时定根）。 */
 	terminalsOf(conversationId: string, cwd?: string): NativeCliHostTerminals | undefined;
@@ -354,13 +354,24 @@ export class NativeCliHost {
 
 	/** 标题回填：判定单源在 `server/native-cli-title.ts`（老树同一份）。 */
 	private refreshTitleFromTerminal(entry: CliEntry): void {
-		const raw = this.options.terminalsOf(entry.conversationId, entry.cwd)?.getRawOutput?.(entry.terminalId);
-		if (!raw) return;
-		const title = nativeCliTitleFromTerminalOutput(raw, {
+		const hint = {
 			title: entry.title,
 			preset: entry.config.preset,
 			executable: entry.config.executable,
-		});
+		};
+		let title: string | undefined;
+		const localPiSession = entry.config.preset === "pi" && !isRemoteWorkspaceUri(entry.cwd);
+		if (localPiSession) {
+			if (entry.binding.nativeId) title = nativeCliTitleFromSessionFile(entry.binding.nativeId, hint);
+			// Local pi emits `submitted` before `session.jsonl` flushes the user message; wait for `working`
+			// instead of scraping TUI status chrome during that 4ms window unless `--no-session` was passed.
+			const noSession = (entry.config.args ?? []).includes("--no-session");
+			if (!title && !noSession) return;
+		}
+		if (!title) {
+			const raw = this.options.terminalsOf(entry.conversationId, entry.cwd)?.getRawOutput?.(entry.terminalId);
+			if (raw) title = nativeCliTitleFromTerminalOutput(raw, hint);
+		}
 		if (!title) return;
 		this.applyTitle({
 			conversationId: entry.conversationId,

@@ -26,7 +26,7 @@
 
 在 Meta 開發者平臺啟用 WhatsApp Business，配置 Phone Number ID 與具有 `whatsapp_business_messaging` 許可權的 Access Token。在外掛面板測試、儲存並啟動機器人。Token 通過宿主 secrets 儲存，檔案訪問通過宿主 fs 許可權控制。
 
-外掛接收入口是 `POST /plugins-api/whatsapp/inbox`（反向代理子路徑部署需加宿主字首），接受 Meta webhook 的 `entry[].changes[].value.messages[]` JSON。入口受宿主 `PI_WEB_TOKEN` 鑑權；機器人關閉時返回 503。需要配置可信的 webhook 中繼驗證 Meta 簽名，再攜帶宿主鑑權轉發 JSON。本外掛沒有公開直連 webhook 的 GET challenge 和 Meta 簽名驗證，不能直接把未鑑權公網回調當作可信輸入。
+外掛接收入口是 `POST /plugins-api/whatsapp/inbox`（反向代理子路徑部署需加宿主字首），接受 Meta webhook 的 `entry[].changes[].value.messages[]` JSON。入口受宿主 `KEEL_TOKEN` 鑑權；機器人關閉時返回 503。需要配置可信的 webhook 中繼驗證 Meta 簽名，再攜帶宿主鑑權轉發 JSON。本外掛沒有公開直連 webhook 的 GET challenge 和 Meta 簽名驗證，不能直接把未鑑權公網回調當作可信輸入。
 
 ## 能力邊界
 

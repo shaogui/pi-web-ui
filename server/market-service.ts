@@ -8,7 +8,7 @@ const CACHE_TTL_MS = 60 * 60 * 1000;
 
 function getGitHubToken(): string | undefined {
 	return (
-		process.env.PI_WEB_PRESET_TOKEN?.trim() ||
+		process.env.KEEL_PRESET_TOKEN?.trim() ||
 		process.env.GH_TOKEN?.trim() ||
 		process.env.GITHUB_TOKEN?.trim() ||
 		undefined

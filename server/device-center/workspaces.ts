@@ -52,7 +52,9 @@ export async function validateDeviceProject(input: string, dataDir: string): Pro
 		const selected = resolve(input);
 		for (let current = selected; ; current = dirname(current)) {
 			const stat = await lstat(current);
-			if (stat.isSymbolicLink() || !stat.isDirectory())
+			const isMacSystemSymlink =
+				process.platform === "darwin" && (current === "/var" || current === "/tmp" || current === "/etc");
+			if (!(isMacSystemSymlink && stat.isSymbolicLink()) && (stat.isSymbolicLink() || !stat.isDirectory()))
 				invalid("Project path must contain directories without symbolic links");
 			if (dirname(current) === current) break;
 		}

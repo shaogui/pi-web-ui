@@ -12,6 +12,7 @@ import { assertSupportedTranscriptVersion, openSessionManagerAsync } from "../..
 import { guardSession } from "../../session-turns.js";
 import { prepareTranscriptForOpen } from "../../transcript-prepare.js";
 import { calibrateSessionLeaf } from "../../session-branch.js";
+import { conversationTitle } from "../../agent-formatters.js";
 import type { TurnCapableSession } from "../../contracts/session.js";
 import type { PromptRenderBinding } from "../../contracts/prompt-render.js";
 import { createPromptRenderExtension } from "./prompt-render.js";
@@ -53,6 +54,8 @@ export interface OpenedSession {
 	session: TurnCapableSession;
 	sessionId: string;
 	sessionFile?: string;
+	/** 适配器从转录会话名或首条用户消息得出的标题，供 app 层恢复默认标题。 */
+	title?: string;
 	appendCustomEntry?(customType: string, data?: unknown): void;
 	getEntries?(): readonly unknown[];
 	dispose(): void;
@@ -187,11 +190,20 @@ export async function openTurnSession(opts: OpenSessionOptions): Promise<OpenedS
 				? { resourceLoaderOptions: { extensionFactories: [createPromptRenderExtension(opts.promptRender)] } }
 				: {}),
 		});
+		const extensionToolNames = [...(services?.resourceLoader?.getExtensions?.()?.extensions ?? [])].flatMap((ext) =>
+			ext.tools instanceof Map ? [...ext.tools.keys()] : [],
+		);
+		const customToolNames = (opts.customTools ?? [])
+			.map((t) => (t && typeof t === "object" && "name" in t && typeof t.name === "string" ? t.name : ""))
+			.filter(Boolean);
+		const allowedTools = opts.tools
+			? [...new Set([...opts.tools, ...extensionToolNames, ...customToolNames])]
+			: undefined;
 		session = (
 			await createAgentSessionFromServices({
 				services,
 				sessionManager: manager,
-				...(opts.tools ? { tools: [...opts.tools] } : {}),
+				...(allowedTools ? { tools: allowedTools } : {}),
 				...(opts.customTools ? { customTools: [...opts.customTools] as ToolDefinition[] } : {}),
 			})
 		).session;
@@ -214,6 +226,7 @@ export async function openTurnSession(opts: OpenSessionOptions): Promise<OpenedS
 	return {
 		session: guarded,
 		sessionId: manager.getSessionId(),
+		title: conversationTitle(session),
 		...(file === undefined ? {} : { sessionFile: file }),
 		appendCustomEntry(customType: string, data?: unknown) {
 			manager.appendCustomEntry(customType, data);

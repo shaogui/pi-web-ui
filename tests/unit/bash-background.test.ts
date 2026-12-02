@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { makeAdaptiveBashTool, makeKillableBashTool } from "../../server/bash-tool.js";
-import { JobRegistry } from "../../server/job-runner.js";
+import { CompatJobRegistry as JobRegistry } from "../../server/bg-tasks/index.js";
 
 const dirs: string[] = [];
 const registries: JobRegistry[] = [];
@@ -45,7 +45,7 @@ describe("bash({ background: true })，走进程内 job registry", () => {
 		expect(Date.now() - startedAt).toBeLessThan(5000);
 		expect(res.details.background).toBe(true);
 		expect(typeof res.details.jobId).toBe("string");
-		expect(String(res.details.logPath)).toMatch(/\.log$/);
+		expect(String(res.details.logPath)).toMatch(/\.output$/);
 		expect(res.content[0]?.text ?? "").toContain(String(res.details.jobId));
 		expect(registry.list()).toHaveLength(1);
 

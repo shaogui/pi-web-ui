@@ -119,6 +119,23 @@ export function FilePreview({
 	}, [file.path]);
 
 	useEffect(() => {
+		const onWriteResult = (event: Event) => {
+			const detail = (event as CustomEvent<unknown>).detail;
+			if (!detail || typeof detail !== "object") return;
+			const { path, ok } = detail as { path?: unknown; ok?: unknown };
+			if (path !== file.path || typeof ok !== "boolean") return;
+			if (!ok && savingRef.current) {
+				savingRef.current = false;
+				if (saveTimer.current) clearTimeout(saveTimer.current);
+				setSaving(false);
+				setSaveUnknown(false);
+			}
+		};
+		window.addEventListener("pi:file-write-result", onWriteResult);
+		return () => window.removeEventListener("pi:file-write-result", onWriteResult);
+	}, [file.path]);
+
+	useEffect(() => {
 		if (content && content.path === file.path) {
 			setLoaded(content);
 			if (!editing) setDraft(content.text);

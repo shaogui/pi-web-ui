@@ -6,8 +6,8 @@ let cachedPkgRoot: string | null = null;
 let cachedAppVersion: string | null = null;
 
 export function getPkgRoot(fromUrl: string = import.meta.url): string {
-	if (process.env.PI_WEB_PKG_ROOT && existsSync(join(process.env.PI_WEB_PKG_ROOT, "package.json"))) {
-		return process.env.PI_WEB_PKG_ROOT;
+	if (process.env.KEEL_PKG_ROOT && existsSync(join(process.env.KEEL_PKG_ROOT, "package.json"))) {
+		return process.env.KEEL_PKG_ROOT;
 	}
 	if (cachedPkgRoot) return cachedPkgRoot;
 

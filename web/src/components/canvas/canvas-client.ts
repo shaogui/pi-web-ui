@@ -1,10 +1,38 @@
 import { appWsUrl } from "../../base-url";
 import { withToken } from "../../auth-token";
 import { PROTOCOL_VERSION } from "../../protocol-version";
-import type { ClientMessage, ServerMessage } from "../../types";
+import type { CanvasTriggerView, ClientMessage, ServerMessage } from "../../types";
 import { randomUuid } from "../../uuid";
 
 type CanvasMessageListener = (msg: ServerMessage) => void;
+
+export type CanvasTriggerRequest = Extract<
+	ClientMessage,
+	{
+		type:
+			| "canvas_trigger_list"
+			| "canvas_trigger_save"
+			| "canvas_trigger_toggle"
+			| "canvas_trigger_delete"
+			| "canvas_trigger_regenerate_token"
+			| "canvas_trigger_run";
+	}
+>;
+
+export function mergeCanvasTrigger(
+	triggers: readonly CanvasTriggerView[],
+	trigger: CanvasTriggerView,
+): CanvasTriggerView[] {
+	const index = triggers.findIndex((item) => item.id === trigger.id);
+	if (index < 0) return [...triggers, trigger];
+	return triggers.map((item) => (item.id === trigger.id ? trigger : item));
+}
+
+export function canvasMediaDownloadPath(graphId: string, runId: string, path: string): string {
+	const file = path.split(/[\\/]/).pop() ?? "";
+	if (!/^[A-Za-z0-9._-]{1,160}$/.test(file)) return "";
+	return `/api/canvas/media/${encodeURIComponent(graphId)}/${encodeURIComponent(runId)}/${encodeURIComponent(file)}`;
+}
 
 export class CanvasClient {
 	constructor(private readonly options: { loadGraphOnConnect?: boolean } = {}) {}

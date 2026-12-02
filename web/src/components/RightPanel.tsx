@@ -1,7 +1,6 @@
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
 	FiCheck,
-	FiChevronDown,
 	FiChevronRight,
 	FiClipboard,
 	FiCopy,
@@ -10,6 +9,7 @@ import {
 	FiEyeOff,
 	FiFile,
 	FiFolder,
+	FiGitBranch,
 	FiHardDrive,
 	FiHome,
 	FiLink,
@@ -18,24 +18,24 @@ import {
 	FiSearch,
 	FiX,
 } from "react-icons/fi";
+import { LuFolderTree } from "react-icons/lu";
 import type { ClientMessage, FileListing, FileSearchResult, UiPluginInfo } from "../types";
 import { useT } from "../i18n";
 import { useAppField } from "../app-globals";
-import { downloadFile, DOWNLOAD_FILE_NOT_FOUND } from "../download";
 import { HintTip, TipButton } from "./HintTip";
-import { FileTransferDialog, type FileTransferRequest } from "./FileTransferDialog";
-import { isExtractableArchive } from "../file-transfer";
+import { FileTransferDialog } from "./FileTransferDialog";
 import { applySashDrag, parseWeights } from "../panel-sash";
 import { visibleTreeEntries } from "../file-tree-hidden";
 import type { UiSlotEntry } from "../ui-slots";
-import { contextMenuItems, openContextMenu } from "../context-menu-state";
-import { openQuickAsk, type QuickAskReferenceSource } from "../quick-ask";
 import { SlotTabs, type SlotTab } from "./SlotTabs";
 import { copyTextToClipboard } from "../use-copy-feedback";
 import { isRemoteWorkspaceUri, parseRemoteWorkspaceUri } from "../remote-ssh-client";
 import { DesktopPreview } from "./desktop-preview";
-
-const MACHINE_ROOT = "@root";
+import { MACHINE_ROOT } from "../features/right-panel/file-path-helpers";
+import { SearchTreeRows } from "../features/right-panel/SearchTreeRows";
+import { useFileSearchTree } from "../features/right-panel/use-file-search-tree";
+import { useFileUploads } from "../features/right-panel/use-file-uploads";
+import { useFileContextMenu } from "../features/right-panel/use-file-context-menu";
 
 const LS_RP_SIZES = "pi-web-ui:rp-sizes";
 const LS_FILES_SHOW_HIDDEN = "pi-web-ui:files-show-hidden";
@@ -51,117 +51,11 @@ function splitTopPx(panel: HTMLElement, split: HTMLElement | null): number {
 
 type AttachMode = "reference";
 
-interface FileMenuCtx {
-	target: { id: string; kind: "file" | "dir" | "list"; label: string };
-	dir: string;
-	project: { path: string; name: string } | null;
-}
-
 const FILES_TAB_ID = "files";
 const SCM_TAB_ID = "scm";
 
 const EMPTY_PLUGINS: UiPluginInfo[] = [];
 const NOOP_SEND = (): void => {};
-
-function parentWireOf(p: string): string {
-	const w = p.endsWith("/") && p !== "/" ? p.slice(0, -1) : p;
-	const i = w.lastIndexOf("/");
-	if (i < 0) return "";
-	if (i === 0) return "/";
-	return w.slice(0, i);
-}
-
-function isProtectedRoot(p: string): boolean {
-	return p === MACHINE_ROOT || p === "/" || /^[A-Za-z]:$/.test(p);
-}
-
-interface SearchTreeNode {
-	name: string;
-	path: string;
-	type: "file" | "dir";
-	matched: boolean;
-	children: SearchTreeNode[];
-}
-function SearchTreeRows({
-	nodes,
-	depth,
-	collapsed,
-	onToggle,
-	onOpenDir,
-	onOpenFile,
-}: {
-	nodes: SearchTreeNode[];
-	depth: number;
-	collapsed: readonly string[];
-	onToggle: (path: string) => void;
-	onOpenDir: (path: string) => void;
-	onOpenFile: (path: string, name: string) => void;
-}) {
-	return (
-		<>
-			{nodes.map((n) => (
-				<Fragment key={n.path || n.name}>
-					{n.type === "dir" ? (
-						<div className="file-item dir" style={{ paddingLeft: 4 + depth * 12 }}>
-							<button
-								type="button"
-								className="btn"
-								style={{ padding: 2, flex: "none" }}
-								onClick={() => onToggle(n.path)}
-								aria-label={n.path}
-							>
-								{collapsed.includes(n.path) ? (
-									<FiChevronRight aria-hidden="true" />
-								) : (
-									<FiChevronDown aria-hidden="true" />
-								)}
-							</button>
-							<button type="button" className="file-dir-main" onClick={() => onOpenDir(n.path)} title={n.path}>
-								<FiFolder className="file-icon" />
-								<span className="file-name" style={n.matched ? undefined : { opacity: 0.65 }}>
-									{n.name}
-								</span>
-							</button>
-						</div>
-					) : (
-						<button
-							type="button"
-							className="file-item"
-							style={{ paddingLeft: 8 + depth * 12 }}
-							onClick={() => onOpenFile(n.path, n.name)}
-							title={n.path}
-						>
-							<FiFile className="file-icon" />
-							<span className="file-name">{n.name}</span>
-						</button>
-					)}
-					{n.type === "dir" && !collapsed.includes(n.path) && (
-						<SearchTreeRows
-							nodes={n.children}
-							depth={depth + 1}
-							collapsed={collapsed}
-							onToggle={onToggle}
-							onOpenDir={onOpenDir}
-							onOpenFile={onOpenFile}
-						/>
-					)}
-				</Fragment>
-			))}
-		</>
-	);
-}
-function isAbsoluteWire(p: string): boolean {
-	return p.startsWith("/") || /^[A-Za-z]:([/]|$)/.test(p);
-}
-
-interface FileUploadProgress {
-	id: string;
-	name: string;
-	dir: string;
-	phase: "reading" | "waiting" | "unknown" | "success" | "error";
-	percent: number;
-	error?: string;
-}
 
 interface RightPanelProps {
 	desktopVisible?: boolean;
@@ -186,6 +80,7 @@ interface RightPanelProps {
 	plugins?: UiPluginInfo[];
 	pluginsEpoch?: number;
 	send?: (msg: { type: "plugin_message"; pluginId: string; payload: unknown }) => void;
+	onOpenInEditor?: (path: string) => void;
 }
 
 export const RightPanel = memo(function RightPanel({
@@ -208,6 +103,7 @@ export const RightPanel = memo(function RightPanel({
 	plugins,
 	pluginsEpoch,
 	send,
+	onOpenInEditor,
 }: RightPanelProps) {
 	const t = useT();
 	const pluginList = plugins ?? EMPTY_PLUGINS;
@@ -241,74 +137,22 @@ export const RightPanel = memo(function RightPanel({
 			return false;
 		}
 	});
-	const [fileFilter, setFileFilter] = useState("");
-	const [pathSearching, setPathSearching] = useState(false);
-	const fileSearchReqRef = useRef(0);
-	const [collapsedSearchDirs, setCollapsedSearchDirs] = useState<string[]>([]);
-	const fileFilterQuery = fileFilter.trim();
-	useEffect(() => {
-		if (fileFilterQuery === "") return;
-		const timer = setTimeout(() => {
-			fileSearchReqRef.current += 1;
-			panelSend({ type: "search_files", reqId: fileSearchReqRef.current, query: fileFilterQuery, scope: currentPath });
-		}, 300);
-		return () => clearTimeout(timer);
-	}, [fileFilterQuery, currentPath, panelSend]);
-	const scopedSearchResults = (
-		fileFilterQuery !== "" && fileSearch && fileSearch.reqId === fileSearchReqRef.current ? fileSearch.results : []
-	).filter(
-		(r) =>
-			r.path !== currentPath &&
-			(currentPath === "" || currentPath === "@root" || r.path === currentPath || r.path.startsWith(`${currentPath}/`)),
-	);
-	useEffect(() => {
-		setCollapsedSearchDirs([]);
-	}, [fileFilterQuery, currentPath]);
-	const searchTree = useMemo(() => {
-		if (fileFilterQuery === "") return [];
-		const root: SearchTreeNode = { name: "", path: "", type: "dir", matched: false, children: [] };
-		const scopePrefix = currentPath !== "" && currentPath !== "@root" ? `${currentPath}/` : "";
-		const q = fileFilterQuery.toLowerCase();
-		const insertPath = (fullPath: string, leafType: "file" | "dir") => {
-			const rel =
-				scopePrefix !== "" && fullPath.startsWith(scopePrefix) ? fullPath.slice(scopePrefix.length) : fullPath;
-			const parts = rel.split("/").filter(Boolean);
-			if (parts.length === 0) return;
-			let node = root;
-			let acc = scopePrefix === "" ? "" : scopePrefix.slice(0, -1);
-			parts.forEach((part, i) => {
-				const last = i === parts.length - 1;
-				acc = acc === "" ? part : `${acc}/${part}`;
-				let child = node.children.find((c) => c.name === part);
-				if (!child) {
-					child = { name: part, path: acc, type: last ? leafType : "dir", matched: false, children: [] };
-					node.children.push(child);
-				} else if (last && leafType === "dir") {
-					child.type = "dir";
-				}
-				if (last) child.matched = true;
-				node = child;
-			});
-		};
-		if (files && files.path === currentPath) {
-			for (const e of visibleTreeEntries(files.entries, showHiddenFiles)) {
-				if (e.type === "file" && e.name.toLowerCase().includes(q)) insertPath(e.path, e.type);
-			}
-		}
-		for (const r of scopedSearchResults) {
-			insertPath(r.path, r.type);
-		}
-
-		const sortNodes = (n: SearchTreeNode) => {
-			n.children.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === "dir" ? -1 : 1));
-			n.children.forEach(sortNodes);
-		};
-		sortNodes(root);
-		return root.children;
-	}, [scopedSearchResults, currentPath, files, showHiddenFiles, fileFilterQuery]);
-	const toggleSearchDir = useCallback((path: string) => {
-		setCollapsedSearchDirs((prev) => (prev.includes(path) ? prev.filter((p) => p !== path) : [...prev, path]));
-	}, []);
+	const {
+		fileFilter,
+		setFileFilter,
+		pathSearching,
+		setPathSearching,
+		collapsedSearchDirs,
+		fileFilterQuery,
+		searchTree,
+		toggleSearchDir,
+	} = useFileSearchTree({
+		currentPath,
+		files,
+		fileSearch,
+		showHiddenFiles,
+		panelSend,
+	});
 	useEffect(() => {
 		try {
 			localStorage.setItem(LS_FILES_SHOW_HIDDEN, showHiddenFiles ? "1" : "0");
@@ -417,157 +261,46 @@ export const RightPanel = memo(function RightPanel({
 		[cwd],
 	);
 
-	const workspaceUploadMaxMb = useAppField("workspaceUploadMaxMb");
-	const WS_UPLOAD_MAX_BYTES = workspaceUploadMaxMb * 1024 * 1024;
-	const [fileUploads, setFileUploads] = useState<FileUploadProgress[]>([]);
-	const connectionStatus = useAppField("status");
-	useEffect(() => {
-		if (connectionStatus === "open") return;
-		setFileUploads((rows) =>
-			rows.some((row) => row.phase === "waiting")
-				? rows.map((row) => (row.phase === "waiting" ? { ...row, phase: "unknown" } : row))
-				: rows,
-		);
-	}, [connectionStatus]);
-	const uploadReaders = useRef(new Map<string, FileReader>());
-	useEffect(() => {
-		const onResult = (event: Event) => {
-			const result = (event as CustomEvent<unknown>).detail;
-			if (!result || typeof result !== "object") return;
-			const { uploadId, ok, error } = result as Record<string, unknown>;
-			if (typeof uploadId !== "string" || typeof ok !== "boolean") return;
-			setFileUploads((rows) =>
-				rows.map((row) =>
-					row.id === uploadId && (row.phase === "waiting" || row.phase === "unknown")
-						? { ...row, phase: ok ? "success" : "error", error: typeof error === "string" ? error : undefined }
-						: row,
-				),
-			);
-		};
-		window.addEventListener("pi:file-upload-result", onResult);
-		const readers = uploadReaders.current;
-		return () => {
-			window.removeEventListener("pi:file-upload-result", onResult);
-			for (const reader of readers.values()) {
-				reader.onload = reader.onprogress = reader.onerror = reader.onabort = null;
-				reader.abort();
-			}
-			readers.clear();
-		};
-	}, []);
-	const uploadFilesTo = useCallback(
-		(dir: string, files: File[]) => {
-			for (const f of files) {
-				if (f.size > WS_UPLOAD_MAX_BYTES) {
-					onNotice("warning", t("fileTooLarge", { name: f.name, size: WS_UPLOAD_MAX_BYTES / 1024 / 1024 }));
-					continue;
-				}
-				const id = crypto.randomUUID();
-				const update = (patch: Partial<FileUploadProgress>) =>
-					setFileUploads((rows) => rows.map((row) => (row.id === id ? { ...row, ...patch } : row)));
-				setFileUploads((rows) => [...rows, { id, name: f.name, dir, phase: "reading", percent: 0 }]);
-				const fr = new FileReader();
-				uploadReaders.current.set(id, fr);
-				const readFailed = () => {
-					uploadReaders.current.delete(id);
-					update({ phase: "error", error: t("fileUploadReadFailed", { name: f.name }) });
-				};
-				fr.onprogress = (event) => {
-					if (event.lengthComputable && event.total > 0) {
-						update({ percent: Math.min(100, Math.floor((event.loaded / event.total) * 100)) });
-					}
-				};
-				fr.onerror = readFailed;
-				fr.onabort = readFailed;
-				fr.onload = () => {
-					uploadReaders.current.delete(id);
-					if (typeof fr.result !== "string" || !fr.result.includes(",")) {
-						readFailed();
-						return;
-					}
-					const b64 = fr.result.slice(fr.result.indexOf(",") + 1);
-					update({ phase: "waiting", percent: 100 });
-					try {
-						if (panelSend({ type: "upload_file", dirPath: dir, name: f.name, data: b64, uploadId: id })) return;
-					} catch {}
-					update({ phase: "error", error: t("fileUploadSendFailed", { name: f.name }) });
-				};
-				try {
-					fr.readAsDataURL(f);
-				} catch {
-					readFailed();
-				}
-			}
-		},
-		[panelSend, onNotice, t, WS_UPLOAD_MAX_BYTES],
-	);
-
-	const fileMenuRef = useRef<FileMenuCtx | null>(null);
-	const [transfer, setTransfer] = useState<FileTransferRequest | null>(null);
-	const fileInput = useRef<HTMLInputElement>(null);
-
-	const openAsProject = useCallback(() => {
-		const p = fileMenuRef.current?.project;
-		if (p) panelSend({ type: "set_cwd", path: p.path });
-	}, [panelSend]);
-
-	const pickFiles = useCallback(() => {
-		if (fileInput.current) fileInput.current.value = "";
-		fileInput.current?.click();
-	}, []);
-
-	const [clipboard, setClipboard] = useState<{ src: string; cut: boolean } | null>(null);
-	const [renamingPath, setRenamingPath] = useState<string | null>(null);
-	const [renameDraft, setRenameDraft] = useState("");
-	const [creating, setCreating] = useState<{ dir: string; kind: "file" | "dir" } | null>(null);
-	const [createDraft, setCreateDraft] = useState("");
-
-	const downloadEntry = useCallback(
-		(path: string, name: string) => {
-			void downloadFile(path, name).then((r) => {
-				if (r.ok || r.cancelled) return;
-				onNotice(
-					"error",
-					t("downloadFailed", {
-						error: r.error === DOWNLOAD_FILE_NOT_FOUND ? t("fileNotFoundShort") : r.error,
-					}),
-				);
-			});
-		},
-		[onNotice, t],
-	);
-
-	const startRename = useCallback(() => {
-		const tg = fileMenuRef.current?.target;
-		if (!tg || tg.kind === "list" || isProtectedRoot(tg.id)) return;
-		setCreating(null);
-		setRenameDraft(tg.label);
-		setRenamingPath(tg.id);
-	}, []);
-
-	const submitRename = useCallback(() => {
-		if (!renamingPath) return;
-		const name = renameDraft.trim();
-		setRenamingPath(null);
-		if (name) panelSend({ type: "file_rename", path: renamingPath, newName: name });
-	}, [renamingPath, renameDraft, panelSend]);
-
-	const startCreate = useCallback(
-		(kind: "file" | "dir") => {
-			const dir = fileMenuRef.current?.dir ?? currentPath;
-			setRenamingPath(null);
-			setCreateDraft("");
-			setCreating({ dir, kind });
-		},
-		[currentPath],
-	);
-
-	const submitCreate = useCallback(() => {
-		if (!creating) return;
-		const name = createDraft.trim();
-		setCreating(null);
-		if (name) panelSend({ type: "file_create", dir: creating.dir, name, kind: creating.kind });
-	}, [creating, createDraft, panelSend]);
+	const { fileUploads, setFileUploads, uploadFilesTo } = useFileUploads({ panelSend, onNotice });
+	const openDirRef = useRef<(path: string) => void>(() => {});
+	const {
+		transfer,
+		setTransfer,
+		fileInput,
+		clipboard,
+		renamingPath,
+		setRenamingPath,
+		renameDraft,
+		setRenameDraft,
+		creating,
+		setCreating,
+		createDraft,
+		setCreateDraft,
+		downloadEntry,
+		submitRename,
+		submitCreate,
+		refreshList,
+		setRoots,
+		uploadPicked,
+		openFileMenu,
+	} = useFileContextMenu({
+		currentPath,
+		cwd,
+		workspaceRoots,
+		uiContextFile,
+		quickAskReferenceMenus,
+		panelSend,
+		onNotice,
+		onPreview,
+		onAttach,
+		onOpenInEditor,
+		openDir: (p) => openDirRef.current(p),
+		copyText,
+		absPathOf,
+		transferAbsPathOf,
+		toProjectPath,
+		uploadFilesTo,
+	});
 
 	const renderNameInput = (
 		value: string,
@@ -591,42 +324,6 @@ export const RightPanel = memo(function RightPanel({
 		/>
 	);
 
-	const deleteTarget = useCallback(() => {
-		const tg = fileMenuRef.current?.target;
-		if (!tg || tg.kind === "list" || isProtectedRoot(tg.id)) return;
-		if (!window.confirm(t("fileDeleteConfirm", { name: tg.label }))) return;
-		if (clipboard?.src === tg.id) setClipboard(null);
-		if (renamingPath === tg.id) setRenamingPath(null);
-		panelSend({ type: "file_delete", path: tg.id });
-	}, [panelSend, t, clipboard, renamingPath]);
-
-	const duplicateTarget = useCallback(() => {
-		const tg = fileMenuRef.current?.target;
-		if (!tg || tg.kind === "list" || isProtectedRoot(tg.id)) return;
-		panelSend({ type: "file_copy", src: tg.id, destDir: parentWireOf(tg.id) });
-	}, [panelSend]);
-
-	const markClipboard = useCallback((cut: boolean) => {
-		const tg = fileMenuRef.current?.target;
-		if (!tg || tg.kind === "list" || isProtectedRoot(tg.id)) return;
-		setClipboard({ src: tg.id, cut });
-	}, []);
-
-	const pasteClipboard = useCallback(() => {
-		if (!clipboard) return;
-		const destDir = fileMenuRef.current?.dir ?? currentPath;
-		if (clipboard.cut) {
-			panelSend({ type: "file_copy", src: clipboard.src, destDir, move: true });
-			setClipboard(null);
-		} else {
-			panelSend({ type: "file_copy", src: clipboard.src, destDir });
-		}
-	}, [clipboard, panelSend, currentPath]);
-
-	const refreshList = useCallback(() => {
-		panelSend({ type: "list_files", path: currentPath === "" ? undefined : currentPath });
-	}, [panelSend, currentPath]);
-
 	const [rootsOpen, setRootsOpen] = useState(false);
 	useEffect(() => {
 		if (!rootsOpen) return;
@@ -644,247 +341,6 @@ export const RightPanel = memo(function RightPanel({
 			window.removeEventListener("keydown", onKey);
 		};
 	}, [rootsOpen]);
-
-	const setRoots = useCallback(
-		(next: string[]) => {
-			panelSend({ type: "set_workspace_roots", roots: next });
-		},
-		[panelSend],
-	);
-
-	const addWorkspaceRoot = useCallback(() => {
-		const dir = fileMenuRef.current?.target;
-		if (!dir || dir.kind !== "dir") return;
-		const abs = toProjectPath(dir.id);
-		if (!abs || workspaceRoots.includes(abs)) return;
-		setRoots([...workspaceRoots, abs]);
-	}, [workspaceRoots, toProjectPath, setRoots]);
-
-	const uploadPicked = useCallback(
-		(e: React.ChangeEvent<HTMLInputElement>) => {
-			uploadFilesTo(fileMenuRef.current?.dir ?? currentPath, Array.from(e.target.files ?? []));
-		},
-		[uploadFilesTo, currentPath],
-	);
-
-	const dispatchHostFileEntry = useCallback(
-		(entry: UiSlotEntry) => {
-			const tg = fileMenuRef.current?.target;
-			switch (entry.id) {
-				case "host:file-compress":
-				case "host:file-extract":
-				case "host:file-compress-download":
-				case "host:file-upload-folder": {
-					if (!tg) break;
-					const action =
-						entry.id === "host:file-compress"
-							? "compress"
-							: entry.id === "host:file-extract"
-								? "extract"
-								: entry.id === "host:file-compress-download"
-									? "download"
-									: "upload";
-					setTransfer({
-						action,
-						path: transferAbsPathOf(tg.id),
-						dir: transferAbsPathOf(
-							action === "upload" ? (fileMenuRef.current?.dir ?? currentPath) : parentWireOf(tg.id),
-						),
-					});
-					break;
-				}
-				case "host:file-open-project":
-					openAsProject();
-					break;
-				case "host:file-upload":
-					pickFiles();
-					break;
-				case "host:file-add-root":
-					addWorkspaceRoot();
-					break;
-				case "host:file-open":
-					if (tg?.kind === "file") onPreview(tg.id, tg.label);
-					break;
-				case "host:file-enter":
-					if (tg?.kind === "dir") openDir(tg.id);
-					break;
-				case "host:file-download":
-					if (tg?.kind === "file") downloadEntry(tg.id, tg.label);
-					break;
-				case "host:file-reveal":
-					if (tg) panelSend({ type: "file_reveal", path: tg.id });
-					break;
-				case "host:file-open-default":
-					if (tg?.kind === "file") panelSend({ type: "file_open_default", path: tg.id });
-					break;
-				case "host:file-attach-ref":
-					if (tg?.kind === "file") onAttach(tg.id, tg.label, "reference");
-					break;
-				case "host:file-attach-folder":
-					if (tg?.kind === "dir") onAttach(tg.id, tg.label, "reference", true);
-					break;
-				case "host:file-new-file":
-					startCreate("file");
-					break;
-				case "host:file-new-dir":
-					startCreate("dir");
-					break;
-				case "host:file-paste":
-					pasteClipboard();
-					break;
-				case "host:file-rename":
-					startRename();
-					break;
-				case "host:file-duplicate":
-					duplicateTarget();
-					break;
-				case "host:file-cut":
-					markClipboard(true);
-					break;
-				case "host:file-copy":
-					markClipboard(false);
-					break;
-				case "host:file-copy-name":
-					if (tg && tg.kind !== "list") copyText(tg.label, `name:${tg.id}`);
-					break;
-				case "host:file-copy-path":
-					if (tg && tg.kind !== "list") copyText(absPathOf(tg.id), `path:${tg.id}`);
-					break;
-				case "host:file-copy-rel":
-					if (tg && tg.kind !== "list") copyText(tg.id, `rel:${tg.id}`);
-					break;
-				case "host:file-refresh":
-					refreshList();
-					break;
-				case "host:file-delete":
-					deleteTarget();
-					break;
-			}
-		},
-		[
-			openAsProject,
-			currentPath,
-			pickFiles,
-			addWorkspaceRoot,
-			onPreview,
-			onAttach,
-			copyText,
-			absPathOf,
-			downloadEntry,
-			startCreate,
-			pasteClipboard,
-			startRename,
-			duplicateTarget,
-			markClipboard,
-			refreshList,
-			deleteTarget,
-		],
-	);
-
-	const openFileMenu = useCallback(
-		(e: React.MouseEvent, target: FileMenuCtx["target"]) => {
-			const projectPath = target.kind === "dir" ? toProjectPath(target.id) : null;
-			const ctx: FileMenuCtx = {
-				target,
-				dir: target.kind === "dir" ? target.id : currentPath,
-				project: projectPath ? { path: projectPath, name: target.label } : null,
-			};
-			const kind = target.kind;
-			const isFile = kind === "file";
-			const isDir = kind === "dir";
-			const isList = kind === "list";
-			const protectedRoot = !isList && isProtectedRoot(target.id);
-			const absolute = !isList && isAbsoluteWire(target.id);
-			const onMachineRoot = currentPath === MACHINE_ROOT;
-			const reference: QuickAskReferenceSource | undefined =
-				!isList && target.id !== MACHINE_ROOT && (cwd || absolute)
-					? { kind: isDir ? "directory" : "file", path: absPathOf(target.id), cwd }
-					: undefined;
-			const entries = (uiContextFile ?? []).map((entry) => {
-				if (entry.source !== "host") return entry;
-				switch (entry.id) {
-					case "host:file-quick-ask":
-						return quickAskReferenceMenus && reference ? entry : { ...entry, hidden: true };
-					case "host:file-upload-folder":
-						return !onMachineRoot ? entry : { ...entry, hidden: true };
-					case "host:file-compress":
-					case "host:file-compress-download":
-						return !isList && !protectedRoot ? entry : { ...entry, hidden: true };
-					case "host:file-extract":
-						return isFile && isExtractableArchive(target.label) ? entry : { ...entry, hidden: true };
-					case "host:file-upload":
-						if (onMachineRoot) return { ...entry, hidden: true };
-						return { ...entry, label: ctx.dir === currentPath ? t("uploadToCurrentDir") : t("uploadToFolder") };
-					case "host:file-open-project":
-						return projectPath ? entry : { ...entry, hidden: true };
-					case "host:file-add-root": {
-						const addable = Boolean(projectPath) && projectPath !== cwd && !workspaceRoots.includes(projectPath!);
-						return addable ? entry : { ...entry, hidden: true };
-					}
-					case "host:file-open":
-					case "host:file-download":
-					case "host:file-open-default":
-					case "host:file-attach-ref":
-						return isFile ? entry : { ...entry, hidden: true };
-					case "host:file-reveal":
-						return !onMachineRoot && target.id !== MACHINE_ROOT ? entry : { ...entry, hidden: true };
-					case "host:file-enter":
-					case "host:file-attach-folder":
-						return isDir ? entry : { ...entry, hidden: true };
-					case "host:file-new-file":
-					case "host:file-new-dir":
-						return !isFile && !onMachineRoot ? entry : { ...entry, hidden: true };
-					case "host:file-paste":
-						return !isFile && !onMachineRoot && clipboard ? entry : { ...entry, hidden: true };
-					case "host:file-rename":
-					case "host:file-duplicate":
-					case "host:file-cut":
-					case "host:file-copy":
-					case "host:file-delete":
-						return !isList && !protectedRoot ? entry : { ...entry, hidden: true };
-					case "host:file-copy-name":
-					case "host:file-copy-path":
-						return !isList ? entry : { ...entry, hidden: true };
-					case "host:file-copy-rel":
-						return !isList && !absolute ? entry : { ...entry, hidden: true };
-					case "host:file-refresh":
-						return isList ? entry : { ...entry, hidden: true };
-					default:
-						return entry;
-				}
-			});
-			if (contextMenuItems(entries).length === 0) return;
-			e.preventDefault();
-			e.stopPropagation();
-			fileMenuRef.current = ctx;
-			openContextMenu({
-				x: e.clientX,
-				y: e.clientY,
-				slot: "contextmenu.file",
-				target,
-				entries,
-				onHostAction: (entry) => {
-					if (entry.id === "host:file-quick-ask") {
-						if (reference) openQuickAsk({ reference });
-						return;
-					}
-					dispatchHostFileEntry(entry);
-				},
-			});
-		},
-		[
-			uiContextFile,
-			quickAskReferenceMenus,
-			currentPath,
-			toProjectPath,
-			absPathOf,
-			t,
-			dispatchHostFileEntry,
-			cwd,
-			workspaceRoots,
-			clipboard,
-		],
-	);
 
 	const isFileDrag = (e: React.DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
 
@@ -951,6 +407,11 @@ export const RightPanel = memo(function RightPanel({
 	}, [files, currentPath]);
 
 	useEffect(() => {
+		if (!cwd) {
+			lastCwd.current = cwd;
+			setLoading(false);
+			return;
+		}
 		if (cwd !== lastCwd.current) {
 			const isInitialMount = lastCwd.current === undefined;
 			lastCwd.current = cwd;
@@ -959,7 +420,6 @@ export const RightPanel = memo(function RightPanel({
 			} else {
 				setCurrentPath("");
 			}
-			return;
 		}
 		const timer = setInterval(() => {
 			if (document.visibilityState === "hidden") return;
@@ -972,6 +432,7 @@ export const RightPanel = memo(function RightPanel({
 	}, [fileChanged, currentPath, request]);
 
 	const openDir = (path: string) => request(path);
+	openDirRef.current = openDir;
 	useEffect(() => {
 		const onOpenFolder = (e: Event) => {
 			const detail = (e as CustomEvent).detail;
@@ -1066,6 +527,8 @@ export const RightPanel = memo(function RightPanel({
 									{
 										id: FILES_TAB_ID,
 										label: t("openFiles"),
+										iconNode: <LuFolderTree />,
+										iconOnly: true,
 										element: (
 											<>
 												<div className="panel-crumbs files-toolbar">
@@ -1593,7 +1056,9 @@ export const RightPanel = memo(function RightPanel({
 										),
 									},
 								]),
-						...(scmTab && !scmTabHidden ? [{ id: SCM_TAB_ID, label: t("scmTitle"), element: scmTab }] : []),
+						...(scmTab && !scmTabHidden
+							? [{ id: SCM_TAB_ID, label: t("scmTitle"), iconNode: <FiGitBranch />, iconOnly: true, element: scmTab }]
+							: []),
 						...pluginTabs,
 					])}
 				/>

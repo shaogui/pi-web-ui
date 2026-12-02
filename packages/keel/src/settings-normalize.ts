@@ -7,7 +7,7 @@ export function normalizeQueueMode(value: unknown): QueueMode {
 export const DEFAULT_RETRY_MAX_ATTEMPTS = 6;
 
 export const DEFAULT_TOOL_WATCHDOG_TIMEOUT_MS = (() => {
-	const v = Number(process.env.PI_WEB_TOOL_TIMEOUT_MS);
+	const v = Number(process.env.KEEL_TOOL_TIMEOUT_MS);
 	return Number.isFinite(v) && v >= 0 ? v : 20 * 60_000;
 })();
 
@@ -74,7 +74,7 @@ export function normalizeRetryMaxAttempts(v: unknown): number {
 }
 
 export function defaultSubagentAutoWakeMaxTurns(): number {
-	const raw = process.env.PI_WEB_SUBAGENT_AUTO_WAKE_MAX_TURNS;
+	const raw = process.env.KEEL_SUBAGENT_AUTO_WAKE_MAX_TURNS;
 	if (raw !== undefined && raw.trim() !== "") {
 		const v = Number(raw);
 		if (Number.isFinite(v) && v >= 0) {
@@ -132,11 +132,11 @@ export function normalizeSkillsCatalogBudget(v: unknown): number {
 
 /**
  * 延迟加载总闸的出厂默认：**开**（2026-11 产品决定，按当前维护者的工具配置定稿）。
- * 部署级可用环境变量 `PI_WEB_TOOL_LAZY_LOADING` 覆盖（1/true/on/yes → 开，0/false/off/no → 关），
+ * 部署级可用环境变量 `KEEL_TOOL_LAZY_LOADING` 覆盖（1/true/on/yes → 开，0/false/off/no → 关），
  * 只作默认值：用户已存盘的设置优先。名单为空时开与不开等价（没有任何工具可加载）。
  */
 export const DEFAULT_TOOL_LAZY_LOADING = (() => {
-	const v = (process.env.PI_WEB_TOOL_LAZY_LOADING ?? "").trim().toLowerCase();
+	const v = (process.env.KEEL_TOOL_LAZY_LOADING ?? "").trim().toLowerCase();
 	if (!v) return true;
 	return v === "1" || v === "true" || v === "on" || v === "yes";
 })();

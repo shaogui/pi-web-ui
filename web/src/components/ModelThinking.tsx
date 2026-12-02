@@ -163,7 +163,7 @@ export const ModelThinking = memo(function ModelThinking({
 			loading={reqLoading}
 			onRefresh={() => {
 				setReqLoading(true);
-				appSend({ type: "list_models" });
+				appSend({ type: "list_models", refresh: true });
 			}}
 			onManageModels={
 				onManageModels

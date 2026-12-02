@@ -4,14 +4,14 @@ import { isManaged, managedRefusal, MANAGED_MESSAGES } from "../../server/manage
 describe("managed instances", () => {
 	it("is off unless asked for", () => {
 		expect(isManaged({})).toBe(false);
-		expect(isManaged({ PI_WEB_MANAGED: "" })).toBe(false);
-		expect(isManaged({ PI_WEB_MANAGED: "0" })).toBe(false);
-		expect(isManaged({ PI_WEB_MANAGED: "false" })).toBe(false);
+		expect(isManaged({ KEEL_MANAGED: "" })).toBe(false);
+		expect(isManaged({ KEEL_MANAGED: "0" })).toBe(false);
+		expect(isManaged({ KEEL_MANAGED: "false" })).toBe(false);
 	});
 
 	it("accepts the spellings people actually write", () => {
 		for (const v of ["1", "true", "TRUE", "yes", "on", " 1 "]) {
-			expect(isManaged({ PI_WEB_MANAGED: v }), v).toBe(true);
+			expect(isManaged({ KEEL_MANAGED: v }), v).toBe(true);
 		}
 	});
 

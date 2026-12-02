@@ -1,5 +1,7 @@
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { readStylesCss } from "./helpers/styles-css.js";
 
 vi.mock("../../web/src/components/copy-button.js", () => ({ CopyButton: () => null }));
 import { createElement } from "react";
@@ -122,12 +124,12 @@ describe("backslash math delimiters", () => {
 		const requiredKatex = rehypePkg.dependencies?.katex;
 		expect(katexVersion).toBeDefined();
 		expect(requiredKatex).toBeDefined();
-		expect(katexVersion).toMatch(/^\^?0\.16\./);
+		expect(katexVersion).toMatch(/^\^?0\.(?:16|19)\./);
 	});
 
 	it("ensures katex css or application stylesheet defines layout rules for stretchy containers (issue #670)", () => {
 		const katexCss = readFileSync(new URL("../../node_modules/katex/dist/katex.css", import.meta.url), "utf8");
-		const stylesCss = readFileSync(new URL("../../web/src/styles.css", import.meta.url), "utf8");
+		const stylesCss = readStylesCss(fileURLToPath(new URL("../../web/src/styles.css", import.meta.url)));
 		const hasStretchyInKatex = katexCss.includes(".stretchy") || katexCss.includes(".katex-stretchy");
 		const hasStretchyInStyles = stylesCss.includes(".stretchy") && stylesCss.includes(".katex-stretchy");
 		expect(hasStretchyInKatex).toBe(true);

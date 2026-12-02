@@ -1,6 +1,4 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { openImageLightbox } from "../image-lightbox-bridge";
-import { appResourceCrossOrigin, appResourceUrl } from "../base-url";
 import {
 	FiArchive,
 	FiArrowRight,
@@ -13,6 +11,7 @@ import {
 	FiCode,
 	FiCompass,
 	FiCopy,
+	FiCpu,
 	FiDatabase,
 	FiEdit2,
 	FiEdit3,
@@ -38,45 +37,45 @@ import {
 	FiX,
 	FiZap,
 } from "react-icons/fi";
-import type { ToolStatus, UiImageBlock, UiMessage, UiToolCallBlock } from "../types";
-import { formatDuration as formatDurationShared, formatTimeFull, resolveToolTimeRange } from "../tool-time";
 import { useT } from "../i18n";
-import { openContextMenu } from "../context-menu-state";
-import { openToolInfo } from "../tool-info-state";
-import { getToolInspectorState, isFlowMode, openToolInspector, updateToolInspectorLive } from "../tool-inspector-state";
+import { parseAgentBotDraftDetail } from "./BotDraftInlineCard";
+import { isFlowMode } from "../tool-inspector-state";
 import { CollapsibleHead } from "./CollapsibleHead";
 import { HalfRingSpinner } from "./HalfRingSpinner";
-import { slotIcon } from "./Message";
-import { createHostSlotEntry, type UiSlotEntry } from "../ui-slots";
 import {
 	parseCodemodeArgs,
 	parseDelegateArgs,
 	parseQuestionnaireArgs,
 	resolveToolHeadline,
 	toolArgHints,
-	type DelegateField,
 } from "../tool-args";
 import { PRESENT_FILES_TOOL_NAME } from "../../../server/tool-manager.js";
-import { parsePresentArgs, presentCardItems, primaryPreviewItem } from "../present-items";
-import { openFilePreview } from "../file-preview-bridge";
 import { useCopyFeedback } from "../use-copy-feedback";
-import { PresentedFiles } from "./PresentedFiles";
-import { QuestionnaireCard } from "./QuestionnaireCard";
-import { renderHighlightedCommand } from "../bash-danger";
-import { FileChangeCard } from "./FileChangeCard";
 import { parseFileMutationArgs } from "../file-diff";
+import { bgTaskEntriesFromToolResult } from "../bg-task-registry";
+import { ToolCallBody } from "../features/toolcall/ToolCallBody";
+import { ToolCallCapsule } from "../features/toolcall/ToolCallCapsule";
+import { ToolCallImages } from "../features/toolcall/ToolCallImages";
+import {
+	extractToolResultText,
+	filterValidImageBlocks,
+	hasToolResultMarkdown,
+	openToolCallContextMenu,
+	openToolCallInspector,
+	resolveToolStatusState,
+	tryOpenPresentPreview,
+	useToolInspectorLiveSync,
+} from "../features/toolcall/toolcall-helpers";
+import type { ToolCallBlockProps } from "../features/toolcall/toolcall-types";
 
-export interface ToolView {
-	result?: UiMessage;
-	liveOutput?: string;
-	streaming: boolean;
-	status?: ToolStatus;
-}
-
-type KillBashHandler = () => void;
+export { CodemodeCard } from "../features/toolcall/CodemodeCard";
+export { DelegateBrief, TerminalCommand, ToolSearchDetails } from "../features/toolcall/ToolCallSubcards";
+export { formatDuration } from "../features/toolcall/toolcall-helpers";
+export type { ToolCallBlockProps, ToolView } from "../features/toolcall/toolcall-types";
 
 const TOOL_ICONS: Record<string, ReactNode> = {
 	bash: <FiTerminal />,
+	bg_task: <FiLayers />,
 	delegate_task: <FiLayers />,
 	conversation: <FiUsers />,
 	read: <FiFileText />,
@@ -99,6 +98,7 @@ const TOOL_ICONS: Record<string, ReactNode> = {
 	plan_update: <FiCheckSquare />,
 	skill: <FiBookOpen />,
 	schedule: <FiClock />,
+	agent_bot: <FiCpu />,
 	compact_context: <FiArchive />,
 	mcp_manage: <FiBox />,
 	sandbox: <FiBox />,
@@ -112,6 +112,7 @@ const DEFAULT_TOOL_ICON: ReactNode = <FiTool />;
 
 const TOOL_ICON_CLASSES: Record<string, string> = {
 	bash: "toolcall-icon tc-tone-exec",
+	bg_task: "toolcall-icon tc-tone-exec",
 	sftp: "toolcall-icon tc-tone-exec",
 	read: "toolcall-icon tc-tone-read",
 	ls: "toolcall-icon tc-tone-read",
@@ -135,6 +136,7 @@ const TOOL_ICON_CLASSES: Record<string, string> = {
 	worktree: "toolcall-icon tc-tone-agent",
 	plan_update: "toolcall-icon tc-tone-agent",
 	schedule: "toolcall-icon tc-tone-agent",
+	agent_bot: "toolcall-icon tc-tone-agent",
 	ask_user_question: "toolcall-icon tc-tone-ui",
 	[PRESENT_FILES_TOOL_NAME]: "toolcall-icon tc-tone-ui",
 	browser_page: "toolcall-icon tc-tone-ui",
@@ -153,341 +155,6 @@ function toolIconClass(name: string): string {
 	return TOOL_ICON_CLASSES[name] ?? DEFAULT_TOOL_ICON_CLASS;
 }
 
-export interface ToolCallBlockProps {
-	block: UiToolCallBlock;
-	view: ToolView;
-	onKillBash?: KillBashHandler;
-	wrap?: boolean;
-	showImages?: boolean;
-	forceOpen?: boolean;
-	uiContextToolCall?: UiSlotEntry[];
-	uiToolCardFooter?: UiSlotEntry[];
-	onUiAction?: (item: UiSlotEntry, value?: string) => void;
-}
-
-function tryOpenPresentPreview(argumentsText: string | undefined, details: unknown): boolean {
-	const args = parsePresentArgs(argumentsText);
-	if (!args) return false;
-	const items = presentCardItems(args, details);
-	const target = primaryPreviewItem(items);
-	if (!target) return false;
-	return openFilePreview({ path: target.target, name: target.name });
-}
-
-function useToolInspectorLiveSync({
-	blockId,
-	view,
-	statusClass,
-	statusLabel,
-	duration,
-	durationMs,
-	startTimestamp,
-	endTimestamp,
-	exitHint,
-	isError,
-	isBash,
-	onKillBash,
-	t,
-}: {
-	blockId: string;
-	view: ToolView;
-	statusClass: "ok" | "run" | "err" | "idle";
-	statusLabel: string;
-	duration: string;
-	durationMs?: number;
-	startTimestamp?: number;
-	endTimestamp?: number;
-	exitHint: string;
-	isError: boolean;
-	isBash: boolean;
-	onKillBash?: KillBashHandler;
-	t: ReturnType<typeof useT>;
-}) {
-	useEffect(() => {
-		const cur = getToolInspectorState();
-		const myToolCallId = view.result?.toolCallId ?? blockId;
-		if (!cur || cur.isThinking || (cur.toolCallId !== blockId && cur.toolCallId !== myToolCallId)) {
-			return;
-		}
-
-		const currentRaw = view.result
-			? view.result.content.map((b) => (b.type === "text" ? b.text : "")).join("")
-			: (view.liveOutput ?? "");
-		const currentOutput = currentRaw.replace(/…\[LIVE_OMIT:(\d+)\]…\n/, (_, n) => t("liveOutputOmitted", { n }));
-
-		const currentImages = (view.result?.content ?? [])
-			.filter(
-				(b): b is UiImageBlock =>
-					b.type === "image" &&
-					typeof (b as UiImageBlock).dataUrl === "string" &&
-					(((b as UiImageBlock).dataUrl as string).startsWith("data:") ||
-						((b as UiImageBlock).dataUrl as string).startsWith("/")),
-			)
-			.map((b) => b.dataUrl as string);
-
-		updateToolInspectorLive(cur.toolCallId!, {
-			status: statusLabel,
-			statusClass,
-			duration,
-			durationMs,
-			startTimestamp,
-			endTimestamp,
-			exitHint,
-			rawOutput: currentRaw,
-			output: currentOutput,
-			details: view.result?.details,
-			images: currentImages,
-			isError,
-			resultTimestamp: view.result?.timestamp,
-			onKillBash: isBash ? onKillBash : undefined,
-		});
-	}, [
-		blockId,
-		view.liveOutput,
-		view.result,
-		view.status,
-		statusClass,
-		statusLabel,
-		duration,
-		durationMs,
-		startTimestamp,
-		endTimestamp,
-		exitHint,
-		isError,
-		isBash,
-		onKillBash,
-		t,
-	]);
-}
-
-const ToolCallCapsule = memo(function ToolCallCapsule({
-	block,
-	view,
-	onKillBash,
-	uiContextToolCall,
-	onUiAction,
-	rootRef,
-}: {
-	block: UiToolCallBlock;
-	view: ToolView;
-	onKillBash?: KillBashHandler;
-	uiContextToolCall?: UiSlotEntry[];
-	onUiAction?: (item: UiSlotEntry, value?: string) => void;
-	rootRef: React.RefObject<HTMLDivElement | null>;
-}) {
-	const t = useT();
-	const isPresent = block.name === PRESENT_FILES_TOOL_NAME;
-	const isBash = block.name === "bash";
-
-	const running = !view.result && view.streaming && !view.status;
-	const isBashRunning = isBash && (running || !view.result);
-	const done = view.result !== undefined;
-	const waitingModel = !view.result && !!view.status;
-	const isError = view.result?.isError ?? view.status?.isError ?? false;
-
-	const statusDuration = view.status?.durationMs;
-	const resultDuration = (view.result as unknown as { durationMs?: number } | undefined)?.durationMs;
-	const durationMs = typeof resultDuration === "number" ? resultDuration : statusDuration;
-	const timeRange = resolveToolTimeRange(view.result?.timestamp, resultDuration, statusDuration);
-
-	const statusClass = isError ? "err" : done ? "ok" : running || waitingModel ? "run" : "idle";
-	let statusLabel = isError
-		? t("error")
-		: done
-			? t("done")
-			: running
-				? t("running")
-				: waitingModel
-					? t("toolDoneWaitingModel")
-					: t("toolQueued");
-	const duration = (waitingModel || done) && durationMs !== undefined ? formatDurationShared(durationMs) : "";
-	if ((waitingModel || done) && duration) statusLabel = `${statusLabel} · ${duration}`;
-
-	const exitHint = waitingModel && view.status?.exitCode !== undefined ? `exit ${view.status.exitCode}` : "";
-	const hints = toolArgHints(block.argumentsText);
-	const headline = resolveToolHeadline({ name: block.name, argumentsText: block.argumentsText, hints });
-	const inspectorTitle = headline ? `${block.name}(${headline.text})` : `${block.name}()`;
-
-	useToolInspectorLiveSync({
-		blockId: block.id,
-		view,
-		statusClass,
-		statusLabel,
-		duration,
-		durationMs,
-		startTimestamp: timeRange.start,
-		endTimestamp: timeRange.end,
-		exitHint,
-		isError,
-		isBash,
-		onKillBash,
-		t,
-	});
-
-	const hasImages = useMemo(() => {
-		const content = view.result?.content;
-		if (!Array.isArray(content)) return false;
-		return content.some((b) => b.type === "image");
-	}, [view.result?.content]);
-
-	const hasMarkdown = useMemo(() => {
-		const content = view.result?.content;
-		if (!Array.isArray(content)) return false;
-		for (const b of content) {
-			if (b.type === "text" && typeof (b as { text?: unknown }).text === "string") {
-				const str = (b as { text: string }).text;
-				if (/(?:```|#\s+|\|\s*[-:]+\s*\|)/m.test(str.slice(0, 500))) return true;
-			}
-		}
-		return false;
-	}, [view.result?.content]);
-
-	const onHeadContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
-		const baseEntries = uiContextToolCall ?? [];
-		const entries: UiSlotEntry[] = [];
-		if (isBash && onKillBash) {
-			entries.push(
-				createHostSlotEntry({
-					id: "host:kill-bash",
-					slot: "contextmenu.toolcall",
-					label: t("toolInspectorStopBash"),
-					icon: "■",
-					kind: "action",
-					order: -1,
-					when: isBashRunning ? undefined : ["disabled"],
-				}),
-			);
-		}
-		entries.push(...baseEntries);
-		if (entries.length === 0) return;
-
-		e.preventDefault();
-		e.stopPropagation();
-		openContextMenu({
-			x: e.clientX,
-			y: e.clientY,
-			slot: "contextmenu.toolcall",
-			target: { id: block.id, kind: "toolcall", label: block.name },
-			entries,
-			onHostAction: (entry) => {
-				if (entry.id === "host:kill-bash") {
-					onKillBash?.();
-					return undefined;
-				}
-				if (entry.id === "host:tool-info") {
-					openToolInfo(block.name);
-					return undefined;
-				}
-				onUiAction?.(entry);
-				return undefined;
-			},
-		});
-	};
-
-	const handleOpenInspector = () => {
-		const currentRaw = view.result
-			? view.result.content.map((b) => (b.type === "text" ? b.text : "")).join("")
-			: (view.liveOutput ?? "");
-		const currentOutput = currentRaw.replace(/…\[LIVE_OMIT:(\d+)\]…\n/, (_, n) => t("liveOutputOmitted", { n }));
-
-		const currentImages = (view.result?.content ?? [])
-			.filter(
-				(b): b is UiImageBlock =>
-					b.type === "image" &&
-					typeof (b as UiImageBlock).dataUrl === "string" &&
-					(((b as UiImageBlock).dataUrl as string).startsWith("data:") ||
-						((b as UiImageBlock).dataUrl as string).startsWith("/")),
-			)
-			.map((b) => b.dataUrl as string);
-
-		const currentPresentArgs = isPresent ? parsePresentArgs(block.argumentsText) : null;
-
-		openToolInspector({
-			isThinking: false,
-			name: block.name,
-			title: inspectorTitle,
-			status: statusLabel,
-			statusClass,
-			duration,
-			durationMs,
-			startTimestamp: timeRange.start,
-			endTimestamp: timeRange.end,
-			exitHint,
-			hints,
-			args: block.argumentsText || "",
-			rawOutput: currentRaw,
-			output: currentOutput,
-			details: view.result?.details,
-			images: currentImages,
-			isError,
-			toolCallId: view.result?.toolCallId ?? block.id,
-			resultTimestamp: view.result?.timestamp,
-			onKillBash: isBash ? onKillBash : undefined,
-			presentData:
-				isPresent && currentPresentArgs
-					? {
-							title: currentPresentArgs.title,
-							note: currentPresentArgs.note,
-							items: currentPresentArgs.items,
-						}
-					: null,
-		});
-	};
-
-	const handleClick = (e?: React.MouseEvent | React.KeyboardEvent) => {
-		if (isPresent && !e?.altKey) {
-			if (tryOpenPresentPreview(block.argumentsText, view.result?.details)) {
-				return;
-			}
-		}
-		handleOpenInspector();
-	};
-
-	return (
-		<div
-			ref={rootRef}
-			className={`toolcall ${statusClass}`}
-			onClick={(e) => {
-				e.preventDefault();
-				e.stopPropagation();
-				handleClick(e);
-			}}
-			onContextMenu={onHeadContextMenu}
-			onKeyDown={(e) => {
-				if (e.key === "Enter" || e.key === " ") {
-					e.preventDefault();
-					handleClick(e);
-				}
-			}}
-			role="button"
-			tabIndex={0}
-			title={`${block.name}(${headline ? headline.text : ""}) · ${statusLabel}`}
-		>
-			<div className="toolcall-head chead">
-				<span className={`toolcall-icon chead-icon ${toolIconClass(block.name)}`}>{toolIcon(block.name)}</span>
-				<span className="toolcall-name chead-title">{block.name}</span>
-				<span
-					className="toolcall-status"
-					title={exitHint ? `${statusLabel} · ${exitHint}` : statusLabel}
-					aria-label={exitHint ? `${statusLabel} · ${exitHint}` : statusLabel}
-				>
-					{isError ? <FiX /> : done ? <FiCheck /> : running || waitingModel ? <HalfRingSpinner /> : <FiMinus />}
-				</span>
-				{hasImages && (
-					<span className="toolcall-out-badge img" title={t("toolImageZoom")} aria-label="image output">
-						<FiImage />
-					</span>
-				)}
-				{hasMarkdown && (
-					<span className="toolcall-out-badge md" title={t("toolCallContainsMarkdown")} aria-label="markdown output">
-						<FiFileText />
-					</span>
-				)}
-			</div>
-		</div>
-	);
-});
-
 const ToolCallCard = memo(function ToolCallCard({
 	block,
 	view,
@@ -503,48 +170,46 @@ const ToolCallCard = memo(function ToolCallCard({
 	const t = useT();
 	const [open, setOpen] = useState<boolean | null>(null);
 	const isPresent = block.name === PRESENT_FILES_TOOL_NAME;
-	const expanded = open ?? (isPresent ? true : wrap);
+	const botDraftDetail = useMemo(
+		() => (block.name === "agent_bot" ? parseAgentBotDraftDetail(view.result?.details) : null),
+		[block.name, view.result?.details],
+	);
+	const expanded = open ?? (isPresent || Boolean(botDraftDetail) ? true : wrap);
 	const shown = expanded || forceOpen;
 	const { copied, copy } = useCopyFeedback({ duration: 1200 });
 
-	const running = !view.result && view.streaming && !view.status;
 	const isBash = block.name === "bash";
+	const durationMsRef = useRef<number | undefined>(undefined);
+	const statusDuration = view.status?.durationMs;
+	const resultDuration = (view.result as unknown as { durationMs?: number } | undefined)?.durationMs;
+	useEffect(() => {
+		if (statusDuration !== undefined) durationMsRef.current = statusDuration;
+		if (typeof resultDuration === "number") durationMsRef.current = resultDuration;
+	}, [statusDuration, resultDuration]);
+
+	const status = resolveToolStatusState({
+		view,
+		t,
+		persistedDurationMs: durationMsRef.current,
+	});
+	const { running, done, waitingModel, isError, statusClass, statusLabel, duration, durationMs, timeRange, exitHint } =
+		status;
 	const isBashRunning = isBash && (running || !view.result);
-	const done = view.result !== undefined;
-	const waitingModel = !view.result && !!view.status;
-	const isError = view.result?.isError ?? view.status?.isError ?? false;
-
-	const outputPreRef = useRef<HTMLPreElement>(null);
-	const outputStickRef = useRef(true);
-
-	const rawOutput = useMemo(() => {
-		if (!shown) return "";
-		return view.result
-			? view.result.content.map((b) => (b.type === "text" ? b.text : "")).join("")
-			: (view.liveOutput ?? "");
-	}, [shown, view.result, view.liveOutput]);
 
 	const output = useMemo(() => {
-		if (!shown || !rawOutput) return "";
-		return rawOutput.replace(/…\[LIVE_OMIT:(\d+)\]…\n/, (_, n) => t("liveOutputOmitted", { n }));
-	}, [shown, rawOutput, t]);
+		if (!shown) return "";
+		return extractToolResultText(view, t).output;
+	}, [shown, view, t]);
 
-	useEffect(() => {
-		if (shown && (running || waitingModel) && outputStickRef.current && outputPreRef.current) {
-			outputPreRef.current.scrollTop = outputPreRef.current.scrollHeight;
-		}
-	}, [shown, output, running, waitingModel]);
+	const bgTaskEntries = useMemo(
+		() => bgTaskEntriesFromToolResult({ toolName: block.name, details: view.result?.details, text: output }),
+		[block.name, view.result?.details, output],
+	);
+	const hasBgCluster = bgTaskEntries.length > 0;
 
 	const resultImages = useMemo(() => {
 		if (!showImages) return [];
-		const content = view.result?.content ?? [];
-		return content.filter(
-			(b): b is UiImageBlock =>
-				b.type === "image" &&
-				typeof (b as UiImageBlock).dataUrl === "string" &&
-				(((b as UiImageBlock).dataUrl as string).startsWith("data:") ||
-					((b as UiImageBlock).dataUrl as string).startsWith("/")),
-		);
+		return filterValidImageBlocks(view.result);
 	}, [showImages, view.result]);
 
 	const isDelegate = block.name === "delegate_task";
@@ -566,29 +231,13 @@ const ToolCallCard = memo(function ToolCallCard({
 	);
 
 	const isFileChange = block.name === "edit" || block.name === "write" || block.name === "patch";
-
 	const fileChangeData = useMemo(() => {
 		if (!isFileChange) return null;
 		return parseFileMutationArgs(block.name, block.argumentsText, view.result?.details, output);
 	}, [isFileChange, block.name, block.argumentsText, view.result?.details, output]);
 
 	const hasImages = resultImages.length > 0;
-	const hasMarkdown = useMemo(() => {
-		const content = view.result?.content;
-		if (!Array.isArray(content)) return false;
-		for (const b of content) {
-			if (b.type === "text" && typeof (b as { text?: unknown }).text === "string") {
-				const str = (b as { text: string }).text;
-				if (/(?:```|#\s+|\|\s*[-:]+\s*\|)/m.test(str.slice(0, 500))) return true;
-			}
-		}
-		return false;
-	}, [view.result?.content]);
-
-	const presentArgs = useMemo(
-		() => (isPresent && shown ? parsePresentArgs(block.argumentsText) : null),
-		[isPresent, shown, block.argumentsText],
-	);
+	const hasMarkdown = useMemo(() => hasToolResultMarkdown(view.result?.content), [view.result?.content]);
 
 	const detailsConv =
 		isDelegate && view.result && typeof view.result.details === "object" && view.result.details !== null
@@ -604,35 +253,6 @@ const ToolCallCard = memo(function ToolCallCard({
 		}
 		return undefined;
 	}, [isDelegate, detailsConv, view.result?.content]);
-
-	const durationMsRef = useRef<number | undefined>(undefined);
-	const statusDuration = view.status?.durationMs;
-	const resultDuration = (view.result as unknown as { durationMs?: number } | undefined)?.durationMs;
-	useEffect(() => {
-		if (statusDuration !== undefined) durationMsRef.current = statusDuration;
-		if (typeof resultDuration === "number") durationMsRef.current = resultDuration;
-	}, [statusDuration, resultDuration]);
-	const durationMs = typeof resultDuration === "number" ? resultDuration : (statusDuration ?? durationMsRef.current);
-	const timeRange = resolveToolTimeRange(
-		view.result?.timestamp,
-		resultDuration,
-		statusDuration ?? durationMsRef.current,
-	);
-
-	const statusClass = isError ? "err" : done ? "ok" : running || waitingModel ? "run" : "idle";
-	let statusLabel = isError
-		? t("error")
-		: done
-			? t("done")
-			: running
-				? t("running")
-				: waitingModel
-					? t("toolDoneWaitingModel")
-					: t("toolQueued");
-	const duration = (waitingModel || done) && durationMs !== undefined ? formatDurationShared(durationMs) : "";
-	if ((waitingModel || done) && duration) statusLabel = `${statusLabel} · ${duration}`;
-
-	const exitHint = waitingModel && view.status?.exitCode !== undefined ? `exit ${view.status.exitCode}` : "";
 
 	const hints = toolArgHints(block.argumentsText);
 	const bashCommand = block.name === "bash" ? hints.command : undefined;
@@ -672,96 +292,29 @@ const ToolCallCard = memo(function ToolCallCard({
 		const sel = window.getSelection?.();
 		if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
 
-		const baseEntries = uiContextToolCall ?? [];
-		const entries: UiSlotEntry[] = [];
-		if (isBash && onKillBash) {
-			entries.push(
-				createHostSlotEntry({
-					id: "host:kill-bash",
-					slot: "contextmenu.toolcall",
-					label: t("toolInspectorStopBash"),
-					icon: "■",
-					kind: "action",
-					order: -1,
-					when: isBashRunning ? undefined : ["disabled"],
-				}),
-			);
-		}
-		entries.push(...baseEntries);
-		if (entries.length === 0) return;
-
-		e.preventDefault();
-		e.stopPropagation();
-		openContextMenu({
-			x: e.clientX,
-			y: e.clientY,
-			slot: "contextmenu.toolcall",
-			target: { id: block.id, kind: "toolcall", label: block.name },
-			entries,
-			onHostAction: (entry) => {
-				if (entry.id === "host:kill-bash") {
-					onKillBash?.();
-					return undefined;
-				}
-				if (entry.id === "host:tool-info") {
-					openToolInfo(block.name);
-					return undefined;
-				}
-				onUiAction?.(entry);
-				return undefined;
-			},
+		openToolCallContextMenu({
+			event: e,
+			block,
+			isBash,
+			isBashRunning,
+			onKillBash,
+			uiContextToolCall,
+			onUiAction,
+			t,
 		});
 	};
 
-	const isFlow = false;
-
 	const handleOpenInspector = () => {
-		const currentRaw = view.result
-			? view.result.content.map((b) => (b.type === "text" ? b.text : "")).join("")
-			: (view.liveOutput ?? "");
-		const currentOutput = currentRaw.replace(/…\[LIVE_OMIT:(\d+)\]…\n/, (_, n) => t("liveOutputOmitted", { n }));
-
-		const currentImages = (view.result?.content ?? [])
-			.filter(
-				(b): b is UiImageBlock =>
-					b.type === "image" &&
-					typeof (b as UiImageBlock).dataUrl === "string" &&
-					(((b as UiImageBlock).dataUrl as string).startsWith("data:") ||
-						((b as UiImageBlock).dataUrl as string).startsWith("/")),
-			)
-			.map((b) => b.dataUrl as string);
-
-		const currentPresentArgs = isPresent ? parsePresentArgs(block.argumentsText) : null;
-
-		openToolInspector({
-			isThinking: false,
-			name: block.name,
-			title: inspectorTitle,
-			status: statusLabel,
-			statusClass,
-			duration,
-			durationMs,
-			startTimestamp: timeRange.start,
-			endTimestamp: timeRange.end,
-			exitHint,
+		openToolCallInspector({
+			block,
+			view,
+			isPresent,
+			isBash,
+			inspectorTitle,
 			hints,
-			args: block.argumentsText || "",
-			rawOutput: currentRaw,
-			output: currentOutput,
-			details: view.result?.details,
-			images: currentImages,
-			isError,
-			toolCallId: view.result?.toolCallId ?? block.id,
-			resultTimestamp: view.result?.timestamp,
-			onKillBash: isBash ? onKillBash : undefined,
-			presentData:
-				isPresent && currentPresentArgs
-					? {
-							title: currentPresentArgs.title,
-							note: currentPresentArgs.note,
-							items: currentPresentArgs.items,
-						}
-					: null,
+			status,
+			onKillBash,
+			t,
 		});
 	};
 
@@ -781,6 +334,8 @@ const ToolCallCard = memo(function ToolCallCard({
 		}
 		setOpen(!expanded);
 	};
+
+	const isFlow = false;
 
 	return (
 		<div
@@ -905,165 +460,28 @@ const ToolCallCard = memo(function ToolCallCard({
 			>
 				{block.name}
 			</CollapsibleHead>
-			{resultImages.length > 0 && (
-				<div className="toolcall-images">
-					{resultImages.map((img, i) => {
-						const src = (img.dataUrl as string).startsWith("/")
-							? appResourceUrl(img.dataUrl as string)
-							: (img.dataUrl as string);
-						return (
-							<button
-								key={i}
-								type="button"
-								className="toolcall-image"
-								title={t("toolImageZoom")}
-								aria-label={t("toolImageZoom")}
-								onClick={(e) => {
-									e.stopPropagation();
-									openImageLightbox({ src, alt: `tool result image ${i + 1}` });
-								}}
-							>
-								<img
-									crossOrigin={appResourceCrossOrigin(src)}
-									src={src}
-									loading="lazy"
-									decoding="async"
-									alt={`tool result image ${i + 1}`}
-								/>
-							</button>
-						);
-					})}
-				</div>
-			)}
+			<ToolCallImages images={resultImages} />
 			{!isFlow && shown && (
-				<div className="toolcall-body">
-					{isPresent && presentArgs ? (
-						<PresentedFiles
-							args={presentArgs}
-							details={view.result?.details}
-							toolCallId={view.result?.toolCallId ?? block.id}
-							resultTimestamp={view.result?.timestamp}
-						/>
-					) : isDelegate ? (
-						<DelegateBrief args={delegateArgs} />
-					) : isCodemode && codemodeArgs?.code ? (
-						<CodemodeCard
-							code={codemodeArgs.code}
-							options={codemodeArgs.options}
-							details={view.result?.details}
-							output={output}
-						/>
-					) : isQuestionnaire && questionnaireArgs ? (
-						<QuestionnaireCard
-							questions={questionnaireArgs.questions}
-							details={view.result?.details}
-							output={output}
-							isError={isError}
-							waiting={running || waitingModel}
-						/>
-					) : isFileChange ? (
-						<FileChangeCard
-							toolName={block.name}
-							argumentsText={block.argumentsText}
-							details={view.result?.details}
-							output={output}
-							isError={isError}
-							onOpenInspector={handleOpenInspector}
-						/>
-					) : (
-						block.argumentsText && (
-							<div className="toolcall-args">
-								{bashCommand ? <TerminalCommand command={bashCommand} /> : <pre>{block.argumentsText}</pre>}
-							</div>
-						)
-					)}
-					{block.name === "tool_search" && <ToolSearchDetails details={view.result?.details} />}
-					{output.length > 0 && !(isQuestionnaire && questionnaireArgs) && (
-						<div className="toolcall-output">
-							<div className="toolcall-output-label">
-								{isError ? t("errorOutput") : t("output")}
-								{(running || waitingModel) && <span className="cursor" />}
-							</div>
-							<pre
-								ref={outputPreRef}
-								onWheel={(e) => {
-									if (e.deltaY < 0) {
-										outputStickRef.current = false;
-									} else if (e.deltaY > 0 && outputPreRef.current) {
-										const el = outputPreRef.current;
-										if (el.scrollHeight - el.scrollTop - el.clientHeight < 32) {
-											outputStickRef.current = true;
-										}
-									}
-								}}
-								onScroll={(e) => {
-									const el = e.currentTarget;
-									if (el.scrollHeight - el.scrollTop - el.clientHeight < 24) {
-										outputStickRef.current = true;
-									}
-								}}
-							>
-								{output}
-							</pre>
-						</div>
-					)}
-					{running && output.length === 0 && (
-						<div className="toolcall-waiting">
-							<span className="cursor" /> {t("waitingOutput")}
-						</div>
-					)}
-					{waitingModel && output.length === 0 && (
-						<div className="toolcall-waiting">
-							<span className="cursor" /> {t("waitingModel")}
-						</div>
-					)}
-					{(timeRange.start !== undefined || timeRange.end !== undefined) && (
-						<div className="toolcall-time-footer">
-							<FiClock className="toolcall-time-icon" />
-							<span className="toolcall-time-text">
-								{timeRange.start !== undefined && timeRange.end !== undefined && timeRange.durationMs !== undefined
-									? t("toolTimeRange", {
-											start: formatTimeFull(timeRange.start),
-											end: formatTimeFull(timeRange.end),
-											duration: formatDurationShared(timeRange.durationMs),
-										})
-									: timeRange.end !== undefined
-										? formatTimeFull(timeRange.end)
-										: timeRange.start !== undefined
-											? formatTimeFull(timeRange.start)
-											: ""}
-							</span>
-						</div>
-					)}
-					{uiToolCardFooter && uiToolCardFooter.length > 0 && (
-						<div className="toolcall-footer">
-							{uiToolCardFooter
-								.filter((e) => e && e.hidden !== true)
-								.map((entry, idx) => {
-									const label = entry.label || entry.id;
-									if (entry.kind === "badge") {
-										return (
-											<span key={`${entry.id}#${idx}`} className="toolcall-footer-badge" title={label}>
-												{entry.badge ?? label}
-											</span>
-										);
-									}
-									return (
-										<button
-											key={`${entry.id}#${idx}`}
-											type="button"
-											className="toolcall-footer-item"
-											title={label}
-											onClick={() => onUiAction?.(entry)}
-										>
-											{entry.icon && slotIcon(entry.icon)}
-											<span>{label}</span>
-										</button>
-									);
-								})}
-						</div>
-					)}
-				</div>
+				<ToolCallBody
+					block={block}
+					view={view}
+					output={output}
+					status={status}
+					isDelegate={isDelegate}
+					delegateArgs={delegateArgs}
+					isCodemode={isCodemode}
+					codemodeArgs={codemodeArgs}
+					isQuestionnaire={isQuestionnaire}
+					questionnaireArgs={questionnaireArgs}
+					isFileChange={isFileChange}
+					bashCommand={bashCommand}
+					hasBgCluster={hasBgCluster}
+					bgTaskEntries={bgTaskEntries}
+					hasBotDraftDetail={Boolean(botDraftDetail)}
+					uiToolCardFooter={uiToolCardFooter}
+					onUiAction={onUiAction}
+					onOpenInspector={handleOpenInspector}
+				/>
 			)}
 		</div>
 	);
@@ -1078,6 +496,9 @@ export const ToolCallBlock = memo(function ToolCallBlock(props: ToolCallBlockPro
 			<ToolCallCapsule
 				block={props.block}
 				view={props.view}
+				isPresent={props.block.name === PRESENT_FILES_TOOL_NAME}
+				icon={toolIcon(props.block.name)}
+				iconClassName={toolIconClass(props.block.name)}
 				onKillBash={props.onKillBash}
 				uiContextToolCall={props.uiContextToolCall}
 				onUiAction={props.onUiAction}
@@ -1087,183 +508,3 @@ export const ToolCallBlock = memo(function ToolCallBlock(props: ToolCallBlockPro
 	}
 	return <ToolCallCard {...props} rootRef={rootRef} />;
 });
-
-export function TerminalCommand({ command }: { command: string }) {
-	const t = useT();
-	return (
-		<div className="termline">
-			<FiTerminal className="termline-icon" />
-			<code>{renderHighlightedCommand(command, t)}</code>
-		</div>
-	);
-}
-
-export function ToolSearchDetails({ details }: { details?: unknown }) {
-	const t = useT();
-	const loaded = Array.isArray((details as { loaded?: unknown })?.loaded)
-		? (details as { loaded: string[] }).loaded
-		: [];
-	if (loaded.length === 0) return null;
-	return (
-		<div className="tool-search-loaded-box">
-			<span className="tool-search-loaded-label">{t("toolSearchLoaded")}:</span>
-			<div className="tool-search-tags">
-				{loaded.map((toolName) => (
-					<span key={toolName} className="tool-search-tag">
-						{toolName}
-					</span>
-				))}
-			</div>
-		</div>
-	);
-}
-
-export function DelegateBrief({ args }: { args: Partial<Record<DelegateField | "agent" | "model", string>> }) {
-	const t = useT();
-	const sections: { field: DelegateField; label: string }[] = [
-		{ field: "task", label: t("delegateSecTask") },
-		{ field: "expected_outcome", label: t("delegateSecExpected") },
-		{ field: "required_tools", label: t("delegateSecTools") },
-		{ field: "must_do", label: t("delegateSecMustDo") },
-		{ field: "must_not_do", label: t("delegateSecMustNotDo") },
-		{ field: "context", label: t("delegateSecContext") },
-	];
-	const shown = sections.filter(({ field }) => args[field]?.trim());
-	if (shown.length === 0) return null;
-	return (
-		<div className="delegate-brief">
-			{shown.map(({ field, label }) => (
-				<div className="delegate-sec" key={field}>
-					<div className="delegate-sec-label">{label}</div>
-					<div className="delegate-sec-text">{args[field]}</div>
-				</div>
-			))}
-		</div>
-	);
-}
-
-interface CodemodeCallItem {
-	id: string;
-	name: string;
-	args?: string;
-	status: "running" | "ok" | "error" | "cancelled";
-	durationMs?: number;
-	error?: string;
-	cost?: number;
-}
-
-export function CodemodeCard({
-	code,
-	options,
-	details,
-	output,
-}: {
-	code: string;
-	options?: Record<string, unknown>;
-	details?: unknown;
-	output?: string;
-}) {
-	const t = useT();
-	const callDetails = details as { calls?: CodemodeCallItem[]; fullOutputPath?: string } | undefined;
-	const calls = Array.isArray(callDetails?.calls) ? callDetails.calls : [];
-	const fullOutputPath = typeof callDetails?.fullOutputPath === "string" ? callDetails.fullOutputPath : undefined;
-
-	const savedImages = useMemo(() => {
-		if (!output) return [];
-		const regex = /\[Image saved to (.*?) \((.*?)\)\]/g;
-		const list: { path: string; info: string }[] = [];
-		let match: RegExpExecArray | null;
-		while ((match = regex.exec(output)) !== null) {
-			list.push({ path: match[1], info: match[2] });
-		}
-		return list;
-	}, [output]);
-
-	return (
-		<div className="codemode-card">
-			<div className="codemode-sec">
-				<div className="codemode-sec-head">
-					<span className="codemode-sec-title">{t("codemodeScript")}</span>
-					{options && Object.keys(options).length > 0 && (
-						<span className="codemode-options-badge">{JSON.stringify(options)}</span>
-					)}
-				</div>
-				<pre className="codemode-code">
-					<code>{code}</code>
-				</pre>
-			</div>
-
-			{calls.length > 0 && (
-				<div className="codemode-sec codemode-calls-sec">
-					<div className="codemode-sec-head">
-						<span className="codemode-sec-title">{t("codemodeNestedCalls")}</span>
-						<span className="codemode-count-badge">{calls.length}</span>
-					</div>
-					<div className="codemode-calls-list">
-						{calls.map((c, idx) => (
-							<div key={c.id || idx} className={`codemode-call-item status-${c.status}`}>
-								<span className="codemode-call-status">
-									{c.status === "ok" ? "✓" : c.status === "error" ? "✗" : c.status === "running" ? "…" : "⊘"}
-								</span>
-								<span className="codemode-call-name">{c.name}</span>
-								{c.args && <span className="codemode-call-args">{c.args}</span>}
-								{typeof c.durationMs === "number" && (
-									<span className="codemode-call-duration">{formatDuration(c.durationMs)}</span>
-								)}
-								{c.error && <div className="codemode-call-error">{c.error}</div>}
-							</div>
-						))}
-					</div>
-				</div>
-			)}
-
-			{savedImages.length > 0 && (
-				<div className="codemode-sec codemode-images-sec">
-					<div className="codemode-sec-head">
-						<span className="codemode-sec-title">{t("codemodeSavedImages")}</span>
-						<span className="codemode-count-badge">{savedImages.length}</span>
-					</div>
-					<div className="codemode-images-list">
-						{savedImages.map((img, idx) => (
-							<div key={idx} className="codemode-image-item">
-								<FiImage className="codemode-image-icon" />
-								<code className="codemode-image-path" title={img.path}>
-									{img.path}
-								</code>
-								<span className="codemode-image-info">{img.info}</span>
-								<button
-									type="button"
-									className="btn-ghost codemode-image-copy"
-									title={t("copy")}
-									onClick={(e) => {
-										e.stopPropagation();
-										void navigator.clipboard.writeText(img.path);
-									}}
-								>
-									<FiCopy />
-								</button>
-							</div>
-						))}
-					</div>
-				</div>
-			)}
-
-			{fullOutputPath && (
-				<div className="codemode-full-output">
-					<span className="codemode-sec-title">{t("codemodeFullOutput")}:</span>
-					<code>{fullOutputPath}</code>
-				</div>
-			)}
-		</div>
-	);
-}
-
-export function formatDuration(ms?: number): string {
-	if (ms === undefined || ms < 0 || !Number.isFinite(ms)) return "";
-	if (ms < 1000) return `${Math.round(ms)}ms`;
-	const totalSec = ms / 1000;
-	if (totalSec < 60) return `${totalSec.toFixed(1)}s`;
-	const m = Math.floor(totalSec / 60);
-	const s = Math.round(totalSec % 60);
-	return `${m}m ${String(s).padStart(2, "0")}s`;
-}

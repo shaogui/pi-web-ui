@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import {
+	agentPageWindowTitle,
 	browserLayout,
 	initialBrowserMode,
 	isBrowserAssetUrl,
@@ -21,6 +22,13 @@ import {
 import { getDesktopWindowBridge, isDesktopShell } from "../../web/src/desktop.js";
 
 describe("desktop browser composition", () => {
+	it("把 Agent 页标题镜像到窗口标题，隐藏窗口截图的 nonce 才有通道", () => {
+		expect(agentPageWindowTitle("keel [a1b2c3]")).toBe("keel [a1b2c3]");
+		expect(agentPageWindowTitle("  keel  ")).toBe("keel");
+		expect(agentPageWindowTitle("")).toBeNull();
+		expect(agentPageWindowTitle("   ")).toBeNull();
+		expect(agentPageWindowTitle(undefined)).toBeNull();
+	});
 	it("动作弹窗的失焦宽限要盖住「开弹窗 → 收面板」这一轮，又不能长到让点外面关不掉", () => {
 		expect(ACTION_POPUP_BLUR_GRACE_MS).toBeGreaterThanOrEqual(150);
 		expect(ACTION_POPUP_BLUR_GRACE_MS).toBeLessThanOrEqual(600);

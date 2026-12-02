@@ -37,6 +37,7 @@ public sealed class PiScreenSelection : Form {
         StartPosition = FormStartPosition.Manual;
         Bounds = bounds;
         ShowInTaskbar = false;
+        // WinForms bookkeeping only; the real style lands in CreateParams (see below).
         TopMost = true;
         DoubleBuffered = true;
         KeyPreview = true;
@@ -51,6 +52,18 @@ public sealed class PiScreenSelection : Form {
     protected override void Dispose(bool disposing) {
         if (disposing) timer.Dispose();
         base.Dispose(disposing);
+    }
+    // The overlay must sit above everything: the desktop shell window is maximized, so an
+    // overlay below it looks like "button clicked, nothing happened". Setting TopMost alone is
+    // not enough here: after a real Graphics.CopyFromScreen the window never gets
+    // WS_EX_TOPMOST (and a later SetWindowPos(HWND_TOPMOST) cannot add it either). The style
+    // only lands reliably through CreateParams, independent of the capture timing.
+    protected override CreateParams CreateParams {
+        get {
+            var cp = base.CreateParams;
+            cp.ExStyle |= 0x00000008; // WS_EX_TOPMOST
+            return cp;
+        }
     }
     protected override void OnShown(EventArgs e) {
         base.OnShown(e);

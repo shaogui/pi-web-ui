@@ -455,9 +455,9 @@ function commandExists(cmd) {
 		expect(shouldPatchExecutableLookup("linux", { TERMUX_VERSION: "0.118" })).toBe(true);
 		expect(shouldPatchExecutableLookup("linux", {})).toBe(false);
 		expect(shouldPatchExecutableLookup("darwin", {})).toBe(false);
-		expect(shouldPatchExecutableLookup("android", { PI_WEB_EXEC_LOOKUP: "off" })).toBe(false);
-		expect(shouldPatchExecutableLookup("android", { PI_WEB_EXEC_LOOKUP: "0" })).toBe(false);
-		expect(shouldPatchExecutableLookup("linux", { PI_WEB_EXEC_LOOKUP: "on" })).toBe(true);
-		expect(shouldPatchExecutableLookup("win32", { PI_WEB_EXEC_LOOKUP: "true" })).toBe(true);
+		expect(shouldPatchExecutableLookup("android", { KEEL_EXEC_LOOKUP: "off" })).toBe(false);
+		expect(shouldPatchExecutableLookup("android", { KEEL_EXEC_LOOKUP: "0" })).toBe(false);
+		expect(shouldPatchExecutableLookup("linux", { KEEL_EXEC_LOOKUP: "on" })).toBe(true);
+		expect(shouldPatchExecutableLookup("win32", { KEEL_EXEC_LOOKUP: "true" })).toBe(true);
 	});
 });

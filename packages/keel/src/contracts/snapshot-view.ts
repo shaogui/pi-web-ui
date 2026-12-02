@@ -1,5 +1,6 @@
 import type {
 	AgentEngineCapabilities,
+	PlanState,
 	QueuedPromptItem,
 	SandboxInfo,
 	UiMessage,
@@ -52,12 +53,24 @@ export interface SnapshotConversationView {
 	/** 当前会话的 agent 预设（id / 本地化名 / 是否已锁）；缺省不出键。 */
 	agentPreset?: SnapshotAgentPresetView | null;
 	permission?: string | null;
+	/**
+	 * 计划看板（`PlanStore` 的投影）：**必须进快照**。
+	 * 只靠 `plan_updated` 帧不够——帧是「变了一下」的通知，而任何一帧快照都会整体替换客户端的
+	 * `state`（`reducer/snapshots.ts` 的 `snapshot` 分支），快照里没有 `plan` 就等于把看板抹掉：
+	 * 模型调完 `plan_update`，看板亮不到一帧就消失（表现为「工具调了但没效果」）。
+	 */
+	plan?: PlanState | null;
 	planMode?: boolean;
 	delegateMode?: boolean;
 	delegateConvId?: string | null;
 	draft?: { text: string; ts: number } | null;
 	pendingApprovals?: UiToolApproval[];
 	pendingQuestion?: import("../protocol.js").UiPendingQuestion | null;
+	/**
+	 * 正在压缩上下文（#1042）：`compaction_start..compaction_end` 之间非空。
+	 * 出帧时只在非空才写键（旧帧形状不变）。
+	 */
+	compaction?: { reason: string; startedAt: number } | null;
 	bot?: { id: string; name: string } | null;
 	nativeCli?: import("../protocol.js").NativeCliConversation;
 }

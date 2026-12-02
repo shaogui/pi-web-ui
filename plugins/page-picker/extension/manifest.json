@@ -1,7 +1,7 @@
 {
 	"manifest_version": 3,
 	"name": "__MSG_manifest_extName__",
-	"version": "0.4.4",
+	"version": "0.4.5",
 	"description": "__MSG_manifest_extDescription__",
 	"default_locale": "en",
 	"minimum_chrome_version": "116",
@@ -18,7 +18,9 @@
 	"options_page": "options.html",
 	"commands": {
 		"toggle-picking": {
-			"suggested_key": { "default": "Alt+Shift+P" },
+			"suggested_key": {
+				"default": "Alt+Shift+P"
+			},
 			"description": "__MSG_manifest_commandTogglePicking__"
 		}
 	}

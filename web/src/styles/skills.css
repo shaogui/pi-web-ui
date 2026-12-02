@@ -1,0 +1,307 @@
+.skill-fulltext-chip {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 4px;
+	padding: 3px 10px;
+	border: 1px solid var(--border-soft);
+	border-radius: 999px;
+	font-size: 12px;
+	cursor: pointer;
+	user-select: none;
+	background: var(--bg-elev, transparent);
+	color: var(--text-dim);
+	transition: all 0.15s ease;
+	flex-shrink: 0;
+}
+.skill-fulltext-chip:hover {
+	border-color: var(--accent);
+	color: var(--text);
+	background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.skill-fulltext-chip.on {
+	background: var(--accent);
+	border-color: var(--accent);
+	color: var(--accent-contrast, #fff);
+	font-weight: 600;
+	box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.skill-fulltext-check {
+	font-size: 11px;
+	font-weight: bold;
+	line-height: 1;
+}
+.skill-row-title-wrap {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+.skill-row-inspect-hint {
+	display: inline-flex;
+	align-items: center;
+	color: var(--text-dim);
+	opacity: 0.6;
+	font-size: 13px;
+	transition: all 0.15s ease;
+}
+.set-row-info.clickable:hover .skill-row-inspect-hint {
+	opacity: 1;
+	color: var(--accent);
+	transform: scale(1.15);
+}
+.set-row-info.clickable:hover .skill-row-name {
+	color: var(--accent);
+}
+.skill-inspect-dialog {
+	max-width: 680px;
+	width: 90vw;
+	max-height: 85vh;
+	display: flex;
+	flex-direction: column;
+	background: var(--bg-elev);
+	border: 1px solid var(--border);
+	border-radius: 12px;
+	box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+	overflow: hidden;
+}
+.skill-inspect-body {
+	flex: 1;
+	overflow-y: auto;
+	padding: 18px;
+	font-size: 13.5px;
+	line-height: 1.6;
+}
+.skill-inspect-body .md {
+	font-size: 13.5px;
+}
+.skill-inspect-footer {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	padding: 12px 18px;
+	border-top: 1px solid var(--border-soft);
+	background: var(--bg-elev2);
+}
+
+.mcp-market-notice,
+.skill-market-notice {
+	display: flex;
+	align-items: flex-start;
+	gap: 12px;
+	padding: 12px 14px;
+	background: color-mix(in srgb, var(--accent) 8%, var(--bg-elev));
+	border: 1px solid color-mix(in srgb, var(--accent) 25%, var(--border-soft));
+	border-radius: 8px;
+	margin-bottom: 2px;
+}
+
+.mcp-market-notice-icon,
+.skill-market-notice-icon {
+	font-size: 18px;
+	color: var(--accent);
+	flex-shrink: 0;
+	margin-top: 1px;
+}
+
+.mcp-market-notice-content,
+.skill-market-notice-content {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	min-width: 0;
+}
+
+.mcp-market-notice-title,
+.skill-market-notice-title {
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--text);
+}
+
+.mcp-market-notice-desc,
+.skill-market-notice-desc {
+	font-size: 12px;
+	color: var(--text-dim);
+	line-height: 1.45;
+	margin: 0;
+	overflow-wrap: anywhere;
+	word-break: break-word;
+}
+
+.skill-market-card {
+	min-height: 140px;
+}
+
+.skill-market-url-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 11.5px;
+	color: var(--text-faint);
+	padding: 4px 8px;
+	background: var(--bg);
+	border-radius: 5px;
+	border: 1px solid var(--border-soft);
+	overflow: hidden;
+	min-width: 0;
+}
+
+.skill-market-url-icon {
+	flex-shrink: 0;
+	font-size: 12px;
+	opacity: 0.75;
+}
+
+.skill-market-url-text {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	flex: 1;
+	font-family: var(--mono);
+	font-size: 11px;
+}
+
+.skill-market-tags {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	flex-wrap: wrap;
+}
+
+.skill-market-tag-chip {
+	font-size: 10.5px;
+	color: var(--text-faint);
+	background: color-mix(in srgb, var(--border) 40%, transparent);
+	padding: 1px 6px;
+	border-radius: 4px;
+}
+
+.skill-market-card-actions {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	margin-top: auto;
+	padding-top: 6px;
+	flex-wrap: wrap;
+}
+
+.mcp-market-head-badges {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-shrink: 0;
+}
+
+.mcp-badge-key {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	font-size: 10px;
+	padding: 1px 6px;
+	border-radius: 4px;
+	background: color-mix(in srgb, var(--amber) 12%, transparent);
+	color: var(--amber-text, var(--amber));
+	border: 1px solid color-mix(in srgb, var(--amber) 30%, transparent);
+}
+
+.skill-market-links-group {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-wrap: wrap;
+}
+
+.skill-market-copy-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	font-size: 11.5px;
+	color: var(--text-dim);
+	background: var(--bg);
+	border: 1px solid var(--border-soft);
+	border-radius: 5px;
+	padding: 4px 9px;
+	cursor: pointer;
+	transition: all 0.15s ease;
+}
+
+.skill-market-copy-btn:hover {
+	color: var(--text);
+	border-color: var(--border);
+}
+
+.skill-market-open-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	font-size: 11.5px;
+	font-weight: 500;
+	color: var(--accent-contrast, #fff);
+	background: var(--accent);
+	border-radius: 5px;
+	padding: 4px 10px;
+	text-decoration: none;
+	transition: opacity 0.15s ease;
+}
+
+.skill-market-open-btn:hover {
+	opacity: 0.88;
+}
+
+.skill-inspect-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	font-size: 11.5px;
+	color: var(--text-dim);
+	background: transparent;
+	border: 1px solid var(--border-soft);
+	border-radius: 4px;
+	padding: 3px 8px;
+	cursor: pointer;
+}
+
+.skill-inspect-btn:hover {
+	color: var(--text);
+	border-color: var(--border);
+}
+
+.skill-action-btns {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin-left: auto;
+}
+
+.skill-installed-group {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.skill-inspect-modal {
+	width: 680px;
+	max-width: 95vw;
+}
+
+.skill-inspect-body {
+	max-height: 60vh;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+}
+
+.skill-code-preview {
+	margin: 0;
+	padding: 12px;
+	background: var(--bg);
+	border: 1px solid var(--border-soft);
+	border-radius: 6px;
+	font-family: var(--mono);
+	font-size: 12px;
+	line-height: 1.55;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	word-break: break-word;
+	color: var(--text);
+}

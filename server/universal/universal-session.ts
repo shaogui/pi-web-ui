@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { resolveDefaultDataDir } from "../../shared/data-dir.js";
 import type { DispatchSession, TerminalManagerLike } from "../engine-service.js";
 import { buildSnapshotProduct, SnapshotSinkSet } from "../snapshot-sinks.js";
 import type { SnapshotProduct } from "../snapshot-channel.js";
@@ -23,9 +24,14 @@ import type {
 	UiSettingsState,
 	UiContentBlock,
 	UiTextBlock,
+	UiToolCallBlock,
 	UiModelConfigEntry,
 	WorktreeInfo,
 	SlashCommandInfo,
+	ToolBridgeEngineId,
+	ToolBridgeTransport,
+	UiQueuedQuestion,
+	QuestionAnswer,
 } from "../protocol.js";
 import { FilesService } from "../files-service.js";
 import { uploadLimitBytes } from "../payload-limits.js";
@@ -34,9 +40,18 @@ import { TERMINAL_TOOL_NAMES } from "../tool-manager.js";
 import { unattendedApprovalTimeoutMs } from "../tool-approval.js";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { BgServerTracker } from "../bg-servers.js";
+import type { BackgroundTaskService } from "../background-task-service.js";
 import { ModelAdminService } from "../model-admin.js";
 import { WebUIContext } from "../webui-context.js";
-import type { BaseAgentDriver, AgentEventSink, AgentTurnMeta } from "./driver-base.js";
+import type {
+	AgentEventSink,
+	AgentSubagentInfo,
+	AgentSubagentMessage,
+	AgentSubagentSink,
+	AgentTurnMeta,
+	BaseAgentDriver,
+} from "./driver-base.js";
+import { turnCostOf } from "./turn-cost.js";
 import {
 	CLAUDE_CODE_MODELS,
 	ClaudeCodeDriver,
@@ -66,17 +81,51 @@ import { SandboxManager } from "../sandbox-service.js";
 import { assertEngineWorkspaceSupported } from "../sandbox-engines.js";
 import { getWorktreeContext, removeWorktree } from "../worktree-service.js";
 import { MarkerService } from "../marker-service.js";
+import { stripMarkers } from "../markers/index.js";
+import type { PageCallRequest, PageCallResult } from "../../packages/keel/src/browser-page-tool.js";
+import type { PhoneCallRequest, PhoneCallResult } from "../../packages/keel/src/contracts/phone.js";
+import { normalizePhoneBridgeTimeoutMs } from "../../packages/keel/src/domains/ui-bridge/timeout.js";
+import { buildKeelHostTools } from "../tool-bridge-host.js";
+import type { AskUserPort } from "../../packages/keel/src/adapters/tools/ask-question.js";
+import {
+	InteractionInbox,
+	createAskUserWaiter,
+	type AskUserWaiter,
+} from "../../packages/keel/src/domains/interactions/index.js";
+import type { QuestionResult } from "../../packages/keel/src/pending-question.js";
+import {
+	collectToolBridgeCandidates,
+	selectToolBridgeCandidates,
+	toolBridgeInventory,
+} from "../tool-bridge-inventory.js";
+import { isToolBridgeEngineId, resolveToolBridgeConfig } from "../tool-bridge-settings.js";
+import {
+	internalMcpRegistry,
+	isInternalMcpToolEligible,
+	unwrapInternalMcpToolName,
+	type InternalMcpToolDef,
+} from "./internal-mcp.js";
 import { SlashCommandsService, parseSlash } from "../slash-commands.js";
 import { discoverDiskSkills, readSkillInstruction, type DiscoveredSkill } from "../skill-discovery.js";
+import type { SkillCatalogEntry } from "../skill-tool.js";
+import type { SchedulerStore } from "../scheduler-tasks.js";
+import type { ClaimStore } from "../claim-store.js";
 import {
 	scanAtMentions,
 	createAttachmentUiMessages,
 	formatPromptWithSkills,
 	materializeUploads,
 } from "./universal-attachments.js";
-import type { PluginCommandDef } from "../plugins.js";
-import { scmCommitContext } from "../scm.js";
-import { buildCommitMsgInput, sanitizeCommitMessage } from "../scm-commitmsg.js";
+import type {
+	PluginCommandDef,
+	PluginConversationQuery,
+	PluginConversationSnapshot,
+	PluginRunEvent,
+} from "../plugins.js";
+import { PluginTurnTimer } from "../../packages/keel/src/plugin-run-timing.js";
+import { generateScmCommitMessageWithInference } from "../scm-commitmsg.js";
+import { toWireModel } from "../../packages/keel/src/domains/models/catalog.js";
+import { commitSettingsPatch, type SettingsCommitInput } from "../settings-commit.js";
 import { getAppVersion } from "../pkg-info.js";
 import { createQueuedEntry, removeQueuedEntry, toQueuedPromptItems, type QueuedMessageEntry } from "../queue-utils.js";
 import {
@@ -115,6 +164,185 @@ import {
 } from "../preset-share.js";
 
 const SNAPSHOT_INTERVAL_MS = 60;
+const MAX_REBUILT_CONTEXT_CHARS = 64_000;
+
+/**
+ * Formats prior local messages into a bounded context prefix used when an engine session
+ * must be rebuilt from scratch (after rollback, edit, retry, or fallback fork).
+ */
+function buildRebuiltContext(messages: readonly UiMessage[]): string {
+	const lines: string[] = [];
+	for (const message of messages) {
+		const body = messageTextWithQuotes(message).trim();
+		if (!body) continue;
+		lines.push(`[${message.role}] ${body}`);
+	}
+	if (lines.length === 0) return "";
+	let joined = lines.join("\n");
+	if (joined.length > MAX_REBUILT_CONTEXT_CHARS) {
+		joined = `...[earlier context truncated]\n${joined.slice(-MAX_REBUILT_CONTEXT_CHARS)}`;
+	}
+	return `Previous conversation context:\n${joined}`;
+}
+
+/** Update an existing toolCall block's formatted arguments when streamed input refines. */
+function applyToolCallArgs(
+	blocks: UiContentBlock[] | undefined,
+	callId: string,
+	args: Record<string, unknown>,
+): boolean {
+	const block = blocks?.find((item): item is UiToolCallBlock => item.type === "toolCall" && item.id === callId);
+	if (!block) return false;
+	block.argumentsText = JSON.stringify(args, null, 2);
+	return true;
+}
+
+/** Stable host-side conversation id for one engine-side native subagent session. */
+function acpSubagentConversationId(sessionId: string): string {
+	return `acp-sa-${sessionId}`;
+}
+
+/** Text of the ACP `session_message` content blocks the transcript can render today. */
+function subagentContentText(content: unknown[]): string {
+	const parts: string[] = [];
+	for (const block of content) {
+		if (!block || typeof block !== "object") continue;
+		const item = block as Record<string, unknown>;
+		if (item.type === "text" && typeof item.text === "string" && item.text.trim()) parts.push(item.text);
+	}
+	return parts.join("\n").trim();
+}
+
+/** ACP child work state -> the host's conversation flags. */
+function subagentStateFlags(info: AgentSubagentInfo): {
+	streaming: boolean;
+	state: SubagentState;
+	error?: string;
+	unknown?: boolean;
+} {
+	const state = info.state;
+	if (!state?.state || state.state === "running" || state.state === "requires_action") {
+		return { streaming: true, state: "running" };
+	}
+	if (state.state === "unknown") return { streaming: false, state: "unknown", unknown: true };
+	if (state.state === "idle") {
+		if (state.stopReason === "cancelled") return { streaming: false, state: "canceled" };
+		if (state.stopReason === "error") {
+			return { streaming: false, state: "done", error: state.error?.message ?? "Subagent failed" };
+		}
+		return { streaming: false, state: "done" };
+	}
+	return { streaming: false, state: "done" };
+}
+
+interface AcpSubagentCardHost {
+	append(block: UiContentBlock): void;
+	pushResult(message: UiMessage): void;
+	touch(): void;
+}
+
+/** The parent transcript's card for one native subagent (the Task call the adapter hides). */
+interface AcpSubagentCard {
+	replied: boolean;
+	setPrompt(text: string): void;
+	reply(text: string): void;
+	finish(output?: string, error?: string): void;
+	/** The connection ended while the child still ran: settle the card without claiming success. */
+	finishUnknown(): void;
+}
+
+/**
+ * Synthesize the card the engine no longer sends: with native subagent sessions the adapter
+ * replaces the Agent/Task tool call with `session_message`s. The card keeps the delegation
+ * visible in the parent transcript and its `convId` is what the existing subagent inspector
+ * uses for its "switch conversation" action.
+ */
+function makeAcpSubagentCard(host: AcpSubagentCardHost, childConvId: string, info: AgentSubagentInfo): AcpSubagentCard {
+	const cardId = `sa-${info.sessionId}`;
+	const args: Record<string, unknown> = {
+		action: "spawn",
+		prompt: "",
+		type: info.description?.trim() || "general",
+		convId: childConvId,
+	};
+	const block: UiContentBlock = {
+		type: "toolCall",
+		id: cardId,
+		name: CONVERSATION_TOOL_NAME,
+		argumentsText: JSON.stringify(args, null, 2),
+	};
+	host.append(block);
+	let finished = false;
+	let result: UiMessage | null = null;
+	const card: AcpSubagentCard = {
+		replied: false,
+		setPrompt(text) {
+			const prompt = text.trim();
+			if (!prompt) return;
+			args.prompt = prompt;
+			block.argumentsText = JSON.stringify(args, null, 2);
+			host.touch();
+		},
+		reply(text) {
+			card.replied = true;
+			// 子代理的最终答复可能晚于 idle 到达（hand-back / launch result）；优先用它覆盖
+			// 已经按子代理最后一段文本结算过的卡片输出。
+			if (result) {
+				const body = text.trim();
+				result.content = body ? [{ type: "text", text: body }] : [];
+				result.isError = false;
+				host.touch();
+				return;
+			}
+			card.finish(text);
+		},
+		finish(output, error) {
+			if (finished) return;
+			finished = true;
+			const text = (output ?? error ?? "").trim();
+			result = {
+				id: `t-${cardId}`,
+				role: "toolResult",
+				toolCallId: cardId,
+				content: text ? [{ type: "text", text }] : [],
+				isError: Boolean(error),
+				timestamp: Date.now(),
+			};
+			host.pushResult(result);
+			host.touch();
+		},
+		finishUnknown() {
+			if (finished || card.replied) return;
+			finished = true;
+			host.pushResult({
+				id: `t-${cardId}`,
+				role: "toolResult",
+				toolCallId: cardId,
+				content: [],
+				isError: false,
+				timestamp: Date.now(),
+			});
+			host.touch();
+		},
+	};
+	return card;
+}
+
+interface ActiveUniversalTurn {
+	conv: UniversalConversation;
+	cwd: string;
+	driver: BaseAgentDriver;
+	streamingMessage: UiMessage | null;
+	streamingThinking: string;
+	streamingText: string;
+	streamingBlockRaw: string;
+	pendingToolResults: UiMessage[];
+	followUpQueue: QueuedMessageEntry[];
+	pendingToolCalls: number;
+	runId: string;
+	turnTimer: PluginTurnTimer;
+	abortController: AbortController;
+}
 
 /** 把一份完整状态拆成「出帧闸要的输入」：light 参与内容键，messages 单独走（全量带上 / 增量切片）。 */
 function snapshotProductOf(state: UiState): SnapshotProduct {
@@ -149,7 +377,7 @@ export class UniversalSession implements DispatchSession {
 	private pendingFullFrame = false;
 	private readonly store: UniversalSessionStore;
 	private readonly stateStore?: ClientStateStore;
-	private readonly driver: BaseAgentDriver;
+	private driver: BaseAgentDriver;
 	private readonly sandboxes: SandboxManager;
 	private readonly markerSvc: MarkerService;
 	private worktreeInfo: WorktreeInfo | null = null;
@@ -162,47 +390,89 @@ export class UniversalSession implements DispatchSession {
 	private readonly agentDir: string;
 
 	private readonly slash: SlashCommandsService;
+	private readonly pluginToolsProvider?: (cwd?: string) => unknown[];
 	private readonly pluginCommandsProvider?: () => PluginCommandDef[];
+	private readonly schedulerStore?: () => SchedulerStore | undefined;
+	private readonly claimStore?: () => ClaimStore | undefined;
 	private readonly onQuit?: () => boolean;
 	private readonly subagentTemplates: SubagentTemplatesStore;
 	private skillsCache: DiscoveredSkill[] = [];
 
 	private disposed = false;
+	// 构造时并不知道本引擎是不是客户端的活动引擎：MultiEngineBroker.ensureAttached 挂载完会立刻
+	// setEngineActive(engine === activeEngine)。若默认 true，后台挂载的引擎会在归属确定前的 attach
+	// 帧里把「服务启动目录的空白对话」当活动对话推进合并侧栏——用户看到一条 cwd=服务启动目录的
+	// 幻影「新对话」。默认 false，等归属确定（setEngineActive）后再亮出活动空白对话。
+	private engineActive = false;
 	private rev = 1;
 	private version = 1;
 	private activeConvId: string;
 	private conversations = new Map<string, UniversalConversation>();
+	private readonly conversationDrivers = new Map<string, BaseAgentDriver>();
+	private readonly activeTurns = new Map<string, ActiveUniversalTurn>();
+	private readonly conversationAborts = new Map<string, Promise<void>>();
 
-	public isStreaming = false;
-	private turnConvId: string | null = null;
-	private turn: { conv: UniversalConversation; cwd: string } | null = null;
+	public get isStreaming(): boolean {
+		return this.activeTurns.has(this.activeConvId);
+	}
 	private projectGeneration = 0;
 	private switchingProject = false;
-	private abortPromise: Promise<void> | null = null;
 	private markerOrigins = new Map<string, { conv: UniversalConversation; cwd: string }>();
-	private streamingMessage: UiMessage | null = null;
-	private streamingThinking = "";
-	private streamingText = "";
-	private deltaSeq = 0;
+	private readonly deltaSeqByConversation = new Map<string, number>();
 	private snapshotTimer: NodeJS.Timeout | null = null;
-	private pendingToolResults: UiMessage[] = [];
 	/** Engine permission requests awaiting a human answer: approval id -> request info. */
 	private readonly pendingApprovals = new Map<
 		string,
-		{ requestId: string; toolName: string; driver?: BaseAgentDriver }
+		{ requestId: string; toolName: string; driver?: BaseAgentDriver; conversationId?: string }
 	>();
 	/** Auto-deny timers for approvals nobody may answer (unattended runs). */
 	private readonly approvalTimers = new Map<string, NodeJS.Timeout>();
+	private readonly pendingPageCalls = new Map<
+		string,
+		{ resolve: (res: PageCallResult) => void; timer: NodeJS.Timeout }
+	>();
+	private readonly pendingPhoneCalls = new Map<
+		string,
+		{ resolve: (res: PhoneCallResult) => void; timer: NodeJS.Timeout }
+	>();
+	private pageCallSeq = 0;
+	private phoneCallSeq = 0;
+	private readonly askWaiter: AskUserWaiter;
+	private readonly questionCreatedAt = new Map<string, number>();
 	private readonly sessionDrafts = new Map<string, { text: string; ts: number }>();
-	private followUpQueue: QueuedMessageEntry[] = [];
 
-	private readonly engine: string;
+	private readonly engine: ToolBridgeEngineId;
+	private readonly backgroundTasks?: BackgroundTaskService;
 	private currentModel = "default";
 	private thinkingLevel = "medium";
 	private lang = "zh";
-	private readonly modelsMap = new Map<string, { id: string; name: string; provider: string; vision: boolean }>();
+	private readonly modelsMap = new Map<
+		string,
+		{
+			id: string;
+			name: string;
+			provider: string;
+			vision: boolean;
+			contextWindow?: number;
+			contextWindowSource?: "discovered" | "override" | "unknown";
+		}
+	>();
+	private modelsListed = false;
+	private firstModelListId?: string;
+	/**
+	 * 引擎运行时自报的上下文窗口（ACP `usage_update.size`、codex `modelContextWindow`）。
+	 * 出帧时窗口只有一个来源 `resolveCurrentModelContextMeta()`，记在这里它才读得到；
+	 * 否则手里握着真窗口也会被覆盖成 0，底栏只能显示「用量 / 未知」。
+	 */
+	private readonly runtimeContextWindows = new Map<string, number>();
+	/** 每对话的累计成本读数基线（累计口径的成本取差分用）。 */
+	private readonly costBaselines = new Map<string, number>();
 
 	private readonly driverFactory?: DriverFactory;
+	private onRunEvent?: (event: PluginRunEvent) => void;
+	private onConversationChanged?: () => void;
+	private readonly internalMcpUrl?: () => string | null;
+	private lastPluginConversationId = "";
 	private readonly subagentDrivers = new Map<string, BaseAgentDriver>();
 	private subagentHandoffs: SubagentHandoffRecord[] = [];
 	private readonly subagentWaitListeners = new Set<() => void>();
@@ -221,14 +491,27 @@ export class UniversalSession implements DispatchSession {
 		driverFactory?: DriverFactory;
 		lang?: string;
 		engine?: string;
+		backgroundTasks?: BackgroundTaskService;
+		pluginToolsProvider?: (cwd?: string) => unknown[];
 		pluginCommandsProvider?: () => PluginCommandDef[];
+		/** 定时任务调度存储（宿主注入：`UniversalAgentService.schedulerStore`）。 */
+		schedulerStore?: () => SchedulerStore | undefined;
+		/** 并行认领表（宿主注入：`UniversalAgentService.claimStore`）。 */
+		claimStore?: () => ClaimStore | undefined;
 		onQuit?: () => boolean;
+		onRunEvent?: (event: PluginRunEvent) => void;
+		onConversationChanged?: () => void;
+		internalMcpUrl?: () => string | null;
 	}) {
 		this.clientId = opts.clientId;
 		this.cwd = opts.cwd;
 		this.dataDir = opts.dataDir ?? (opts.stateStore as any)?.dataDir ?? "";
 		this.agentDir = opts.agentDir ?? process.env.PI_CODING_AGENT_DIR ?? "";
-		this.engine = opts.engine ?? (opts.driver.id === "claude-code" ? "claude" : opts.driver.id);
+		const engine = opts.engine ?? (opts.driver.id === "claude-code" ? "claude" : opts.driver.id);
+		this.engine = isToolBridgeEngineId(engine) ? engine : "claude";
+		this.backgroundTasks = opts.backgroundTasks;
+		this.schedulerStore = opts.schedulerStore;
+		this.claimStore = opts.claimStore;
 		this.sinks.add(opts.send);
 		this.store = opts.store;
 		this.stateStore = opts.stateStore;
@@ -239,18 +522,37 @@ export class UniversalSession implements DispatchSession {
 			if (savedMode) this.driver.setPermissionMode?.(savedMode);
 		} catch {}
 		this.driverFactory = opts.driverFactory;
+		this.pluginToolsProvider = opts.pluginToolsProvider;
 		this.pluginCommandsProvider = opts.pluginCommandsProvider;
 		this.onQuit = opts.onQuit;
+		this.onRunEvent = opts.onRunEvent;
+		this.onConversationChanged = opts.onConversationChanged;
+		this.internalMcpUrl = opts.internalMcpUrl;
+		this.askWaiter = createAskUserWaiter({
+			inbox: new InteractionInbox(() => {}),
+			transport: { send: (msg) => this.send(msg), isClosed: () => this.disposed },
+			nextId: () => `q-${this.clientId}-${randomUUID()}`,
+			onChanged: () => {
+				const pending = this.askWaiter.list();
+				const ids = new Set(pending.map((item) => item.id));
+				for (const item of pending) {
+					if (!this.questionCreatedAt.has(item.id)) this.questionCreatedAt.set(item.id, Date.now());
+				}
+				for (const id of this.questionCreatedAt.keys()) {
+					if (!ids.has(id)) this.questionCreatedAt.delete(id);
+				}
+				this.pushQuestionQueue();
+				this.emitConversations();
+				this.flushSnapshot();
+			},
+		});
 		this.sandboxes = new SandboxManager(this.dataDir);
 		assertEngineWorkspaceSupported(this.sandboxes, this.cwd, this.engine);
 		void this.refreshWorktreeInfo();
 		this.lang = opts.lang ?? "zh";
 		this.webUi = new WebUIContext((msg) => this.send(msg));
 
-		const templatesPath = join(
-			this.dataDir || process.env.PI_WEB_DATA_DIR || join(homedir(), ".pi-web"),
-			"subagent-templates.json",
-		);
+		const templatesPath = join(resolveDefaultDataDir({ explicit: this.dataDir }), "subagent-templates.json");
 		this.subagentTemplates = new SubagentTemplatesStore(templatesPath);
 
 		this.subagentHost = {
@@ -411,7 +713,14 @@ export class UniversalSession implements DispatchSession {
 				origin.conv.title = title;
 				origin.conv.updatedAt = Date.now();
 				if (!origin.conv.isEphemeral) this.store.queueWrite(origin.cwd, origin.conv);
-				if (this.cwd === origin.cwd) this.flushSnapshot();
+				this.stateStore?.saveSessionTitle(origin.cwd, convId, title);
+				if (normalizePathKey(this.cwd) === normalizePathKey(origin.cwd)) {
+					this.emitConversations();
+					this.flushSnapshot();
+					void this.refreshSessions();
+				} else {
+					void this.pushSessionsForCwd(origin.cwd);
+				}
 			},
 			refreshMarkers: () => this.flushSnapshot(),
 			onActionsChange: (convId) => {
@@ -425,10 +734,6 @@ export class UniversalSession implements DispatchSession {
 		} else if (opts.driver.id === "codex") {
 			this.currentModel = "default";
 			this.thinkingLevel = "medium";
-		} else if (opts.driver.id === "dsh") {
-			this.currentModel = "deepseek/deepseek-v4-flash";
-			this.thinkingLevel = "high";
-			this.seedDefaultDshModels();
 		} else {
 			this.currentModel = (opts.driver as any).currentModel ?? "default";
 		}
@@ -486,6 +791,8 @@ export class UniversalSession implements DispatchSession {
 			flushSnapshot: () => this.flushSnapshot(),
 			isDisposed: () => this.disposed,
 			pluginTasks: () => [],
+			jobs: () => this.backgroundTasks?.rows(this.clientId) ?? [],
+			killAllJobs: () => this.backgroundTasks?.killAllJobs(this.clientId) ?? [],
 			cleanupMinutes: () => 0,
 			workspaceCwd: () => this.cwd,
 		});
@@ -500,13 +807,12 @@ export class UniversalSession implements DispatchSession {
 			const initialConv = this.createEmptyConversation("新对话");
 			this.activeConvId = initialConv.id;
 			this.conversations.set(initialConv.id, initialConv);
-			// 构造器不能 await：排队写入的顺序由 store 的写链保证，失败记日志。
-			this.store.queueWrite(this.cwd, initialConv);
 		}
 
 		if (typeof this.stateStore?.remember === "function" && this.cwd) {
-			this.stateStore.remember(this.clientId, this.cwd, { promote: false });
+			this.stateStore.remember(this.clientId, this.cwd, { promote: false, clearTombstone: false });
 		}
+		this.conversationDrivers.set(this.activeConvId, this.driver);
 
 		if (this.driver instanceof CodexDriver) {
 			void probeCodex()
@@ -543,20 +849,6 @@ export class UniversalSession implements DispatchSession {
 		}
 	}
 
-	private seedDefaultDshModels(): void {
-		const defaults = [
-			{ id: "deepseek-v4-flash", name: "DeepSeek V4 Flash", vision: false },
-			{ id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", vision: false },
-			{ id: "deepseek-v4-flash-vision-exp", name: "DeepSeek V4 Flash Vision (exp)", vision: true },
-		];
-		for (const d of defaults) {
-			const canonicalId = `deepseek/${d.id}`;
-			const entry = { id: d.id, name: d.name, provider: "deepseek", vision: d.vision };
-			this.modelsMap.set(canonicalId, entry);
-			this.modelsMap.set(d.id, entry);
-		}
-	}
-
 	private resolveCurrentModelInfo(): { id: string; name: string; provider: string; vision: boolean } {
 		const found = this.modelsMap.get(this.currentModel);
 		if (found) return found;
@@ -575,13 +867,16 @@ export class UniversalSession implements DispatchSession {
 
 		return {
 			id: this.currentModel,
-			name: this.currentModel === "deepseek-v4-flash" ? "DeepSeek V4 Flash" : this.currentModel,
-			provider: this.driver.id === "dsh" ? "deepseek" : this.driver.id,
+			name: this.currentModel,
+			provider: this.driver.id,
 			vision: true,
 		};
 	}
 
-	private resolveCurrentModelContextWindow(): number {
+	private resolveCurrentModelContextMeta(): {
+		contextWindow: number;
+		source: "discovered" | "override" | "unknown";
+	} {
 		const { providers } = readModelsJson(this.agentDir);
 		for (const p of Object.values(providers)) {
 			if (Array.isArray(p.models)) {
@@ -592,13 +887,59 @@ export class UniversalSession implements DispatchSession {
 						(row.id === this.currentModel || this.currentModel.endsWith(`/${row.id}`))
 					) {
 						if (typeof row.contextWindow === "number" && row.contextWindow > 0) {
-							return row.contextWindow;
+							return { contextWindow: row.contextWindow, source: "override" };
 						}
 					}
 				}
 			}
 		}
-		return 200_000;
+		const mapped = this.modelsMap.get(this.currentModel);
+		if (mapped && typeof mapped.contextWindow === "number" && mapped.contextWindow > 0) {
+			return {
+				contextWindow: mapped.contextWindow,
+				source: mapped.contextWindowSource ?? "discovered",
+			};
+		}
+		const runtime = this.runtimeContextWindows.get(this.currentModel);
+		if (typeof runtime === "number" && runtime > 0) {
+			return { contextWindow: runtime, source: "discovered" };
+		}
+		return { contextWindow: 0, source: "unknown" };
+	}
+
+	/** 记下引擎报的真实窗口（只认引擎给的，不用本地推导值回填，免得自证循环）。 */
+	private noteRuntimeContextWindow(contextWindow: number | undefined): void {
+		if (typeof contextWindow !== "number" || !Number.isFinite(contextWindow) || contextWindow <= 0) return;
+		if (this.runtimeContextWindows.get(this.currentModel) === contextWindow) return;
+		this.runtimeContextWindows.set(this.currentModel, contextWindow);
+	}
+
+	/**
+	 * 结算一回合的成本（USD）：通用底座里唯一的成本出口。
+	 *
+	 * 口径由引擎自己的 `computeTurnCost` 定：默认「引擎报什么算什么」（累计读数取差分），
+	 * 只报 token 的引擎覆盖它按自家价目表算。差分基线按对话存（引擎的累计读数每对话一条）。
+	 */
+	private settleTurnCost(
+		conv: UniversalConversation,
+		driver: BaseAgentDriver,
+		meta: AgentTurnMeta | undefined,
+	): number {
+		const input = {
+			usage: meta?.usage,
+			reading: { usd: meta?.costUSD ?? meta?.usage?.costUSD, basis: meta?.usage?.costBasis },
+			spentUSD: conv.stats?.cost ?? 0,
+			lastCumulativeUSD: this.costBaselines.get(conv.id),
+		};
+		// 测试里的假驱动可能没有这个方法（不是真 `BaseAgentDriver`），退回同一份纯函数。
+		const compute = typeof driver.computeTurnCost === "function" ? driver.computeTurnCost.bind(driver) : turnCostOf;
+		const result = compute(input);
+		if (typeof result.lastCumulativeUSD === "number") this.costBaselines.set(conv.id, result.lastCumulativeUSD);
+		return result.costUSD;
+	}
+
+	private resolveCurrentModelContextWindow(): number {
+		return this.resolveCurrentModelContextMeta().contextWindow;
 	}
 
 	private get activeConv(): UniversalConversation {
@@ -615,6 +956,7 @@ export class UniversalSession implements DispatchSession {
 		const now = Date.now();
 		return {
 			id: `uconv-${now}-${randomUUID().slice(0, 8)}`,
+			cwd: this.cwd,
 			title,
 			createdAt: now,
 			updatedAt: now,
@@ -628,32 +970,47 @@ export class UniversalSession implements DispatchSession {
 		};
 	}
 
+	private freshDriver(cwd: string): BaseAgentDriver | null {
+		if (this.driverFactory) return this.driverFactory(cwd);
+		try {
+			return new (this.driver.constructor as new (cwd: string) => BaseAgentDriver)(cwd);
+		} catch {
+			return null;
+		}
+	}
+
+	private configureDriver(driver: BaseAgentDriver): void {
+		void Promise.resolve(driver.setModel?.(this.currentModel)).catch(() => {});
+		driver.setThinkingLevel?.(this.thinkingLevel);
+	}
+
+	private conversationDriver(conv: UniversalConversation): BaseAgentDriver {
+		const existing = this.conversationDrivers.get(conv.id);
+		if (existing) return existing;
+		const cwd = conv.cwd ?? this.cwd;
+		const driver = this.freshDriver(cwd) ?? this.driver;
+		this.configureDriver(driver);
+		this.conversationDrivers.set(conv.id, driver);
+		return driver;
+	}
+
 	attachSink(send: (msg: ServerMessage) => void): void {
 		this.sinks.add(send);
 		this.pushClaudePermission();
 		this.pushSettings();
 		void this.pushSlashCommands();
 		const defModel = this.stateStore?.getDefaultModel(this.engine);
-		if (defModel) {
-			send({ type: "default_model", modelId: defModel });
-		}
-		const terminals = this.terminals.list();
-		this.send({ type: "terminal_list", conversationId: this.activeConvId, terminals });
-		for (const output of this.terminals.replay()) {
-			this.send({
-				type: "terminal_output",
-				conversationId: this.activeConvId,
-				ownerKind: "client",
-				terminalId: output.terminalId,
-				data: output.data,
-				reset: true,
-			});
-		}
+		send({ type: "default_model", modelId: defModel || null });
+		this.send({ type: "terminal_list", scope: "conversation", conversationId: this.activeConvId, terminals: [] });
 		this.bg.push();
+		if (!this.modelsListed) {
+			void this.listModels().catch(() => {});
+		}
 		void this.refreshSessions();
 		void this.pushProjects();
 		// 新 sink 没有基线，第一帧本来就是全量；不必（也不该）拿 `force` 把全场都顶成整包。
 		this.flushSnapshot();
+		this.pushQuestionQueue();
 	}
 
 	detachSink(send: (msg: ServerMessage) => void): void {
@@ -662,6 +1019,59 @@ export class UniversalSession implements DispatchSession {
 
 	sinkCount(): number {
 		return this.sinks.size;
+	}
+
+	private askUserForConversation(conversationId: string): AskUserPort {
+		return {
+			askUser: async (questions, signal): Promise<QuestionResult> => {
+				if (this.sinks.size === 0) return { cancelled: true, reason: "No attached client" };
+				if (this.stateStore?.getSettingsSnapshot(this.clientId)?.questionnaireEnabled === false)
+					return { cancelled: true, reason: "Questionnaire disabled" };
+				const timeoutSeconds = this.stateStore?.getSettingsSnapshot(this.clientId)?.questionTimeoutSeconds ?? 0;
+				if (timeoutSeconds <= 0) return this.askWaiter.askUser(questions, signal, conversationId);
+				const controller = new AbortController();
+				const timer = setTimeout(() => controller.abort(), timeoutSeconds * 1000);
+				timer.unref?.();
+				try {
+					const result = await this.askWaiter.askUser(
+						questions,
+						AbortSignal.any([signal, controller.signal]),
+						conversationId,
+					);
+					return controller.signal.aborted ? { status: "timed_out", timed_out: true } : result;
+				} finally {
+					clearTimeout(timer);
+				}
+			},
+		};
+	}
+
+	private pushQuestionQueue(): void {
+		if (this.disposed) return;
+		const questions: UiQueuedQuestion[] = this.askWaiter.list().map((item) => {
+			const conv = this.conversations.get(item.conversationId);
+			return {
+				...item,
+				owner: this.clientId,
+				createdAt: this.questionCreatedAt.get(item.id) ?? Date.now(),
+				audience: "user",
+				...(conv?.cwd ? { cwd: conv.cwd } : {}),
+			};
+		});
+		this.send({ type: "question_queue", questions });
+	}
+
+	resolveQuestion(id: string, answers: QuestionAnswer[], cancelled?: boolean, cancelReason?: string): boolean {
+		return this.askWaiter.answer(id, answers, cancelled, cancelReason);
+	}
+
+	async answerQuestion(
+		id: string,
+		answers: QuestionAnswer[],
+		cancelled?: boolean,
+		cancelReason?: string,
+	): Promise<void> {
+		this.resolveQuestion(id, answers, cancelled, cancelReason);
 	}
 
 	private send(msg: ServerMessage): void {
@@ -701,25 +1111,31 @@ export class UniversalSession implements DispatchSession {
 
 		const conv = this.activeConv;
 		const curModel = this.resolveCurrentModelInfo();
-		const win = this.resolveCurrentModelContextWindow();
+		const ctxMeta = this.resolveCurrentModelContextMeta();
+		const win = ctxMeta.contextWindow;
 		const convStats = conv.stats ?? {
 			tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 			cost: 0,
-			contextUsage: { tokens: null, contextWindow: win, percent: null },
+			contextUsage: { tokens: null, contextWindow: win, percent: null, contextWindowSource: ctxMeta.source },
 		};
 		const contextUsage = {
 			...convStats.contextUsage,
 			contextWindow: win,
+			contextWindowSource:
+				(convStats.contextUsage as { contextWindowSource?: "discovered" | "override" | "unknown" })
+					.contextWindowSource ?? ctxMeta.source,
 			percent:
 				convStats.contextUsage.tokens !== null && win > 0
 					? Math.min(100, Math.round((convStats.contextUsage.tokens / win) * 100))
 					: null,
 		};
 		// 帧里的 `messages` 必须是**出帧那一刻**的快照（`conv.messages` 会继续长，模块外可能延后序列化）。
+		const activeTurn = this.activeTurns.get(conv.id);
 		const messages =
-			this.turnConvId === conv.id && this.pendingToolResults.length > 0
-				? [...conv.messages, ...this.pendingToolResults]
+			activeTurn && activeTurn.pendingToolResults.length > 0
+				? [...conv.messages, ...activeTurn.pendingToolResults]
 				: [...conv.messages];
+		const pendingQuestion = this.askWaiter.pendingForSnapshot(conv.id)[0];
 		const state: UiState = {
 			clientId: this.clientId,
 			cwd: this.cwd,
@@ -728,10 +1144,11 @@ export class UniversalSession implements DispatchSession {
 			conversationId: conv.id,
 			rev: this.rev,
 			messages,
-			streamingMessage: !this.turnConvId || this.turnConvId === conv.id ? this.streamingMessage : null,
-			isStreaming: !this.turnConvId || this.turnConvId === conv.id ? this.isStreaming : false,
+			streamingMessage: activeTurn?.streamingMessage ?? null,
+			isStreaming: Boolean(activeTurn),
 			turnTiming: conv.turnTiming ?? null,
 			isEphemeral: Boolean(conv.isEphemeral),
+			readOnly: Boolean(conv.subagentReadOnly),
 			draft: this.sessionDrafts.get(conv.id) ?? null,
 			model: {
 				id: curModel.id,
@@ -746,10 +1163,10 @@ export class UniversalSession implements DispatchSession {
 					: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
 			queue: {
 				steering: [],
-				followUp: this.followUpQueue.map((q) => q.text),
+				followUp: activeTurn?.followUpQueue.map((q) => q.text) ?? [],
 				entries: {
 					steering: [],
-					followUp: toQueuedPromptItems(this.followUpQueue),
+					followUp: toQueuedPromptItems(activeTurn?.followUpQueue ?? []),
 				},
 			},
 			tools: [],
@@ -759,9 +1176,18 @@ export class UniversalSession implements DispatchSession {
 			worktree: this.worktreeInfo,
 			workspaceRoots: this.stateStore?.getWorkspaceRoots(this.clientId, this.cwd) ?? [],
 			actionSuggestions: this.markerSvc.getActionSuggestions(conv.id) ?? null,
+			pendingQuestion: pendingQuestion
+				? { ...pendingQuestion, conversationId: conv.id, conversationTitle: conv.title }
+				: null,
 			subagentHandoffs: this.subagentHandoffs.length > 0 ? [...this.subagentHandoffs] : undefined,
 			piConfigured: true,
 			piAgentInstalled: true,
+			modelDiscovery: (
+				this.driver as {
+					getDiscoveryState?: () =>
+						{ status: "ok" | "stale" | "error" | "empty"; updatedAt?: number; error?: string } | undefined;
+				}
+			).getDiscoveryState?.(),
 			stats: {
 				totalMessages: conv.messages.length,
 				tokens: convStats.tokens,
@@ -792,8 +1218,58 @@ export class UniversalSession implements DispatchSession {
 		return !t || t === "新对话" || t === "New chat" || t === "New Chat" || t === "对话" || t === "Chat";
 	}
 
+	private static hasHistoryRow(c: UniversalConversation): boolean {
+		return (
+			(!c.isSubagent || !c.isEphemeral) &&
+			(c.messages.length > 0 || Boolean(c.pinned) || !UniversalSession.isDefaultTitle(c.title))
+		);
+	}
+
+	setEngineActive(active: boolean): void {
+		if (this.engineActive === active) return;
+		this.engineActive = active;
+		if (!this.disposed) this.emitConversations();
+	}
+
 	activeConversationId(): string {
 		return this.activeConvId;
+	}
+
+	readConversationForPlugins(opts?: PluginConversationQuery): PluginConversationSnapshot | null {
+		if (opts?.clientId && opts.clientId !== this.clientId) return null;
+		const conv = this.conversations.get(this.activeConvId);
+		if (!conv) return null;
+		const stats = conv.stats;
+		return {
+			clientId: this.clientId,
+			conversationId: conv.id,
+			isSubagent: Boolean(conv.isSubagent),
+			sessionId: conv.driverSessionId ?? conv.id,
+			title: conv.title,
+			model: this.currentModel,
+			engine: this.engine,
+			at: conv.updatedAt,
+			isStreaming: this.activeTurns.has(conv.id),
+			messages: this.getMessagesOfConversation(conv.id) ?? [],
+			streamingMessage: this.activeTurns.get(conv.id)?.streamingMessage ?? null,
+			stats: {
+				totalMessages: conv.messages.length,
+				tokens: {
+					input: stats?.tokens.input ?? 0,
+					output: stats?.tokens.output ?? 0,
+					total: stats?.tokens.total ?? 0,
+				},
+				cost: stats?.cost ?? 0,
+			},
+		};
+	}
+
+	getMessagesOfConversation(convId: string): UiMessage[] | undefined {
+		if (!convId) return undefined;
+		const conv = this.resolveConversationAcrossProjects(convId).conv;
+		if (!conv) return undefined;
+		const pending = this.activeTurns.get(conv.id)?.pendingToolResults;
+		return pending && pending.length > 0 ? [...conv.messages, ...pending] : [...conv.messages];
 	}
 
 	async prompt(
@@ -803,13 +1279,22 @@ export class UniversalSession implements DispatchSession {
 		targetConv = this.activeConv,
 		rebuiltContext = "",
 	): Promise<void> {
-		assertEngineWorkspaceSupported(this.sandboxes, this.cwd, this.engine);
-		if (this.switchingProject || this.disposed || this.abortPromise) return;
-		const generation = this.projectGeneration;
-		if (this.isStreaming) {
+		const targetCwd = targetConv.cwd ?? this.cwd;
+		if (targetConv.subagentReadOnly) {
+			this.emitNotice(
+				"warning",
+				"子代理会话是只读的：请回到父对话继续操作",
+				"Subagent conversations are read-only; continue from the parent conversation.",
+			);
+			return;
+		}
+		assertEngineWorkspaceSupported(this.sandboxes, targetCwd, this.engine);
+		if (this.switchingProject || this.disposed || this.conversationAborts.has(targetConv.id)) return;
+		const activeTurn = this.activeTurns.get(targetConv.id);
+		if (activeTurn) {
 			if (_queue === true) {
 				const entry = createQueuedEntry(text, { attachments });
-				this.followUpQueue.push(entry);
+				activeTurn.followUpQueue.push(entry);
 				this.flushSnapshot();
 				this.emitNotice(
 					"info",
@@ -823,7 +1308,7 @@ export class UniversalSession implements DispatchSession {
 				"正在插队，中断当前生成并提交新问题...",
 				"Steering: aborting current turn and submitting prompt...",
 			);
-			await this.abort();
+			await this.abortConversation(targetConv.id);
 		}
 
 		const slash = parseSlash(text);
@@ -840,7 +1325,7 @@ export class UniversalSession implements DispatchSession {
 					return;
 				}
 				try {
-					const { convId } = await this.spawnSubagent(subPrompt, type, this.cwd);
+					const { convId } = await this.spawnSubagent(subPrompt, type, targetCwd);
 					// Record the dispatch itself: `/subagent …` is a task instruction, not a pure
 					// settings command, so without it the transcript shows a subagent appearing
 					// out of nowhere (and the notice above is transient).
@@ -855,7 +1340,7 @@ export class UniversalSession implements DispatchSession {
 						});
 						dispatchConv.updatedAt = dispatchNow;
 						if (!dispatchConv.isEphemeral) {
-							await this.store.saveConversation(this.cwd, dispatchConv);
+							await this.store.saveConversation(targetCwd, dispatchConv);
 						}
 						this.flushSnapshot();
 					}
@@ -872,7 +1357,7 @@ export class UniversalSession implements DispatchSession {
 			}
 			if (slash.name.startsWith("skill:")) {
 				const skillName = slash.name.slice(6);
-				const skills = await this.collectUniversalSkills();
+				const skills = await this.collectUniversalSkills(targetCwd);
 				const found = skills.find(
 					(s) =>
 						s.name.toLowerCase() === skillName.toLowerCase() ||
@@ -887,34 +1372,56 @@ export class UniversalSession implements DispatchSession {
 				}
 			}
 			// Native CLI commands (e.g. Claude Code's /compact, /init, skills) go to the engine verbatim.
-			if (!this.driver.handlesNativeSlashCommand?.(slash.name)) {
+			if (!this.conversationDriver(targetConv).handlesNativeSlashCommand?.(slash.name)) {
 				const handled = await this.slash.exec(slash.name, slash.args);
 				if (handled) return;
 			}
 		}
 
-		if (this.switchingProject || this.disposed || this.abortPromise || generation !== this.projectGeneration) return;
-		if (this.activeConv !== targetConv) return;
-		// 真的发消息才算「项目最近对话」：左栏项目排序只认这个，浏览/切换不刷新
-		if (typeof this.stateStore?.remember === "function") this.stateStore.remember(this.clientId, this.cwd);
+		if (
+			this.switchingProject ||
+			this.disposed ||
+			this.conversationAborts.has(targetConv.id) ||
+			this.activeTurns.has(targetConv.id)
+		)
+			return;
+		if (typeof this.stateStore?.remember === "function") this.stateStore.remember(this.clientId, targetCwd);
 		void this.pushProjects().catch(() => {});
-		this.isStreaming = true;
+		const driver = this.conversationDriver(targetConv);
+		const runId = `ur-${randomUUID()}`;
+		const turn: ActiveUniversalTurn = {
+			conv: targetConv,
+			cwd: targetCwd,
+			driver,
+			streamingMessage: null,
+			streamingThinking: "",
+			streamingText: "",
+			streamingBlockRaw: "",
+			pendingToolResults: [],
+			followUpQueue: [],
+			pendingToolCalls: 0,
+			runId,
+			turnTimer: new PluginTurnTimer((event) => this.onRunEvent?.(event), {
+				conversationId: targetConv.id,
+				clientId: this.clientId,
+				sessionId: targetConv.driverSessionId,
+			}),
+			abortController: new AbortController(),
+		};
+		this.activeTurns.set(targetConv.id, turn);
+		startTurnTiming(targetConv);
 		const conv = targetConv;
-		startTurnTiming(conv);
-		const turn = { conv, cwd: this.cwd };
-		this.turn = turn;
-		const isCurrent = () => this.turn === turn && !this.disposed;
-		this.turnConvId = conv.id;
+		const isCurrent = () => this.activeTurns.get(conv.id) === turn && !this.disposed;
 		const now = Date.now();
 
 		try {
-			const availableSkills = await this.collectUniversalSkills();
+			const availableSkills = await this.collectUniversalSkills(turn.cwd);
 			if (!isCurrent()) return;
 			const scanResult = scanAtMentions(text, turn.cwd, availableSkills, attachments ?? []);
 			const effectiveAttachments = materializeUploads([...(attachments ?? []), ...scanResult.detectedAttachments], {
 				clientId: this.clientId,
 				dataDir: this.dataDir,
-				maxInlineImageBytes: this.driver.maxInlineImageBytes,
+				maxInlineImageBytes: driver.maxInlineImageBytes,
 			});
 			const finalPrompt = formatPromptWithSkills(text, scanResult.detectedSkills);
 
@@ -924,13 +1431,20 @@ export class UniversalSession implements DispatchSession {
 				const cleanTitle = trimmed.length > 30 ? `${trimmed.slice(0, 30)}…` : trimmed;
 				conv.title = cleanTitle;
 				if (this.stateStore) {
-					this.stateStore.saveSessionTitle(this.cwd, conv.id, cleanTitle);
+					this.stateStore.saveSessionTitle(turn.cwd, conv.id, cleanTitle);
 				}
 				if (!conv.isEphemeral) {
-					await this.store.saveConversation(this.cwd, conv);
+					await this.store.saveConversation(turn.cwd, conv);
 				}
 				void this.refreshSessions();
 			}
+
+			const effectiveRebuiltContext =
+				rebuiltContext ||
+				(!conv.driverSessionId && conv.pendingContextRebuild && conv.messages.length > 0
+					? buildRebuiltContext(conv.messages)
+					: "");
+			if (conv.pendingContextRebuild) conv.pendingContextRebuild = false;
 
 			const userMsg: UiMessage = {
 				id: `u-${now}-${randomUUID().slice(0, 6)}`,
@@ -949,16 +1463,17 @@ export class UniversalSession implements DispatchSession {
 
 			conv.updatedAt = now;
 			if (!conv.isEphemeral) {
-				await this.store.saveConversation(this.cwd, conv);
+				await this.store.saveConversation(turn.cwd, conv);
 			}
 
 			this.sessionDrafts.delete(conv.id);
+			this.emitConversations();
 
 			if (conv.driverSessionId) {
-				await this.driver.resumeSession(conv.driverSessionId);
+				await driver.resumeSession(conv.driverSessionId);
 				if (!isCurrent()) return;
 			} else {
-				const sid = await this.driver.createSession();
+				const sid = await driver.createSession();
 				if (!isCurrent()) return;
 				conv.driverSessionId = sid;
 				if (!conv.isEphemeral) {
@@ -967,9 +1482,7 @@ export class UniversalSession implements DispatchSession {
 			}
 
 			const assistantMsgId = `a-${now}-${randomUUID().slice(0, 6)}`;
-			this.streamingThinking = "";
-			this.streamingText = "";
-			this.streamingMessage = {
+			turn.streamingMessage = {
 				id: assistantMsgId,
 				role: "assistant",
 				content: [],
@@ -979,45 +1492,104 @@ export class UniversalSession implements DispatchSession {
 
 			this.flushSnapshot();
 
+			this.onRunEvent?.({
+				type: "run_start",
+				conversationId: conv.id,
+				clientId: this.clientId,
+				sessionId: conv.driverSessionId,
+				runId,
+				at: Date.now(),
+			});
+			turn.turnTimer.setSessionId(conv.driverSessionId);
+			turn.turnTimer.start();
+
+			/** Cards for the native children announced in this turn, by child session id. */
+			const rootSubagentCards = new Map<string, AcpSubagentCard>();
+			const rootCardHost: AcpSubagentCardHost = {
+				append: (block) => {
+					turn.streamingMessage?.content.push(block);
+				},
+				pushResult: (message) => {
+					turn.pendingToolResults.push(message);
+				},
+				touch: () => this.flushSnapshot(),
+			};
+			const settleAcpSubagents = () => {
+				for (const card of rootSubagentCards.values()) card.finishUnknown();
+				this.markAcpSubagentDescendantsUnknown(conv.id);
+			};
+
 			const sink: AgentEventSink = {
 				onSessionStarted: (sessionId) => {
 					conv.driverSessionId = sessionId;
+					turn.turnTimer.setSessionId(sessionId);
 					if (!conv.isEphemeral) this.store.queueWrite(turn.cwd, conv);
 				},
 				onThinkingDelta: (delta: string) => {
-					this.streamingThinking += delta;
-					if (!this.streamingMessage) return;
-					const lastBlock = this.streamingMessage.content.at(-1);
+					if (delta) turn.turnTimer.first();
+					turn.streamingThinking += delta;
+					if (!turn.streamingMessage) return;
+					const lastBlock = turn.streamingMessage.content.at(-1);
 					if (lastBlock?.type === "thinking") {
 						lastBlock.thinking += delta;
 					} else {
-						this.streamingMessage.content.push({ type: "thinking", thinking: delta });
+						turn.streamingMessage.content.push({ type: "thinking", thinking: delta });
 					}
-					this.emitDelta({ type: "thinking_delta", delta });
+					this.emitDelta(turn, { type: "thinking_delta", delta });
 				},
 				onTextDelta: (delta: string) => {
-					this.streamingText += delta;
-					if (!this.streamingMessage) return;
-					const lastBlock = this.streamingMessage.content[this.streamingMessage.content.length - 1];
+					if (delta) turn.turnTimer.first();
+					turn.streamingText += delta;
+					if (!turn.streamingMessage) return;
+					const lastBlock = turn.streamingMessage.content[turn.streamingMessage.content.length - 1];
+					const hasMarker = turn.streamingBlockRaw.includes("[[") || delta.includes("[[");
 					if (lastBlock && lastBlock.type === "text" && !lastBlock.truncated) {
+						turn.streamingBlockRaw += delta;
+						if (hasMarker) {
+							(lastBlock as UiTextBlock).text = stripMarkers(turn.streamingBlockRaw, {
+								stripTrailingIncomplete: true,
+							});
+							this.scheduleThrottledSnapshot();
+							return;
+						}
 						(lastBlock as UiTextBlock).text += delta;
 					} else {
-						this.streamingMessage.content.push({ type: "text", text: delta });
+						turn.streamingBlockRaw = delta;
+						const text = hasMarker ? stripMarkers(delta, { stripTrailingIncomplete: true }) : delta;
+						turn.streamingMessage.content.push({ type: "text", text });
+						if (hasMarker) {
+							this.scheduleThrottledSnapshot();
+							return;
+						}
 					}
-					this.emitDelta({ type: "text_delta", delta });
+					this.emitDelta(turn, { type: "text_delta", delta });
 				},
 				onToolStart: (callId: string, toolName: string, args: Record<string, unknown>) => {
-					if (!this.streamingMessage) return;
+					turn.pendingToolCalls += 1;
+					turn.turnTimer.first();
+					if (!turn.streamingMessage) return;
+					const displayToolName = unwrapInternalMcpToolName(toolName);
 					const toolBlock: UiContentBlock = {
 						type: "toolCall",
 						id: callId,
-						name: toolName,
+						name: displayToolName,
 						argumentsText: JSON.stringify(args, null, 2),
 					};
-					this.streamingMessage.content.push(toolBlock);
+					turn.streamingMessage.content.push(toolBlock);
 					this.flushSnapshot();
 				},
+				onToolArgs: (callId: string, args: Record<string, unknown>) => {
+					if (applyToolCallArgs(turn.streamingMessage?.content, callId, args)) {
+						this.scheduleThrottledSnapshot();
+					}
+				},
 				onToolEnd: (callId: string, result: { output?: string; error?: string }) => {
+					// CLI 在工具结果后发起下一次模型请求；从此刻重新计首包。
+					turn.pendingToolCalls = Math.max(0, turn.pendingToolCalls - 1);
+					if (turn.pendingToolCalls === 0) {
+						if (turn.turnTimer.isActive) turn.turnTimer.end();
+						turn.turnTimer.start();
+					}
 					const toolMsg: UiMessage = {
 						id: `t-${callId}`,
 						role: "toolResult",
@@ -1026,16 +1598,43 @@ export class UniversalSession implements DispatchSession {
 						isError: Boolean(result.error),
 						timestamp: Date.now(),
 					};
-					this.pendingToolResults.push(toolMsg);
+					turn.pendingToolResults.push(toolMsg);
 					this.scheduleThrottledSnapshot();
 				},
 				onTurnComplete: (meta) => {
-					this.finalizeTurn(meta);
+					settleAcpSubagents();
+					this.finalizeTurn(turn, meta);
 				},
 				onError: (err) => {
 					const errText = typeof err === "string" ? err : err.message;
 					this.emitNotice("error", `执行出错: ${errText}`, `Execution error: ${errText}`);
-					this.finalizeTurn();
+					settleAcpSubagents();
+					this.finalizeTurn(turn);
+				},
+				onSubagentReset: () => {
+					rootSubagentCards.clear();
+					this.removeAcpSubagentConversations(conv.id);
+				},
+				onSubagentSpawned: (info) => {
+					const childConv = this.ensureAcpSubagentConversation(conv, info);
+					let card: AcpSubagentCard | null = null;
+					if (!info.replaying && turn.streamingMessage) {
+						card = makeAcpSubagentCard(rootCardHost, childConv.id, info);
+						rootSubagentCards.set(info.sessionId, card);
+					}
+					return this.createAcpSubagentSink(childConv, info, isCurrent, card);
+				},
+				onSubagentMessage: (message) => {
+					// The parent transcript is already in keel's store; replaying it would duplicate it.
+					if (message.replaying) return;
+					const rootSessionId = conv.driverSessionId;
+					if (!rootSessionId) return;
+					const text = subagentContentText(message.content);
+					if (message.senderSessionId === rootSessionId && message.recipientSessionId) {
+						rootSubagentCards.get(message.recipientSessionId)?.setPrompt(text);
+					} else if (message.recipientSessionId === rootSessionId && message.senderSessionId) {
+						rootSubagentCards.get(message.senderSessionId)?.reply(text);
+					}
 				},
 				// Engine permission request (Claude Code `can_use_tool`) -> reuse the same
 				// tool_approval_* messages the pi engine already drives the approval dialog with.
@@ -1045,20 +1644,46 @@ export class UniversalSession implements DispatchSession {
 				// An engine prompt has no durable rule store behind it, so the answer is always
 				// one-shot: "always allow for this conversation" would be a lie (scopeless).
 				supportsApproval: true,
+				onAskUserQuestions: (questions, signal) => this.askUserForConversation(conv.id).askUser(questions, signal),
 				onApprovalRequest: (requestId, toolName, params, options) => {
-					this.requestApproval(requestId, toolName, params, this.driver, {
-						idPrefix: "ua-",
+					const subagentTitle = options?.subagentTitle?.trim();
+					this.requestApproval(requestId, toolName, params, driver, {
+						idPrefix: `ua-${conv.id}-`,
 						suggestions: options?.suggestions,
+						conversationId: conv.id,
+						...(subagentTitle
+							? {
+									reason: `子代理请求执行（${subagentTitle}）`,
+									reasonEn: `Subagent request (${subagentTitle})`,
+									conversationTitle: subagentTitle,
+								}
+							: {}),
 					});
 				},
 			};
 
+			let internalMcpToken: string | null = null;
 			try {
 				// Must return: async sink methods (onApprovalRequest wiring, future ones) rely on
 				// the value/promise; the original form swallowed it, so callers waited forever.
 				const guardedSink = this.guardSink(sink, isCurrent);
-				await this.driver.sendPrompt(
-					rebuiltContext ? `${rebuiltContext}\n\n${finalPrompt}` : finalPrompt,
+				driver.setSystemPromptAppendix?.(this.markerSvc.buildGuidance().trim());
+				const mcpUrl = this.internalMcpUrl?.();
+				const bridgeConfig = resolveToolBridgeConfig(this.stateStore?.getSettingsSnapshot(this.clientId), this.engine);
+				if (bridgeConfig.enabled && mcpUrl && driver.capabilities.mcpTransport === "http") {
+					internalMcpToken = internalMcpRegistry.register({
+						clientId: this.clientId,
+						conversationId: conv.id,
+						cwd: turn.cwd,
+						listTools: () => this.buildInternalMcpTools(conv.id),
+						signal: turn.abortController.signal,
+					});
+					driver.setInternalMcp?.({ url: mcpUrl, token: internalMcpToken });
+				} else {
+					driver.setInternalMcp?.(null);
+				}
+				await driver.sendPrompt(
+					effectiveRebuiltContext ? `${effectiveRebuiltContext}\n\n${finalPrompt}` : finalPrompt,
 					effectiveAttachments,
 					guardedSink,
 				);
@@ -1066,64 +1691,72 @@ export class UniversalSession implements DispatchSession {
 				if (!isCurrent()) return;
 				const msg = err instanceof Error ? err.message : String(err);
 				this.emitNotice("error", `驱动执行异常: ${msg}`, `Driver execution error: ${msg}`);
-				this.finalizeTurn();
+				this.finalizeTurn(turn);
+			} finally {
+				if (internalMcpToken) {
+					internalMcpRegistry.unregister(internalMcpToken);
+					const active = this.activeTurns.get(conv.id);
+					if (!this.disposed && (!active || active === turn)) {
+						driver.setInternalMcp?.(null);
+					}
+				}
 			}
 		} catch (err) {
 			if (!isCurrent()) return;
-			this.finalizeTurn();
+			this.finalizeTurn(turn);
 			this.emitNotice("error", String(err), String(err));
 		}
 	}
 
-	private updateStreamingContent(): void {
-		if (!this.streamingMessage) return;
-		const content: UiContentBlock[] = [];
-		if (this.streamingThinking) {
-			content.push({ type: "thinking", thinking: this.streamingThinking });
-		}
-		if (this.streamingText) {
-			content.push({ type: "text", text: this.streamingText });
-		}
-		for (const b of this.streamingMessage.content) {
-			if (b.type === "toolCall") {
-				content.push(b);
-			}
-		}
-		this.streamingMessage.content = content;
-	}
-
-	private emitDelta(assistantMessageEvent: { type: string; delta?: string }): void {
-		if (!this.streamingMessage) return;
+	private emitDelta(turn: ActiveUniversalTurn, assistantMessageEvent: { type: string; delta?: string }): void {
+		if (!turn.streamingMessage) return;
+		const seq = (this.deltaSeqByConversation.get(turn.conv.id) ?? 0) + 1;
+		this.deltaSeqByConversation.set(turn.conv.id, seq);
 		this.send({
 			type: "message_delta",
-			conversationId: this.turnConvId ?? this.activeConvId,
-			seq: ++this.deltaSeq,
-			messageId: this.streamingMessage.id,
+			conversationId: turn.conv.id,
+			seq,
+			messageId: turn.streamingMessage.id,
 			usage: null,
 			assistantMessageEvent,
 		});
 	}
 
-	private finalizeTurn(meta?: AgentTurnMeta): void {
-		if (this.snapshotTimer) {
+	private finalizeTurn(turn: ActiveUniversalTurn, meta?: AgentTurnMeta): void {
+		if (this.activeTurns.get(turn.conv.id) !== turn) return;
+		this.askWaiter.cancelConversation(turn.conv.id, "Turn ended");
+		turn.turnTimer.end();
+		turn.turnTimer.clear();
+		this.onRunEvent?.({
+			type: "run_end",
+			conversationId: turn.conv.id,
+			clientId: this.clientId,
+			sessionId: turn.conv.driverSessionId,
+			runId: turn.runId,
+			at: Date.now(),
+		});
+		this.activeTurns.delete(turn.conv.id);
+		if (this.activeTurns.size === 0 && this.snapshotTimer) {
 			clearTimeout(this.snapshotTimer);
 			this.snapshotTimer = null;
 		}
 
-		const turn = this.turn;
-		if (!turn) return;
-		this.turn = null;
-		this.turnConvId = null;
 		const conv = turn.conv;
-
-		if (this.streamingMessage) {
-			conv.messages.push(this.streamingMessage);
-			this.streamingMessage = null;
+		if (turn.streamingMessage) {
+			if (turn.streamingText.includes("[[")) {
+				for (const block of turn.streamingMessage.content) {
+					if (block.type === "text") {
+						(block as UiTextBlock).text = stripMarkers((block as UiTextBlock).text);
+					}
+				}
+			}
+			conv.messages.push(turn.streamingMessage);
+			turn.streamingMessage = null;
 		}
 
-		if (this.pendingToolResults.length > 0) {
-			conv.messages.push(...this.pendingToolResults);
-			this.pendingToolResults = [];
+		if (turn.pendingToolResults.length > 0) {
+			conv.messages.push(...turn.pendingToolResults);
+			turn.pendingToolResults = [];
 		}
 
 		if (!conv.stats) {
@@ -1142,10 +1775,10 @@ export class UniversalSession implements DispatchSession {
 			conv.stats.tokens.cacheWrite += u.cacheWriteTokens ?? 0;
 			conv.stats.tokens.total = conv.stats.tokens.input + conv.stats.tokens.output;
 
-			const turnCost = meta.costUSD ?? u.costUSD ?? 0;
-			conv.stats.cost += turnCost;
-
-			const win = meta.contextWindow ?? u.contextWindow ?? this.resolveCurrentModelContextWindow();
+			conv.stats.cost += this.settleTurnCost(conv, turn.driver, meta);
+			const reportedWin = meta.contextWindow ?? u.contextWindow;
+			this.noteRuntimeContextWindow(reportedWin);
+			const win = reportedWin ?? this.resolveCurrentModelContextWindow();
 			const promptTokens = (u.inputTokens ?? 0) + (u.cacheReadTokens ?? 0) + (u.cacheWriteTokens ?? 0);
 			const turnOutput = u.outputTokens ?? 0;
 			const totalCtx = meta.contextTokens ?? u.contextTokens ?? (promptTokens > 0 ? promptTokens + turnOutput : null);
@@ -1157,35 +1790,31 @@ export class UniversalSession implements DispatchSession {
 			};
 		}
 
-		if (typeof (this.driver as any).getActiveSessionId === "function") {
-			const activeSid = (this.driver as any).getActiveSessionId();
+		if (typeof (turn.driver as any).getActiveSessionId === "function") {
+			const activeSid = (turn.driver as any).getActiveSessionId();
 			if (activeSid && conv.driverSessionId !== activeSid) {
 				conv.driverSessionId = activeSid;
 			}
 		}
-		if (this.driver.consumeSlashCommandsChanged?.()) void this.pushSlashCommands();
+		if (turn.driver.consumeSlashCommandsChanged?.()) void this.pushSlashCommands();
 
 		finishTurnTiming(conv);
-		this.isStreaming = false;
-		this.streamingThinking = "";
-		const finalText = this.streamingText;
-		this.streamingText = "";
 		conv.updatedAt = Date.now();
 		if (!conv.isEphemeral) {
-			// 收尾是同步契约（sink 的 onTurnComplete 不 await）：排队落盘，顺序由 store 写链保证。
 			this.store.queueWrite(turn.cwd, conv);
 		}
+		const finalText = turn.streamingText;
 		if (finalText && finalText.includes("[[")) {
-			this.markerOrigins.set(conv.id, turn);
+			this.markerOrigins.set(conv.id, { conv, cwd: turn.cwd });
 			void this.markerSvc.handleAssistantText(conv.id, finalText);
 		}
 		this.flushSnapshot();
 		void this.refreshSessions();
 
-		if (!this.switchingProject && !this.disposed && this.followUpQueue.length > 0) {
-			const next = this.followUpQueue.shift()!;
+		if (!this.disposed && turn.followUpQueue.length > 0) {
+			const next = turn.followUpQueue.shift()!;
 			this.flushSnapshot(true);
-			void this.prompt(next.text, next.attachments);
+			void this.prompt(next.text, next.attachments, undefined, conv);
 		}
 	}
 
@@ -1264,7 +1893,7 @@ export class UniversalSession implements DispatchSession {
 			);
 			return;
 		}
-		this.pendingApprovals.set(id, { requestId, toolName, driver });
+		this.pendingApprovals.set(id, { requestId, toolName, driver, conversationId: opts?.conversationId });
 		const timeoutMs = unattendedApprovalTimeoutMs(this.clientId);
 		if (timeoutMs !== null) {
 			const timer = setTimeout(() => {
@@ -1283,7 +1912,7 @@ export class UniversalSession implements DispatchSession {
 			timer.unref?.();
 			this.approvalTimers.set(id, timer);
 		}
-		const convId = opts?.conversationId ?? this.turnConvId ?? undefined;
+		const convId = opts?.conversationId;
 		this.send({
 			type: "tool_approval_pending",
 			id,
@@ -1324,55 +1953,90 @@ export class UniversalSession implements DispatchSession {
 	}
 
 	/** Deny every outstanding approval (turn aborted/ended) so the engine never hangs. */
-	private denyPendingApprovals(reason: string): void {
+	private denyPendingApprovals(reason: string, conversationId?: string): void {
 		if (this.pendingApprovals.size === 0) return;
 		for (const [id, entry] of this.pendingApprovals) {
+			if (conversationId && entry.conversationId !== conversationId) continue;
 			this.clearApprovalTimer(id);
 			void (entry.driver ?? this.driver).respondApproval(entry.requestId, "deny", undefined, reason);
 			this.send({ type: "tool_approval_resolved", id });
+			this.pendingApprovals.delete(id);
 		}
-		this.pendingApprovals.clear();
+	}
+
+	private async abortConversation(conversationId: string): Promise<void> {
+		const existing = this.conversationAborts.get(conversationId);
+		if (existing) return existing;
+		const turn = this.activeTurns.get(conversationId);
+		if (!turn) return;
+		this.denyPendingApprovals("aborted", conversationId);
+		turn.abortController.abort();
+		this.askWaiter.cancelConversation(conversationId, "Generation stopped");
+		const aborting = Promise.resolve().then(async () => {
+			turn.followUpQueue.length = 0;
+			this.finalizeTurn(turn);
+			await turn.driver.abort();
+			this.emitNotice("info", "已停止生成", "Generation stopped");
+		});
+		this.conversationAborts.set(conversationId, aborting);
+		try {
+			await aborting;
+		} finally {
+			if (this.conversationAborts.get(conversationId) === aborting) {
+				this.conversationAborts.delete(conversationId);
+			}
+		}
 	}
 
 	async abort(): Promise<void> {
-		this.denyPendingApprovals("aborted");
-		if (this.abortPromise) return this.abortPromise;
-		if (!this.isStreaming) return;
-		this.abortPromise = Promise.resolve().then(async () => {
-			this.finalizeTurn();
-			await this.driver.abort();
-			this.emitNotice("info", "已停止生成", "Generation stopped");
-		});
-		try {
-			await this.abortPromise;
-		} finally {
-			this.abortPromise = null;
-		}
+		await this.abortConversation(this.activeConvId);
 	}
 
-	async abortBash(): Promise<void> {
-		await this.abort();
+	async abortBash(conversationId?: string): Promise<void> {
+		await this.abortConversation(conversationId ?? this.activeConvId);
 	}
 
 	async retryLast(): Promise<void> {
 		const conv = this.activeConv;
+		if (this.activeTurns.has(conv.id)) {
+			await this.abortConversation(conv.id);
+		}
 		for (let i = conv.messages.length - 1; i >= 0; i--) {
 			const m = conv.messages[i];
-			if (m.role === "user") {
-				const textBlock = m.content.find((b) => b.type === "text");
-				if (textBlock && "text" in textBlock && typeof textBlock.text === "string") {
-					await this.prompt(textBlock.text);
-					return;
-				}
+			if (m.role !== "user") continue;
+			const retryText = messageTextWithQuotes(m).trim();
+			if (!retryText) continue;
+			let cutIdx = i;
+			while (
+				cutIdx > 0 &&
+				conv.messages[cutIdx - 1]?.role === "custom" &&
+				(conv.messages[cutIdx - 1] as { customType?: string })?.customType === "file"
+			) {
+				cutIdx--;
 			}
+			conv.messages.splice(cutIdx);
+			conv.driverSessionId = undefined;
+			conv.pendingContextRebuild = false;
+			const context = buildRebuiltContext(conv.messages);
+			conv.updatedAt = Date.now();
+			if (!conv.isEphemeral) {
+				await this.store.saveConversation(conv.cwd ?? this.cwd, conv);
+			}
+			this.emitConversations();
+			this.flushSnapshot(true);
+			void this.refreshSessions();
+			await this.prompt(retryText, undefined, undefined, conv, context);
+			return;
 		}
 	}
 
 	removeQueued(kind: "steer" | "followUp", text: string, index?: number, id?: string): void {
 		if (kind === "followUp") {
-			const next = removeQueuedEntry(this.followUpQueue, { id, text, index });
-			if (next.length !== this.followUpQueue.length) {
-				this.followUpQueue = next;
+			const queue = this.activeTurns.get(this.activeConvId)?.followUpQueue;
+			if (!queue) return;
+			const next = removeQueuedEntry(queue, { id, text, index });
+			if (next.length !== queue.length) {
+				queue.splice(0, queue.length, ...next);
 				this.flushSnapshot();
 			}
 		}
@@ -1385,6 +2049,7 @@ export class UniversalSession implements DispatchSession {
 		if (!newConv.isEphemeral) {
 			await this.store.saveConversation(this.cwd, newConv);
 		}
+		this.emitConversations();
 		this.flushSnapshot(true);
 		void this.refreshSessions();
 		onReady?.(newConv.id);
@@ -1403,22 +2068,37 @@ export class UniversalSession implements DispatchSession {
 			(source.conversationId && source.sessionFile && source.conversationId !== source.sessionFile)
 		)
 			return undefined;
-		const conv = this.conversations.get(id) ?? this.store.loadConversation(this.cwd, id);
-		return conv ? captureQuickAskConversation(conv.title, conv.id, conv.messages, this.cwd) : undefined;
+		const { conv, cwd: resolvedCwd } = this.resolveConversationAcrossProjects(id);
+		return conv
+			? captureQuickAskConversation(conv.title, conv.id, conv.messages, conv.cwd ?? resolvedCwd ?? this.cwd)
+			: undefined;
+	}
+
+	private resolveConversationAcrossProjects(id: string): { conv?: UniversalConversation; cwd?: string } {
+		const inMem = this.conversations.get(id);
+		if (inMem) return { conv: inMem, cwd: inMem.cwd ?? this.cwd };
+		const inCurrent = this.store.loadConversation(this.cwd, id);
+		if (inCurrent) return { conv: inCurrent, cwd: this.cwd };
+		const knownCwd = this.sessionCwdById.get(id);
+		if (knownCwd && normalizePathKey(knownCwd) !== normalizePathKey(this.cwd)) {
+			const inKnown = this.store.loadConversation(knownCwd, id);
+			if (inKnown) return { conv: inKnown, cwd: knownCwd };
+		}
+		const found = this.store.findConversationById(id);
+		if (found) return { conv: found.conv, cwd: found.cwd ?? knownCwd };
+		return {};
 	}
 
 	async switchConversation(id: string): Promise<void> {
 		assertEngineWorkspaceSupported(this.sandboxes, this.cwd, this.engine);
-		let conv = this.conversations.get(id);
-		if (!conv) {
-			conv = this.store.loadConversation(this.cwd, id) ?? undefined;
-			if (conv) this.conversations.set(conv.id, conv);
+		let { conv, cwd: targetCwd } = this.resolveConversationAcrossProjects(id);
+		if (conv && targetCwd && normalizePathKey(targetCwd) !== normalizePathKey(this.cwd)) {
+			await this.setCwd(targetCwd);
+			conv = this.conversations.get(id) ?? conv;
 		}
 		if (conv) {
+			this.conversations.set(conv.id, conv);
 			this.activeConvId = conv.id;
-			if (conv.driverSessionId) {
-				await this.driver.resumeSession(conv.driverSessionId).catch(() => {});
-			}
 		} else {
 			this.emitNotice(
 				"warning",
@@ -1426,6 +2106,7 @@ export class UniversalSession implements DispatchSession {
 				"Target conversation not found, staying on current conversation",
 			);
 		}
+		this.emitConversations();
 		this.flushSnapshot(true);
 		void this.refreshSessions();
 	}
@@ -1451,18 +2132,25 @@ export class UniversalSession implements DispatchSession {
 	async renameConversation(id: string, name: string): Promise<void> {
 		const trimmed = (name ?? "").trim();
 		if (!trimmed) return;
-		const conv = this.conversations.get(id);
+		const { conv, cwd: targetCwd } = this.resolveConversationAcrossProjects(id);
 		if (conv) {
+			const convCwd = conv.cwd ?? targetCwd ?? this.cwd;
+			conv.cwd = convCwd;
 			conv.title = trimmed;
 			conv.updatedAt = Date.now();
 			if (!conv.isEphemeral) {
-				await this.store.saveConversation(this.cwd, conv);
+				await this.store.saveConversation(convCwd, conv);
 			}
 			if (this.stateStore) {
-				this.stateStore.saveSessionTitle(this.cwd, id, trimmed);
+				this.stateStore.saveSessionTitle(convCwd, id, trimmed);
 			}
+			this.emitConversations();
 			this.flushSnapshot();
-			void this.refreshSessions();
+			if (normalizePathKey(convCwd) !== normalizePathKey(this.cwd)) {
+				void this.pushSessionsForCwd(convCwd);
+			} else {
+				void this.refreshSessions();
+			}
 		}
 	}
 
@@ -1470,26 +2158,111 @@ export class UniversalSession implements DispatchSession {
 		const trimmed = (name ?? "").trim();
 		if (!trimmed) return;
 		const id = path.trim() || this.activeConvId;
-		const conv = this.conversations.get(id) ?? (this.activeConvId === id ? this.activeConv : null);
+		const resolved = this.resolveConversationAcrossProjects(id);
+		const conv = resolved.conv ?? (this.activeConvId === id ? this.activeConv : null);
 		if (conv) {
+			const convCwd = conv.cwd ?? resolved.cwd ?? this.cwd;
+			conv.cwd = convCwd;
 			conv.title = trimmed;
 			conv.updatedAt = Date.now();
 			if (!conv.isEphemeral) {
-				await this.store.saveConversation(this.cwd, conv);
+				await this.store.saveConversation(convCwd, conv);
 			}
+			if (this.stateStore) {
+				this.stateStore.saveSessionTitle(convCwd, conv.id, trimmed);
+			}
+			this.emitConversations();
 			this.flushSnapshot();
-			void this.refreshSessions();
+			if (normalizePathKey(convCwd) !== normalizePathKey(this.cwd)) {
+				void this.pushSessionsForCwd(convCwd);
+			} else {
+				void this.refreshSessions();
+			}
 		}
 	}
 
 	async deleteSession(path: string): Promise<void> {
 		const targetId = path.trim() || this.activeConvId;
-		await this.store.deleteConversation(this.cwd, targetId);
+		const knownCwd =
+			this.sessionCwdById.get(targetId) ??
+			this.conversations.get(targetId)?.cwd ??
+			(this.conversations.has(targetId) ? this.cwd : this.store.findConversationById(targetId)?.cwd) ??
+			this.cwd;
 		if (this.conversations.has(targetId)) {
 			await this.dismissConversation(targetId, true, true);
+		}
+		await this.store.deleteConversation(knownCwd, targetId);
+		this.flushSnapshot();
+		if (normalizePathKey(knownCwd) !== normalizePathKey(this.cwd)) {
+			void this.pushSessionsForCwd(knownCwd);
 		} else {
 			void this.refreshSessions();
+		}
+	}
+
+	async deleteProjectSessions(projectCwd: string): Promise<void> {
+		const targetKey = normalizePathKey(projectCwd);
+		const protectedIds = new Set<string>();
+		let activeRemoved = false;
+
+		for (const conv of Array.from(this.conversations.values())) {
+			const convKey = normalizePathKey(conv.cwd ?? this.cwd);
+			if (convKey !== targetKey) continue;
+			const isRunning = Boolean(this.activeTurns.has(conv.id) || conv.subagentStreaming);
+			if (isRunning) {
+				protectedIds.add(conv.id);
+				continue;
+			}
+			const driver = this.conversationDrivers.get(conv.id);
+			if (driver && driver !== this.driver) {
+				try {
+					void driver.dispose();
+				} catch {}
+			}
+			this.conversationDrivers.delete(conv.id);
+			this.conversations.delete(conv.id);
+			this.sessionDrafts.delete(conv.id);
+			this.sessionCwdById.delete(conv.id);
+			if (this.activeConvId === conv.id) activeRemoved = true;
+		}
+
+		if (activeRemoved) {
+			const remaining = Array.from(this.conversations.values()).filter(
+				(c) => normalizePathKey(c.cwd ?? this.cwd) === normalizePathKey(this.cwd) && !c.isSubagent,
+			);
+			if (remaining.length > 0) {
+				this.activeConvId = remaining[0].id;
+			} else {
+				const blank = this.createEmptyConversation("新对话", false);
+				this.conversations.set(blank.id, blank);
+				this.activeConvId = blank.id;
+			}
+		}
+
+		let deletedCount = 0;
+		for (const conv of this.store.listConversations(projectCwd)) {
+			if (protectedIds.has(conv.id)) continue;
+			await this.store.deleteConversation(projectCwd, conv.id);
+			this.sessionCwdById.delete(conv.id);
+			deletedCount++;
+		}
+
+		if (normalizePathKey(projectCwd) === normalizePathKey(this.cwd)) {
+			this.emitConversations();
 			this.flushSnapshot();
+			await this.refreshSessions();
+		} else {
+			await this.pushSessionsForCwd(projectCwd);
+		}
+
+		if (protectedIds.size > 0) {
+			this.emitNotice(
+				"warning",
+				`已删除 ${deletedCount} 条对话记录，另有 ${protectedIds.size} 条正在后台运行的对话未删除`,
+				`Deleted ${deletedCount} transcript(s); ${protectedIds.size} running in background were kept`,
+			);
+		} else if (deletedCount > 0) {
+			this.emitNotice("info", `已删除 ${deletedCount} 条对话记录`, `Deleted ${deletedCount} transcript(s)`);
 		}
 	}
 
@@ -1509,24 +2282,34 @@ export class UniversalSession implements DispatchSession {
 		if (conv.isSubagent && conv.subagentStreaming) {
 			await this.stopSubagent(id);
 		}
-
+		if (this.activeTurns.has(id)) await this.abortConversation(id);
+		this.askWaiter.cancelConversation(id, "Conversation dismissed");
+		const driver = this.conversationDrivers.get(id);
+		if (driver && driver !== this.driver) {
+			try {
+				void driver.dispose();
+			} catch {}
+		}
+		this.conversationDrivers.delete(id);
 		this.conversations.delete(id);
 		this.sessionDrafts.delete(id);
 
 		if (this.activeConvId === id) {
-			const nonSubagents = Array.from(this.conversations.values()).filter((c) => !c.isSubagent);
+			const curKey = normalizePathKey(this.cwd);
+			const curConvs = Array.from(this.conversations.values()).filter(
+				(c) => normalizePathKey(c.cwd ?? this.cwd) === curKey,
+			);
+			const nonSubagents = curConvs.filter((c) => !c.isSubagent);
 			if (nonSubagents.length > 0) {
 				this.activeConvId = nonSubagents[0].id;
+			} else if (curConvs.length > 0) {
+				this.activeConvId = curConvs[0].id;
 			} else {
-				const anyRemaining = Array.from(this.conversations.values());
-				if (anyRemaining.length > 0) {
-					this.activeConvId = anyRemaining[0].id;
-				} else {
-					await this.newChat();
-					return;
-				}
+				await this.newChat();
+				return;
 			}
 		}
+		this.emitConversations();
 		this.flushSnapshot();
 		void this.refreshSessions();
 	}
@@ -1546,17 +2329,24 @@ export class UniversalSession implements DispatchSession {
 	}
 
 	async setConversationPinned(id: string, pinned: boolean): Promise<void> {
-		const conv = this.conversations.get(id);
+		const { conv, cwd: targetCwd } = this.resolveConversationAcrossProjects(id);
 		if (conv) {
+			const convCwd = conv.cwd ?? targetCwd ?? this.cwd;
+			conv.cwd = convCwd;
 			conv.pinned = pinned;
 			if (!conv.isEphemeral) {
-				await this.store.pinConversation(this.cwd, id, pinned);
+				await this.store.pinConversation(convCwd, id, pinned);
 			}
 			if (this.stateStore) {
-				this.stateStore.setSessionPinned(this.cwd, id, pinned);
+				this.stateStore.setSessionPinned(convCwd, id, pinned);
 			}
+			this.emitConversations();
 			this.flushSnapshot();
-			void this.refreshSessions();
+			if (normalizePathKey(convCwd) !== normalizePathKey(this.cwd)) {
+				void this.pushSessionsForCwd(convCwd);
+			} else {
+				void this.refreshSessions();
+			}
 		}
 	}
 
@@ -1569,16 +2359,13 @@ export class UniversalSession implements DispatchSession {
 	}
 
 	async rollbackSession(messageId: string, conversationId?: string, _restoreWorkspace?: boolean): Promise<void> {
-		let targetConv = conversationId
-			? (this.conversations.get(conversationId) ?? this.store.loadConversation(this.cwd, conversationId) ?? undefined)
-			: undefined;
+		let targetConv = conversationId ? this.resolveConversationAcrossProjects(conversationId).conv : undefined;
 		if (!targetConv) {
 			targetConv = this.activeConv;
 		}
 
-		if (targetConv.id === this.activeConvId && (this.isStreaming || this.streamingMessage)) {
-			await this.abort();
-			targetConv = this.activeConv;
+		if (this.activeTurns.has(targetConv.id)) {
+			await this.abortConversation(targetConv.id);
 		}
 
 		const idx = targetConv.messages.findIndex((m) => m.id === messageId);
@@ -1589,10 +2376,13 @@ export class UniversalSession implements DispatchSession {
 		}
 
 		targetConv.messages = targetConv.messages.slice(0, idx);
+		targetConv.driverSessionId = undefined;
+		targetConv.pendingContextRebuild = targetConv.messages.length > 0;
 		targetConv.updatedAt = Date.now();
 		if (!targetConv.isEphemeral) {
-			await this.store.saveConversation(this.cwd, targetConv);
+			await this.store.saveConversation(targetConv.cwd ?? this.cwd, targetConv);
 		}
+		this.emitConversations();
 		this.flushSnapshot(true);
 		void this.refreshSessions();
 		this.emitNotice("info", "已回滚到指定历史位置", "Rolled back to message");
@@ -1614,7 +2404,8 @@ export class UniversalSession implements DispatchSession {
 		}
 		conv.isEphemeral = false;
 		conv.updatedAt = Date.now();
-		await this.store.saveConversation(this.cwd, conv);
+		await this.store.saveConversation(conv.cwd ?? this.cwd, conv);
+		this.emitConversations();
 		this.flushSnapshot(true);
 		void this.refreshSessions();
 		this.emitNotice(
@@ -1625,9 +2416,7 @@ export class UniversalSession implements DispatchSession {
 	}
 
 	async forkSession(messageId: string, position: "before" | "at" = "before", targetConvId?: string): Promise<void> {
-		let targetConv = targetConvId
-			? (this.conversations.get(targetConvId) ?? this.store.loadConversation(this.cwd, targetConvId) ?? undefined)
-			: undefined;
+		let targetConv = targetConvId ? this.resolveConversationAcrossProjects(targetConvId).conv : undefined;
 		if (!targetConv) {
 			targetConv = this.activeConv;
 		}
@@ -1642,25 +2431,32 @@ export class UniversalSession implements DispatchSession {
 		const count = position === "at" ? idx + 1 : idx;
 		const forkedMessages = structuredClone(targetConv.messages.slice(0, count));
 		const forkedConv = this.createEmptyConversation(`${targetConv.title} (分支)`, Boolean(targetConv.isEphemeral));
+		forkedConv.cwd = targetConv.cwd ?? this.cwd;
 		forkedConv.messages = forkedMessages;
 		if (forkedMessages.length > 0) {
 			forkedConv.updatedAt = Date.now();
 		}
 
-		if (targetConv.driverSessionId && typeof this.driver.forkSession === "function") {
+		const sourceDriver = this.conversationDriver(targetConv);
+		const isTailFork = count === targetConv.messages.length;
+		if (isTailFork && targetConv.driverSessionId && typeof sourceDriver.forkSession === "function") {
 			try {
-				const forkedSid = await this.driver.forkSession(targetConv.driverSessionId);
+				const forkedSid = await sourceDriver.forkSession(targetConv.driverSessionId);
 				if (forkedSid) {
 					forkedConv.driverSessionId = forkedSid;
 				}
 			} catch {}
 		}
+		if (!forkedConv.driverSessionId && forkedMessages.length > 0) {
+			forkedConv.pendingContextRebuild = true;
+		}
 
 		this.conversations.set(forkedConv.id, forkedConv);
 		if (!forkedConv.isEphemeral) {
-			await this.store.saveConversation(this.cwd, forkedConv);
+			await this.store.saveConversation(forkedConv.cwd ?? this.cwd, forkedConv);
 		}
 		this.activeConvId = forkedConv.id;
+		this.emitConversations();
 		this.flushSnapshot(true);
 		void this.refreshSessions();
 		this.emitNotice("info", "已从指定消息分叉新会话", "Forked new session from message");
@@ -1702,21 +2498,26 @@ export class UniversalSession implements DispatchSession {
 		}
 		conv.messages.splice(cutIdx);
 		conv.driverSessionId = undefined;
-		const context = conv.messages.map((m) => `[${m.role}] ${messageTextWithQuotes(m)}`).join("\n");
+		conv.pendingContextRebuild = false;
+		const context = buildRebuiltContext(conv.messages);
 		conv.updatedAt = Date.now();
-		this.followUpQueue.length = 0;
+		const activeTurn = this.activeTurns.get(conv.id);
+		if (activeTurn) activeTurn.followUpQueue.length = 0;
 		if (!conv.isEphemeral) {
-			await this.store.saveConversation(this.cwd, conv);
+			await this.store.saveConversation(conv.cwd ?? this.cwd, conv);
 		}
-		this.flushSnapshot(true);
+		this.emitConversations();
+		if (conv.messages.length > 0) this.flushSnapshot(true);
 		void this.refreshSessions();
 
-		await this.prompt(text, attachments, undefined, conv, context ? `Previous conversation context:\n${context}` : "");
+		await this.prompt(text, attachments, undefined, conv, context);
 	}
 
 	private sessionConversations(targetCwd: string): UniversalConversation[] {
-		const memoryConvs =
-			normalizePathKey(targetCwd) === normalizePathKey(this.cwd) ? Array.from(this.conversations.values()) : [];
+		const targetKey = normalizePathKey(targetCwd);
+		const memoryConvs = Array.from(this.conversations.values()).filter(
+			(c) => normalizePathKey(c.cwd ?? this.cwd) === targetKey,
+		);
 		const diskConvs = this.store.listConversations(targetCwd);
 		const convMap = new Map<string, UniversalConversation>();
 		for (const c of diskConvs) {
@@ -1734,42 +2535,69 @@ export class UniversalSession implements DispatchSession {
 		return Array.from(convMap.values()).sort((a, b) => b.updatedAt - a.updatedAt);
 	}
 
-	async refreshSessions(): Promise<void> {
+	private emitConversations(): UniversalConversation[] {
 		const allList = this.sessionConversations(this.cwd);
+		const listed = allList.filter((c) => {
+			const isStreaming = Boolean(this.activeTurns.has(c.id) || c.subagentStreaming);
+			if (isStreaming || c.pinned || c.isSubagent || c.isEphemeral) return true;
+			if (!UniversalSession.isDefaultTitle(c.title)) return true;
+			if (c.messages.length > 0) return true;
+			return this.engineActive && c.id === this.activeConvId;
+		});
 		// ConversationSummary 是单源协议；会话身份（sessionId=会话 id）必须带上，
 		// 否则客户端无法把「运行中对话」和「历史会话」认成同一条，左栏会重复一遍。
-		// rowKind：universal 底座的会话全部已落盘（sessions 里都有一条），所以只有需要自占一行的
-		// （流式 / 子代理 / 固定 / 临时 / 有子代理的父节点）标 open，其余交给历史行代表。
-		const subagentParentIds = new Set(allList.map((c) => c.subagentParentId).filter((id): id is string => Boolean(id)));
-		const convs: ConversationSummary[] = allList.map((c) => ({
+		// rowKind：只有真的已进 `sendSessionList` 历史行的会话才标 `hasHistoryRow: true`，
+		// 新建空白对话还没有历史行，由 `conversationRowKind` 判为 `open` 在左栏自占一行。
+		const subagentParentIds = new Set(listed.map((c) => c.subagentParentId).filter((id): id is string => Boolean(id)));
+		const questionsByConversation = new Map(
+			this.askWaiter.list().map((question) => [question.conversationId, question]),
+		);
+		const convs: ConversationSummary[] = listed.map((c) => ({
 			id: c.id,
 			title: c.title,
 			cwd: this.cwd,
 			messageCount: c.messages.length,
-			isStreaming: Boolean(c.id === this.activeConvId ? this.isStreaming : c.subagentStreaming),
+			isStreaming: Boolean(this.activeTurns.has(c.id) || c.subagentStreaming),
 			isSubagent: Boolean(c.isSubagent),
 			pinned: Boolean(c.pinned),
 			sessionId: c.id,
+			...(questionsByConversation.has(c.id)
+				? {
+						hasQuestion: true,
+						questionId: questionsByConversation.get(c.id)!.id,
+						questionTitle: questionsByConversation.get(c.id)!.questions[0]?.question,
+					}
+				: {}),
 			modified: c.updatedAt,
 			rowKind: conversationRowKind({
-				isStreaming: c.id === this.activeConvId ? this.isStreaming : c.subagentStreaming,
+				isStreaming: Boolean(this.activeTurns.has(c.id) || c.subagentStreaming),
 				isSubagent: c.isSubagent,
 				parentId: c.subagentParentId,
 				pinned: c.pinned,
 				isEphemeral: c.isEphemeral,
-				hasHistoryRow: true,
+				hasHistoryRow: UniversalSession.hasHistoryRow(c),
 				forceOpen: subagentParentIds.has(c.id),
 			}),
 			...(c.isEphemeral ? { isEphemeral: true as const } : {}),
 			...(c.subagentParentId ? { parentId: c.subagentParentId } : {}),
+			...(c.subagentReadOnly ? { readOnly: true as const } : {}),
 			...(c.subagentType ? { agentPreset: c.subagentType } : {}),
 			...(c.subagentError ? { error: c.subagentError } : {}),
 		}));
 		this.send({ type: "conversations", conversations: convs, activeId: this.activeConvId });
+		if (this.lastPluginConversationId !== this.activeConvId) {
+			this.lastPluginConversationId = this.activeConvId;
+			this.onConversationChanged?.();
+		}
+		return allList;
+	}
 
+	async refreshSessions(): Promise<void> {
+		const allList = this.emitConversations();
 		this.sendSessionList(this.cwd, allList);
 	}
 
+	private readonly sessionCwdById = new Map<string, string>();
 	private readonly sessionListLimits = new Map<string, number>();
 	setSessionListLimit(cwd: string, limit?: number): number {
 		const key = normalizePathKey(cwd);
@@ -1791,8 +2619,11 @@ export class UniversalSession implements DispatchSession {
 	}
 
 	private sendSessionList(targetCwd: string, allList: UniversalConversation[]) {
+		for (const c of allList) {
+			this.sessionCwdById.set(c.id, targetCwd);
+		}
 		const sessionSummaries: SessionSummary[] = allList
-			.filter((c) => !c.isSubagent || !c.isEphemeral)
+			.filter((c) => UniversalSession.hasHistoryRow(c))
 			.map((c) => {
 				const firstUser = c.messages.find((m) => m.role === "user");
 				const firstText = firstUser?.content.find((b) => b.type === "text");
@@ -1843,6 +2674,12 @@ export class UniversalSession implements DispatchSession {
 	async removeProject(path: string): Promise<void> {
 		if (typeof this.stateStore?.removeProject !== "function") return;
 		this.stateStore.removeProject(this.clientId, path);
+		await this.pushProjects();
+	}
+
+	async renameProject(path: string, name: string): Promise<void> {
+		if (typeof this.stateStore?.saveProjectName !== "function") return;
+		this.stateStore.saveProjectName(path, name);
 		await this.pushProjects();
 	}
 
@@ -1995,7 +2832,8 @@ export class UniversalSession implements DispatchSession {
 		return this.cwd;
 	}
 
-	async killBackgroundServer(port?: number, _taskId?: string): Promise<boolean> {
+	async killBackgroundServer(port?: number, taskId?: string): Promise<boolean> {
+		if (taskId?.startsWith("job:")) return (await this.backgroundTasks?.killJob(this.clientId, taskId)) ?? false;
 		if (port === undefined) return false;
 		const killed = await this.bg.killOne(port);
 		if (killed) this.bg.push();
@@ -2022,34 +2860,90 @@ export class UniversalSession implements DispatchSession {
 		return this.bg.cleanStale(minutes * 60_000, { manual: true });
 	}
 
-	async listModels(): Promise<void> {
+	private isModelCompatible(modelId: string): boolean {
+		if (!modelId) return false;
+		if (this.modelsMap.size === 0) return true;
+		return this.modelsMap.has(modelId);
+	}
+
+	private pickCompatibleFallbackModel(): string | undefined {
+		const engineDef = this.stateStore?.getDefaultModel(this.engine)?.trim();
+		if (engineDef && this.isModelCompatible(engineDef)) return engineDef;
+		if (this.modelsMap.has("default")) return "default";
+		return this.firstModelListId;
+	}
+
+	private async applyModelToDrivers(modelId: string): Promise<void> {
+		const remembered = getModelThinkingLevelFromSettings(modelId, this.agentDir);
+		if (remembered) {
+			this.thinkingLevel = remembered;
+		}
+		const drivers = new Set<BaseAgentDriver>([this.driver, ...this.conversationDrivers.values()]);
+		for (const driver of drivers) {
+			if (driver.setModel) await driver.setModel(modelId);
+			if (typeof driver.getSupportedThinkingLevels === "function") {
+				const supported = driver.getSupportedThinkingLevels(modelId);
+				if (supported.length > 0 && !supported.includes(this.thinkingLevel)) {
+					this.thinkingLevel = clampThinkingLevelToSupported(supported, this.thinkingLevel);
+				}
+			}
+			if (typeof driver.setThinkingLevel === "function") {
+				driver.setThinkingLevel(this.thinkingLevel);
+			}
+		}
+	}
+
+	async listModels(refresh = false): Promise<void> {
 		if (this.driver.listModels) {
-			const models = await this.driver.listModels();
+			const models = await this.driver.listModels(refresh);
+			this.modelsMap.clear();
 			const modelInfos: ModelInfo[] = models.map((m) => {
 				const hasSlash = m.id.includes("/");
-				const provider = hasSlash ? m.id.split("/")[0] : this.driver.id;
+				const provider = m.provider ?? (hasSlash ? m.id.split("/")[0] : this.driver.id);
 				const bareId = hasSlash ? m.id.slice(m.id.indexOf("/") + 1) : m.id;
-				const canonicalId = hasSlash ? m.id : `${this.driver.id}/${m.id}`;
-				const entry = {
+				const baseWire = toWireModel({
 					id: bareId,
 					name: m.name,
 					provider,
-					vision: true,
+					reasoning: m.reasoning ?? false,
+					input: m.input ?? (m.vision ? ["image"] : []),
+				});
+				const wire: ModelInfo = {
+					...baseWire,
+					...(m.input ? { input: [...m.input] } : {}),
+					...(m.supportedThinkingLevels ? { supportedThinkingLevels: [...m.supportedThinkingLevels] } : {}),
+					...(m.defaultThinkingLevel ? { defaultThinkingLevel: m.defaultThinkingLevel } : {}),
+					...(typeof m.contextWindow === "number" && m.contextWindow > 0 ? { contextWindow: m.contextWindow } : {}),
+					...(m.contextWindowSource ? { contextWindowSource: m.contextWindowSource } : {}),
+					...(m.discoverySource ? { discoverySource: m.discoverySource } : {}),
 				};
-				this.modelsMap.set(canonicalId, entry);
+				const entry = { ...wire, id: bareId };
+				this.modelsMap.set(wire.id, entry);
 				this.modelsMap.set(bareId, entry);
-				return {
-					id: canonicalId,
-					name: m.name,
-					provider,
-					reasoning: true,
-					vision: true,
-				};
+				return wire;
 			});
+			this.modelsListed = true;
+			this.firstModelListId = modelInfos[0]?.id;
 			this.send({
 				type: "models",
 				models: modelInfos,
 			});
+			if (modelInfos.length > 0 && !this.isModelCompatible(this.currentModel)) {
+				const prevModel = this.currentModel;
+				const fallback = this.pickCompatibleFallbackModel();
+				if (fallback && fallback !== this.currentModel) {
+					this.currentModel = fallback;
+					await this.applyModelToDrivers(fallback);
+					const info = this.resolveCurrentModelInfo();
+					if (prevModel && prevModel !== "default") {
+						this.emitNotice(
+							"info",
+							`检测到模型「${prevModel}」与当前引擎不兼容，已自动切换为默认模型「${info.name}」`,
+							`Model "${prevModel}" is incompatible with the current engine; switched to default model "${info.name}"`,
+						);
+					}
+				}
+			}
 			this.flushSnapshot();
 		}
 	}
@@ -2060,22 +2954,15 @@ export class UniversalSession implements DispatchSession {
 		if (this.stateStore) {
 			this.stateStore.saveProjectModel(this.clientId, this.cwd, modelId, this.engine);
 		}
-		if (this.driver.setModel) {
-			await this.driver.setModel(modelId);
-		}
-		const remembered = getModelThinkingLevelFromSettings(modelId, this.agentDir);
-		if (remembered) {
-			this.thinkingLevel = remembered;
-		}
-		if (typeof this.driver.getSupportedThinkingLevels === "function") {
-			const supported = this.driver.getSupportedThinkingLevels(modelId);
-			if (supported.length > 0 && !supported.includes(this.thinkingLevel)) {
-				const clamped = clampThinkingLevelToSupported(supported, this.thinkingLevel);
-				this.thinkingLevel = clamped;
+		await this.applyModelToDrivers(modelId);
+		const supportedLevels = this.driver.getSupportedThinkingLevels?.(modelId) ?? [];
+		if (supportedLevels.length > 0 && !supportedLevels.includes(this.thinkingLevel)) {
+			const fallbackLevel =
+				(this.driver as { getDefaultThinkingLevel?: (id?: string) => string }).getDefaultThinkingLevel?.(modelId) ??
+				(supportedLevels.includes("medium") ? "medium" : supportedLevels[0]);
+			if (fallbackLevel) {
+				this.setThinking(fallbackLevel);
 			}
-		}
-		if (typeof this.driver.setThinkingLevel === "function") {
-			this.driver.setThinkingLevel(this.thinkingLevel);
 		}
 		const info = this.resolveCurrentModelInfo();
 		this.emitNotice("info", `已切换到模型：${info.name}`, `Switched to model: ${info.name}`);
@@ -2095,6 +2982,11 @@ export class UniversalSession implements DispatchSession {
 		this.flushSnapshot();
 	}
 
+	pushDefaultModel(): void {
+		const defModel = this.stateStore?.getDefaultModel(this.engine);
+		this.send({ type: "default_model", modelId: defModel || null });
+	}
+
 	clearDefaultModel(): void {
 		if (this.stateStore) {
 			this.stateStore.saveDefaultModel("", this.engine);
@@ -2106,8 +2998,8 @@ export class UniversalSession implements DispatchSession {
 
 	setThinking(level: string): void {
 		this.thinkingLevel = level;
-		if (typeof this.driver.setThinkingLevel === "function") {
-			this.driver.setThinkingLevel(level);
+		for (const driver of new Set([this.driver, ...this.conversationDrivers.values()])) {
+			if (typeof driver.setThinkingLevel === "function") driver.setThinkingLevel(level);
 		}
 		if (this.currentModel) {
 			saveModelThinkingLevelToSettings(this.currentModel, level, this.agentDir);
@@ -2120,26 +3012,42 @@ export class UniversalSession implements DispatchSession {
 		if (this.switchingProject) throw new Error("Workspace switch already in progress");
 		this.switchingProject = true;
 		try {
-			this.followUpQueue = [];
-			await this.abort();
 			for (const id of this.subagentDrivers.keys()) await this.stopSubagent(id);
+			const prevCwd = this.cwd;
+			for (const conv of this.conversations.values()) {
+				if (!conv.cwd) conv.cwd = prevCwd;
+			}
 			this.projectGeneration++;
 			this.cwd = path;
+			if ([...this.conversationDrivers.values()].includes(this.driver)) {
+				const template = this.freshDriver(path);
+				if (template && template !== this.driver) {
+					this.configureDriver(template);
+					this.driver = template;
+				}
+			}
 			this.driver.setCwd(path);
 
-			this.conversations.clear();
-			this.sessionDrafts.clear();
 			const existing = this.store.listConversations(this.cwd);
 			if (existing.length > 0) {
 				for (const conv of existing) {
-					this.conversations.set(conv.id, conv);
+					if (!conv.cwd) conv.cwd = this.cwd;
+					if (!this.conversations.has(conv.id)) {
+						this.conversations.set(conv.id, conv);
+					}
 				}
 				this.activeConvId = existing[0].id;
 			} else {
-				const initialConv = this.createEmptyConversation("新对话");
-				this.activeConvId = initialConv.id;
-				this.conversations.set(initialConv.id, initialConv);
-				await this.store.saveConversation(this.cwd, initialConv);
+				const inMemForCwd = Array.from(this.conversations.values()).filter(
+					(c) => normalizePathKey(c.cwd ?? this.cwd) === normalizePathKey(this.cwd),
+				);
+				if (inMemForCwd.length > 0) {
+					this.activeConvId = inMemForCwd[0].id;
+				} else {
+					const initialConv = this.createEmptyConversation("新对话");
+					this.activeConvId = initialConv.id;
+					this.conversations.set(initialConv.id, initialConv);
+				}
 			}
 
 			await this.refreshSessions();
@@ -2151,8 +3059,14 @@ export class UniversalSession implements DispatchSession {
 			const savedModel =
 				this.stateStore?.getProjectModel(this.clientId, path, this.engine) ??
 				this.stateStore?.getDefaultModel(this.engine);
-			if (savedModel && savedModel !== this.currentModel) {
-				void this.setModel(savedModel).catch(() => {});
+			const targetModel =
+				savedModel && (!this.modelsListed || this.isModelCompatible(savedModel))
+					? savedModel
+					: this.modelsListed && !this.isModelCompatible(this.currentModel)
+						? this.pickCompatibleFallbackModel()
+						: undefined;
+			if (targetModel && targetModel !== this.currentModel) {
+				void this.setModel(targetModel).catch(() => {});
 			}
 			this.flushSnapshot(true);
 		} finally {
@@ -2173,6 +3087,172 @@ export class UniversalSession implements DispatchSession {
 		if (this.cwd !== cwd) return;
 		this.worktreeInfo = info;
 		this.flushSnapshot();
+	}
+
+	pageCall(req: PageCallRequest, signal: { aborted?: boolean }, _conversationId?: string): Promise<PageCallResult> {
+		if (signal?.aborted) return Promise.resolve({ ok: false, error: "aborted" });
+		if (this.disposed || this.sinks.size === 0) return Promise.resolve({ ok: false, error: "no active client" });
+		return new Promise<PageCallResult>((resolve) => {
+			const timeoutMs =
+				typeof req.timeoutMs === "number" && req.timeoutMs > 0 ? Math.min(req.timeoutMs, 120_000) : 30_000;
+			const id = `upage-${++this.pageCallSeq}-${Date.now()}`;
+			const timer = setTimeout(() => {
+				if (this.pendingPageCalls.delete(id)) {
+					resolve({ ok: false, error: "page_request timed out" });
+				}
+			}, timeoutMs);
+			this.pendingPageCalls.set(id, { resolve, timer });
+			this.send({ type: "page_request", id, op: req.op, args: req.args, target: req.target, timeoutMs });
+		});
+	}
+
+	resolvePageCall(id: string, ok: boolean, result?: unknown, error?: string): void {
+		const entry = this.pendingPageCalls.get(id);
+		if (!entry) return;
+		this.pendingPageCalls.delete(id);
+		clearTimeout(entry.timer);
+		entry.resolve(ok ? { ok: true, result } : { ok: false, error: error?.trim() || "page_request failed" });
+	}
+
+	/**
+	 * 手机操控的发起端（与 `pageCall` 同一手法）：帧发给本客户端连接，挂起表归会话。
+	 * universal 引擎之前只有 `page_request`，`phone` 工具因此没有可调的口——这里补齐。
+	 */
+	phoneCall(req: PhoneCallRequest, signal: { aborted?: boolean }, _conversationId?: string): Promise<PhoneCallResult> {
+		if (signal?.aborted) return Promise.resolve({ ok: false, error: "aborted" });
+		if (this.disposed || this.sinks.size === 0) return Promise.resolve({ ok: false, error: "no active client" });
+		return new Promise<PhoneCallResult>((resolve) => {
+			const timeoutMs = normalizePhoneBridgeTimeoutMs(req.timeoutMs);
+			const id = `uphone-${++this.phoneCallSeq}-${Date.now()}`;
+			const timer = setTimeout(() => {
+				if (this.pendingPhoneCalls.delete(id)) {
+					resolve({ ok: false, error: "phone_request timed out" });
+				}
+			}, timeoutMs);
+			this.pendingPhoneCalls.set(id, { resolve, timer });
+			this.send({ type: "phone_request", id, op: req.op, args: req.args, timeoutMs });
+		});
+	}
+
+	resolvePhoneCall(id: string, ok: boolean, result?: unknown, error?: string): void {
+		const entry = this.pendingPhoneCalls.get(id);
+		if (!entry) return;
+		this.pendingPhoneCalls.delete(id);
+		clearTimeout(entry.timer);
+		entry.resolve(ok ? { ok: true, result } : { ok: false, error: error?.trim() || "phone_request failed" });
+	}
+
+	/** 工具桥接里的 `skill` 目录：磁盘发现的技能减去设置里禁用的那些。 */
+	private bridgeSkills(cwd: string): SkillCatalogEntry[] {
+		const disabled = new Set(this.stateStore?.getSettings(this.clientId)?.disabledSkills ?? []);
+		return discoverDiskSkills({ cwd, agentDir: this.agentDir })
+			.filter((s) => !s.disableModelInvocation && !disabled.has(s.name))
+			.map((s) => ({
+				name: s.name,
+				description: s.description,
+				filePath: s.filePath,
+				...(s.source ? { source: s.source } : {}),
+				...(s.scope ? { scope: s.scope } : {}),
+			}));
+	}
+
+	private toolBridgeCandidates(cwd = this.cwd, conversationId = this.activeConvId) {
+		const hostTools = buildKeelHostTools({
+			cwd,
+			ownerId: this.clientId,
+			conversationId,
+			...(this.driver.capabilities.nativeAskUser ? {} : { askUser: this.askUserForConversation(conversationId) }),
+			getLang: () => this.lang as ServerLang,
+			pageCall: (req, signal, convId) => this.pageCall(req, signal, convId ?? conversationId),
+			terminals: this.terminals,
+			background: () =>
+				this.backgroundTasks
+					? ({
+							listJobs: () =>
+								this.backgroundTasks!.rows(this.clientId).map((r) => ({
+									id: r.taskId ?? String(r.pid ?? 0),
+									pid: r.pid ?? 0,
+									command: r.command ?? r.name ?? r.taskId ?? "",
+									since: r.since,
+									logPath: r.logPath ?? "",
+								})),
+							killJob: (id: string) => ({ ok: Boolean(this.backgroundTasks!.killJob(this.clientId, id)) }),
+						} as unknown as import("../../packages/keel/src/contracts/background.js").BackgroundPort)
+					: undefined,
+			// 定时任务：调度器只有一个，list/cancel 与标准引擎看到的是同一批任务。
+			...(this.schedulerStore ? { schedule: { store: () => this.schedulerStore?.() } } : {}),
+			// 并行认领表同理：一份表给所有引擎共用，跨引擎互斥才成立。
+			...(this.claimStore
+				? {
+						claimFiles: {
+							store: () => this.claimStore?.(),
+							title: (id?: string) => this.conversations.get(id ?? "")?.title ?? "",
+						},
+					}
+				: {}),
+			// 画布：runtime/broadcaster 是服务端单源，工具只认 dataDir 与 cwd。
+			canvas: { dataDir: this.dataDir },
+			skills: () => this.bridgeSkills(cwd),
+			// 工作树 / 沙盒：引擎无关，切工作区由本会话的 `setCwd` 落地。
+			worktree: {
+				getCwd: () => this.cwd,
+				setCwd: (path) => this.setCwd(path),
+				onChanged: () => this.refreshWorktreeInfo(),
+			},
+			sandbox: {
+				sandboxes: this.sandboxes,
+				getCwd: () => this.cwd,
+				setCwd: (path) => this.setCwd(path),
+				onSandboxesChanged: async () => {
+					this.flushSnapshot();
+				},
+				getConversationId: () => conversationId,
+				resetSandbox: (target) => this.sandboxes.reset(target),
+				destroySandbox: (target) => this.sandboxes.destroy(target),
+				applySandboxToSource: (target, revision) => this.sandboxes.applyToSource(target, revision),
+			},
+			// 手机：本会话自己的挂起表（帧走 `phone_request`，回包走 `resolvePhoneCall`）。
+			phoneCall: (req, signal, convId) => this.phoneCall(req, signal, convId ?? conversationId),
+		});
+		return collectToolBridgeCandidates(hostTools, [this.pluginToolsProvider?.(cwd) ?? []]);
+	}
+
+	private buildInternalMcpTools(conversationId = this.activeConvId): InternalMcpToolDef[] {
+		const cwd = this.conversations.get(conversationId)?.cwd ?? this.cwd;
+		const config = resolveToolBridgeConfig(this.stateStore?.getSettingsSnapshot(this.clientId), this.engine);
+		const selected = selectToolBridgeCandidates(this.toolBridgeCandidates(cwd, conversationId), config);
+		const out: InternalMcpToolDef[] = [];
+		for (const candidate of selected) {
+			const tool = candidate.raw as ToolDefinition;
+			if (!tool || !isInternalMcpToolEligible(tool.name)) continue;
+			if (tool.name === "ask_user_question" && this.driver.capabilities.nativeAskUser) continue;
+			if (
+				tool.name === "ask_user_question" &&
+				this.stateStore?.getSettingsSnapshot(this.clientId)?.questionnaireEnabled === false
+			)
+				continue;
+			out.push({
+				name: tool.name,
+				description: tool.description ?? tool.label ?? tool.name,
+				inputSchema: (tool.parameters as Record<string, unknown>) ?? { type: "object", properties: {} },
+				execute: async (args, signal) => {
+					try {
+						const res = (await tool.execute(
+							`mcp_${Date.now()}`,
+							args as never,
+							signal,
+							undefined as any,
+							undefined as any,
+						)) as { content?: Array<{ type: string; text?: string }> };
+						const text = (res.content ?? []).map((c) => (c.type === "text" ? (c.text ?? "") : "")).join("\n");
+						return { output: text };
+					} catch (err: unknown) {
+						return { error: err instanceof Error ? err.message : String(err) };
+					}
+				},
+			});
+		}
+		return out;
 	}
 
 	getTerminalTools(): ToolDefinition[] {
@@ -2460,8 +3540,9 @@ export class UniversalSession implements DispatchSession {
 		await this.files.completePath(path);
 	}
 
-	async makeDir(path: string): Promise<void> {
-		await this.files.makeDir(path);
+	async makeDir(path: string, setAsCwd = false): Promise<void> {
+		const created = await this.files.makeDir(path);
+		if (created && setAsCwd) await this.setCwd(created);
 	}
 
 	emitNotice(level: "info" | "warning" | "error", text: string, textEn?: string): void {
@@ -2477,7 +3558,7 @@ export class UniversalSession implements DispatchSession {
 	}
 
 	activeConversations(): number {
-		return this.isStreaming ? 1 : 0;
+		return this.activeTurns.size;
 	}
 
 	pendingMessages(): number {
@@ -2508,8 +3589,8 @@ export class UniversalSession implements DispatchSession {
 		return out;
 	}
 
-	async collectUniversalSkills(): Promise<DiscoveredSkill[]> {
-		const disk = discoverDiskSkills({ cwd: this.cwd, agentDir: this.agentDir });
+	async collectUniversalSkills(cwd = this.cwd): Promise<DiscoveredSkill[]> {
+		const disk = discoverDiskSkills({ cwd, agentDir: this.agentDir });
 		const out = [...disk];
 		if (this.driver.getSkills) {
 			try {
@@ -2520,7 +3601,7 @@ export class UniversalSession implements DispatchSession {
 							name: es.name,
 							description: es.description,
 							filePath: es.filePath || "",
-							dirPath: this.cwd,
+							dirPath: cwd,
 						});
 					}
 				}
@@ -2564,6 +3645,9 @@ export class UniversalSession implements DispatchSession {
 
 	pushSettings(): void {
 		const s = this.stateStore?.getSettings(this.clientId);
+		const bridgeConfig = resolveToolBridgeConfig(s, this.engine);
+		const bridgeTransport: ToolBridgeTransport =
+			this.engine === "durable" ? "in-process" : this.driver.capabilities.mcpTransport === "http" ? "http-mcp" : "none";
 		const settings: UiSettingsState = {
 			...normalizeQuickAskSettings(s ?? {}),
 			...normalizeBotDraftSettings(s ?? {}),
@@ -2573,9 +3657,9 @@ export class UniversalSession implements DispatchSession {
 			customSystemPrompt: s?.customSystemPrompt ?? "",
 			disabledSkills: s?.disabledSkills ?? [],
 			disabledExtensions: s?.disabledExtensions ?? [],
-			disabledAgentTools: [],
+			disabledAgentTools: [...bridgeConfig.disabledHostTools],
 			toolOnDemandTools: [],
-			disabledPluginTools: [],
+			disabledPluginTools: [...bridgeConfig.disabledPluginTools],
 			nativeCliInheritModel: { ...s?.nativeCliInheritModel },
 			terminalToolsEnabled: s?.terminalToolsEnabled ?? true,
 			terminalBash: s?.terminalBash ?? true,
@@ -2585,13 +3669,16 @@ export class UniversalSession implements DispatchSession {
 			readDirEnabled: true,
 			bgAutoCleanupMin: s?.bgAutoCleanupMin ?? 0,
 			toolLazyLoading: false,
+			internalMcpEnabled: bridgeConfig.enabled,
 			codemodeMode: "on",
 			codemodeInlineBudget: 3000,
 			retryMaxAttempts: 0,
 			softCapTokens: 0,
 			softCapByModel: {},
 			autoCompactionInstructions: "",
-			questionnaireEnabled: false,
+			questionnaireEnabled: s?.questionnaireEnabled ?? true,
+			questionPresentation: s?.questionPresentation ?? "queue",
+			questionTimeoutSeconds: s?.questionTimeoutSeconds ?? 0,
 			toolApprovalEnabled: true,
 			approvalPolicy: { allowAll: false, categories: [] },
 			approvalRules: [],
@@ -2617,11 +3704,12 @@ export class UniversalSession implements DispatchSession {
 			visionBridgeModel: null,
 			visionBridgePromptMode: "append",
 			visionBridgePrompt: "",
-			scmCommitMsgPromptMode: "append",
-			scmCommitMsgPrompt: "",
+			scmCommitMsgPromptMode: s?.scmCommitMsgPromptMode === "replace" ? "replace" : "append",
+			scmCommitMsgPrompt: s?.scmCommitMsgPrompt ?? "",
 			planModePromptMode: "append",
 			planModePrompt: "",
 			planModeDefaultPrompt: "",
+			botDraftDefaultPrompt: "",
 			reviewPrompt: "",
 			reviewDisabledSkills: [],
 			disabledPlugins: s?.disabledPlugins ?? [],
@@ -2629,7 +3717,14 @@ export class UniversalSession implements DispatchSession {
 			promptTemplate: s?.promptTemplate ?? "",
 			promptOverrides: s?.promptOverrides ?? {},
 			promptDisabled: [...(s?.promptDisabled ?? [])],
-			toolPromptOverrides: {},
+			toolPromptOverrides: s?.toolPromptOverrides ?? {},
+			toolBridge: {
+				engine: this.engine,
+				...bridgeConfig,
+				tools: toolBridgeInventory(this.toolBridgeCandidates()),
+				supported: bridgeTransport !== "none" && Boolean(this.internalMcpUrl),
+				transport: bridgeTransport,
+			},
 			effectiveSystemPrompt: "",
 			promptSourceDefaults: {},
 			toolsSchema: "",
@@ -2660,8 +3755,46 @@ export class UniversalSession implements DispatchSession {
 	}
 
 	async setSettings(partial: Record<string, unknown>): Promise<void> {
+		if (Array.isArray(partial.disabledMarkers)) {
+			this.markerSvc.setDisabledMarkers(partial.disabledMarkers.filter((x): x is string => typeof x === "string"));
+		}
 		if (this.stateStore) {
-			this.stateStore.saveSettings(this.clientId, partial as Partial<ClientSettings>);
+			const commitPartial: Record<string, unknown> = { ...partial };
+			const rawBridgePatch = partial.toolBridge;
+			if (rawBridgePatch !== undefined) {
+				if (!rawBridgePatch || typeof rawBridgePatch !== "object" || Array.isArray(rawBridgePatch)) {
+					throw new Error("Invalid tool bridge settings");
+				}
+				if ((rawBridgePatch as { engine?: unknown }).engine !== this.engine) {
+					throw new Error("Tool bridge engine mismatch");
+				}
+			}
+			const bridgePatch = rawBridgePatch as { engine?: unknown } | undefined;
+			if (bridgePatch === undefined) {
+				const hasLegacyBridgePatch =
+					partial.internalMcpEnabled !== undefined ||
+					partial.disabledAgentTools !== undefined ||
+					partial.disabledPluginTools !== undefined;
+				if (hasLegacyBridgePatch) {
+					commitPartial.toolBridge = {
+						engine: this.engine,
+						...(partial.internalMcpEnabled !== undefined ? { enabled: partial.internalMcpEnabled } : {}),
+						...(partial.disabledAgentTools !== undefined ? { disabledHostTools: partial.disabledAgentTools } : {}),
+						...(partial.disabledPluginTools !== undefined ? { disabledPluginTools: partial.disabledPluginTools } : {}),
+					};
+					delete commitPartial.internalMcpEnabled;
+					delete commitPartial.disabledAgentTools;
+					delete commitPartial.disabledPluginTools;
+				}
+			}
+			commitSettingsPatch(this.stateStore, this.clientId, commitPartial as SettingsCommitInput, {
+				engine: this.engine,
+			});
+		}
+		if (partial.questionnaireEnabled === false) {
+			for (const item of this.askWaiter.list()) {
+				this.askWaiter.cancelConversation(item.conversationId, "Questionnaire disabled");
+			}
 		}
 		this.pushSettings();
 	}
@@ -2873,42 +4006,54 @@ export class UniversalSession implements DispatchSession {
 			this.send({ type: "scm_data", reqId, kind: "commitmsg", ok, ...extra });
 		};
 		try {
-			const ctx = await scmCommitContext(this.cwd, () => this.getLang() as any);
-			const input = buildCommitMsgInput(ctx, this.lang === "zh" ? "zh" : "en");
-			if (!input) {
-				reply(false, {
-					error: this.lang === "zh" ? "没有可描述的更改（工作区干净）" : "Nothing to describe (working tree clean)",
-				});
-				return;
-			}
-			let commitText = "";
-			const prompt = `Based on the following git changes, write a single-line conventional commit message (e.g. feat(...): ..., fix(...): ...):\n\n${input}`;
-			let doneResolve!: () => void;
-			const p = new Promise<void>((res) => {
-				doneResolve = res;
-			});
-			const sink: AgentEventSink = {
-				onThinkingDelta: () => {},
-				onTextDelta: (d) => {
-					commitText += d;
+			const settings = this.stateStore?.getSettingsSnapshot(this.clientId);
+			const result = await generateScmCommitMessageWithInference({
+				cwd: this.cwd,
+				lang: this.getLang() as ServerLang,
+				promptMode: settings?.scmCommitMsgPromptMode === "replace" ? "replace" : "append",
+				customPrompt: settings?.scmCommitMsgPrompt ?? "",
+				infer: async (input, systemPrompt, signal) => {
+					// 独立驱动实例：不借用当前对话会话，也不把「生成提交信息」塞进用户转录。
+					const driver = this.driverFactory?.(this.cwd) ?? this.driver;
+					const ownsDriver = driver !== this.driver;
+					let text = "";
+					let finish!: () => void;
+					let fail!: (error: unknown) => void;
+					const completed = new Promise<void>((resolve, reject) => {
+						finish = resolve;
+						fail = reject;
+					});
+					const sink: AgentEventSink = {
+						onThinkingDelta: () => {},
+						onTextDelta: (delta) => {
+							text += delta;
+						},
+						onToolStart: () => {},
+						onToolEnd: () => {},
+						onTurnComplete: () => finish(),
+						onError: (error) => fail(error),
+					};
+					const onAbort = () => {
+						void driver.abort().catch(() => {});
+					};
+					signal?.addEventListener("abort", onAbort, { once: true });
+					try {
+						if (signal?.aborted) onAbort();
+						await driver.createSession();
+						if (this.currentModel && this.currentModel !== "default") await driver.setModel?.(this.currentModel);
+						const request = systemPrompt ? `${systemPrompt}\n\n${input}` : input;
+						await Promise.all([driver.sendPrompt(request, undefined, sink), completed]);
+						return text;
+					} finally {
+						signal?.removeEventListener("abort", onAbort);
+						if (ownsDriver) driver.dispose();
+					}
 				},
-				onToolStart: () => {},
-				onToolEnd: () => {},
-				onTurnComplete: () => doneResolve(),
-				onError: () => doneResolve(),
-			};
-			await this.driver.sendPrompt(prompt, undefined, sink);
-			await p;
-			const clean = sanitizeCommitMessage(commitText.trim());
-			if (clean) {
-				reply(true, { text: clean });
-			} else {
-				reply(false, {
-					error: this.lang === "zh" ? "未能生成提交信息" : "Failed to generate commit message",
-				});
-			}
-		} catch (err: unknown) {
-			reply(false, { error: err instanceof Error ? err.message : String(err) });
+			});
+			if (result.ok) reply(true, { text: result.text });
+			else reply(false, { error: result.error });
+		} catch (error: unknown) {
+			reply(false, { error: error instanceof Error ? error.message : String(error) });
 		}
 	}
 
@@ -3093,6 +4238,274 @@ export class UniversalSession implements DispatchSession {
 		return count;
 	}
 
+	/** Create (or reuse) the host conversation for one ACP native child session. */
+	private ensureAcpSubagentConversation(
+		parentConv: UniversalConversation,
+		info: AgentSubagentInfo,
+	): UniversalConversation {
+		const id = acpSubagentConversationId(info.sessionId);
+		const existing = this.conversations.get(id);
+		if (existing) {
+			let changed = false;
+			const title = info.title?.trim();
+			if (title && existing.title !== title) {
+				existing.title = title;
+				changed = true;
+			}
+			if (existing.subagentParentId !== parentConv.id) {
+				existing.subagentParentId = parentConv.id;
+				changed = true;
+			}
+			if (changed) this.emitConversations();
+			return existing;
+		}
+		const now = Date.now();
+		const conv: UniversalConversation = {
+			id,
+			// 子代理可以在 worktree 里跑，但点开它的只读转录不能把用户的工作区切走。
+			cwd: parentConv.cwd ?? this.cwd,
+			title: info.title?.trim() || info.description?.trim() || pick(this.lang, "子代理", "Subagent"),
+			createdAt: now,
+			updatedAt: now,
+			messages: [],
+			isEphemeral: true,
+			isSubagent: true,
+			subagentType: info.description?.trim() || "general",
+			subagentPrompt: "",
+			subagentParentId: parentConv.id,
+			subagentState: info.replaying ? "unknown" : "running",
+			subagentStreaming: !info.replaying,
+			subagentReadOnly: true,
+			subagentUnknown: Boolean(info.replaying),
+			stats: {
+				tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				cost: 0,
+				contextUsage: {
+					tokens: null,
+					contextWindow: this.resolveCurrentModelContextWindow(),
+					percent: null,
+				},
+			},
+		};
+		this.conversations.set(id, conv);
+		this.emitConversations();
+		return conv;
+	}
+
+	/**
+	 * The event sink for one native child conversation. It owns the child's transcript and
+	 * creates a nested card/sink for each subagent the child itself launches.
+	 */
+	private createAcpSubagentSink(
+		childConv: UniversalConversation,
+		info: AgentSubagentInfo,
+		isCurrent: () => boolean,
+		card: AcpSubagentCard | null,
+	): AgentSubagentSink {
+		let assistantMsg: UiMessage | null = null;
+		let lastText = "";
+		const startedTools = new Set<string>();
+		const endedTools = new Set<string>();
+		const childCards = new Map<string, AcpSubagentCard>();
+		const touch = () => {
+			childConv.updatedAt = Date.now();
+			if (this.activeConvId === childConv.id) this.scheduleThrottledSnapshot(true);
+		};
+		const ensureAssistant = (): UiMessage => {
+			if (!assistantMsg) {
+				assistantMsg = {
+					id: `a-${Date.now()}-${randomUUID().slice(0, 6)}`,
+					role: "assistant",
+					content: [],
+					timestamp: Date.now(),
+					model: this.currentModel,
+				};
+				childConv.messages.push(assistantMsg);
+			}
+			return assistantMsg;
+		};
+		const host: AcpSubagentCardHost = {
+			append: (block) => {
+				ensureAssistant().content.push(block);
+			},
+			pushResult: (message) => {
+				childConv.messages.push(message);
+			},
+			touch,
+		};
+
+		return {
+			onState: (next) => {
+				if (!isCurrent()) return;
+				const flags = subagentStateFlags(next);
+				if (next.replaying || flags.unknown) {
+					childConv.subagentStreaming = false;
+					childConv.subagentState = "unknown";
+					childConv.subagentUnknown = true;
+				} else {
+					childConv.subagentStreaming = flags.streaming;
+					childConv.subagentState = flags.state;
+					childConv.subagentUnknown = false;
+					if (flags.error) childConv.subagentError = flags.error;
+					if (flags.state === "canceled") childConv.subagentCanceled = true;
+				}
+				if (next.title?.trim()) childConv.title = next.title.trim();
+				childConv.updatedAt = Date.now();
+				this.emitConversations();
+				if (this.activeConvId === childConv.id) this.flushSnapshot();
+				// 重放里的 idle 是历史状态，不能据此结算卡片；真正的当前状态在 load 响应之后。
+				if (!flags.streaming && !next.replaying) {
+					if (card && !card.replied) card.finish(lastText || undefined, flags.error);
+					assistantMsg = null;
+					lastText = "";
+				}
+			},
+			onTextDelta: (delta) => {
+				if (!isCurrent() || !delta) return;
+				lastText += delta;
+				const message = ensureAssistant();
+				const last = message.content.at(-1);
+				if (last?.type === "text") (last as UiTextBlock).text += delta;
+				else message.content.push({ type: "text", text: delta });
+				touch();
+			},
+			onThinkingDelta: (delta) => {
+				if (!isCurrent() || !delta) return;
+				const message = ensureAssistant();
+				const last = message.content.at(-1);
+				if (last?.type === "thinking") (last as { thinking: string }).thinking += delta;
+				else message.content.push({ type: "thinking", thinking: delta });
+				touch();
+			},
+			onToolStart: (callId, toolName, args) => {
+				if (!isCurrent() || !callId || startedTools.has(callId)) return;
+				startedTools.add(callId);
+				ensureAssistant().content.push({
+					type: "toolCall",
+					id: callId,
+					name: toolName,
+					argumentsText: JSON.stringify(args, null, 2),
+				});
+				touch();
+			},
+			onToolArgs: (callId, args) => {
+				if (!isCurrent() || !callId) return;
+				if (applyToolCallArgs(assistantMsg?.content, callId, args)) touch();
+			},
+			// 子会话目前只保留最终输出；声明该方法避免驱动把每个 partial update 当成新的
+			// tool_call（那会重复调用 onToolStart）。
+			onToolUpdate: () => {},
+			onToolEnd: (callId, result) => {
+				if (!isCurrent() || !callId || endedTools.has(callId)) return;
+				endedTools.add(callId);
+				if (!startedTools.has(callId)) {
+					startedTools.add(callId);
+					ensureAssistant().content.push({ type: "toolCall", id: callId, name: "tool", argumentsText: "{}" });
+				}
+				const text = result.output ?? result.error ?? "";
+				childConv.messages.push({
+					id: `t-${callId}`,
+					role: "toolResult",
+					toolCallId: callId,
+					content: text ? [{ type: "text", text }] : [],
+					isError: Boolean(result.error),
+					timestamp: Date.now(),
+				});
+				touch();
+			},
+			onMessage: (message) => {
+				if (!isCurrent()) return;
+				const text = subagentContentText(message.content);
+				const mySession = info.sessionId;
+				const sender = message.senderSessionId;
+				const recipient = message.recipientSessionId;
+				if (recipient === mySession && sender !== mySession) {
+					// 这是父会话发来的委派 prompt（或 steer），在子转录里开一个新回合。
+					if (!text) return;
+					childConv.messages.push({
+						id: `u-${Date.now()}-${randomUUID().slice(0, 6)}`,
+						role: "user",
+						content: [{ type: "text", text }],
+						timestamp: Date.now(),
+					});
+					if (!childConv.subagentPrompt) childConv.subagentPrompt = text;
+					assistantMsg = null;
+					lastText = "";
+					touch();
+					return;
+				}
+				if (sender === mySession && recipient) {
+					childCards.get(recipient)?.setPrompt(text);
+					return;
+				}
+				if (recipient === mySession && sender) {
+					childCards.get(sender)?.reply(text);
+				}
+			},
+			onSubagentSpawned: (next) => {
+				if (!isCurrent()) return undefined;
+				const grandConv = this.ensureAcpSubagentConversation(childConv, next);
+				// 子会话在重放前已被清空并重建，所以重放时补卡片不会重复；主会话则由上方
+				// 的 root 分支跳过，因为它的历史已经在 keel 自己的转录里。
+				const grandCard = makeAcpSubagentCard(host, grandConv.id, next);
+				childCards.set(next.sessionId, grandCard);
+				return this.createAcpSubagentSink(grandConv, next, isCurrent, grandCard);
+			},
+		};
+	}
+
+	/** Discard the in-memory children of a conversation before its history is replayed. */
+	private removeAcpSubagentConversations(rootConvId: string): void {
+		const remove = new Set<string>();
+		let changed = true;
+		while (changed) {
+			changed = false;
+			for (const conv of this.conversations.values()) {
+				if (!conv.subagentParentId || remove.has(conv.id)) continue;
+				if (conv.subagentParentId === rootConvId || remove.has(conv.subagentParentId)) {
+					remove.add(conv.id);
+					changed = true;
+				}
+			}
+		}
+		if (remove.size === 0) return;
+		for (const id of remove) this.conversations.delete(id);
+		if (remove.has(this.activeConvId)) this.activeConvId = rootConvId;
+		this.emitConversations();
+		this.flushSnapshot();
+	}
+
+	/** The turn ended while a native child still streamed: do not present it as live. */
+	private markAcpSubagentDescendantsUnknown(rootConvId: string): void {
+		const descendants = new Set<string>();
+		let changed = true;
+		while (changed) {
+			changed = false;
+			for (const conv of this.conversations.values()) {
+				if (!conv.subagentParentId || descendants.has(conv.id)) continue;
+				if (conv.subagentParentId === rootConvId || descendants.has(conv.subagentParentId)) {
+					descendants.add(conv.id);
+					changed = true;
+				}
+			}
+		}
+		let touched = false;
+		for (const id of descendants) {
+			const conv = this.conversations.get(id);
+			// 只处理 ACP 原生子会话；pi 引擎的子代理是独立 driver，可能比父回合活得更久。
+			if (!conv?.subagentStreaming || !conv.subagentReadOnly) continue;
+			conv.subagentStreaming = false;
+			conv.subagentState = "unknown";
+			conv.subagentUnknown = true;
+			conv.updatedAt = Date.now();
+			touched = true;
+		}
+		if (touched) {
+			this.emitConversations();
+			this.flushSnapshot();
+		}
+	}
+
 	async spawnSubagent(
 		prompt: string,
 		type: string,
@@ -3111,7 +4524,7 @@ export class UniversalSession implements DispatchSession {
 		assertEngineWorkspaceSupported(this.sandboxes, cwd, this.engine);
 		if (this.switchingProject || this.disposed) throw new Error("Workspace is switching");
 		const generation = this.projectGeneration;
-		const maxSubagents = Number(process.env.PI_WEB_MAX_SUBAGENTS) || 8;
+		const maxSubagents = Number(process.env.KEEL_MAX_SUBAGENTS) || 8;
 		const liveCount = this.getLiveSubagentsCount();
 		if (liveCount >= maxSubagents) {
 			throw new Error(
@@ -3292,6 +4705,11 @@ export class UniversalSession implements DispatchSession {
 					this.scheduleThrottledSnapshot(true);
 				}
 			},
+			onToolArgs: (callId: string, args: Record<string, unknown>) => {
+				if (applyToolCallArgs(assistantMsg.content, callId, args) && this.activeConvId === convId) {
+					this.scheduleThrottledSnapshot(true);
+				}
+			},
 			onToolEnd: (callId: string, result: { output?: string; error?: string }) => {
 				const toolMsg: UiMessage = {
 					id: `t-${callId}`,
@@ -3317,9 +4735,7 @@ export class UniversalSession implements DispatchSession {
 					conv.stats.tokens.cacheRead += meta.usage.cacheReadTokens ?? 0;
 					conv.stats.tokens.cacheWrite += meta.usage.cacheWriteTokens ?? 0;
 					conv.stats.tokens.total = conv.stats.tokens.input + conv.stats.tokens.output;
-					if (typeof meta.costUSD === "number") {
-						conv.stats.cost += meta.costUSD;
-					}
+					conv.stats.cost += this.settleTurnCost(conv, subDriver, meta);
 				}
 				if (!conv.isEphemeral) {
 					this.store.queueWrite(cwd, conv);
@@ -3600,7 +5016,21 @@ export class UniversalSession implements DispatchSession {
 
 	dispose(): void {
 		this.disposed = true;
-		this.finalizeTurn();
+		for (const item of this.askWaiter.list()) {
+			this.askWaiter.cancelConversation(item.conversationId, "Session disposed");
+		}
+		this.denyPendingApprovals("disposed");
+		for (const entry of this.pendingPageCalls.values()) {
+			clearTimeout(entry.timer);
+			entry.resolve({ ok: false, error: "disposed" });
+		}
+		this.pendingPageCalls.clear();
+		for (const entry of this.pendingPhoneCalls.values()) {
+			clearTimeout(entry.timer);
+			entry.resolve({ ok: false, error: "disposed" });
+		}
+		this.pendingPhoneCalls.clear();
+		for (const turn of this.activeTurns.values()) this.finalizeTurn(turn);
 		this.projectGeneration++;
 		if (this.snapshotTimer) {
 			clearTimeout(this.snapshotTimer);
@@ -3615,9 +5045,16 @@ export class UniversalSession implements DispatchSession {
 		this.subagentDrivers.clear();
 		this.subagentWaitListeners.clear();
 		this.files.unwatchDir();
+		this.bg.stop();
 		this.modelAdmin.dispose();
 		this.webUi.dispose();
 		this.terminals.killAll({ shutdown: true });
-		this.driver.dispose();
+		for (const driver of new Set([this.driver, ...this.conversationDrivers.values()])) {
+			try {
+				void driver.abort();
+				void driver.dispose();
+			} catch {}
+		}
+		this.conversationDrivers.clear();
 	}
 }

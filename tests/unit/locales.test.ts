@@ -90,8 +90,8 @@ describe("language packs", () => {
 	});
 
 	it("resolveSystemDefaultLocale 解析系统环境变量 (issue #654)", () => {
-		expect(resolveSystemDefaultLocale({ PI_WEB_LOCALE: "de", LANG: "en_US.UTF-8" })).toBe("de");
-		expect(resolveSystemDefaultLocale({ PI_WEB_LOCALE: "zh-TW" })).toBe("zh-tw");
+		expect(resolveSystemDefaultLocale({ KEEL_LOCALE: "de", LANG: "en_US.UTF-8" })).toBe("de");
+		expect(resolveSystemDefaultLocale({ KEEL_LOCALE: "zh-TW" })).toBe("zh-tw");
 
 		expect(resolveSystemDefaultLocale({ LANG: "en_US.UTF-8" })).toBe("en");
 		expect(resolveSystemDefaultLocale({ LANGUAGE: "en" })).toBe("en");

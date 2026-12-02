@@ -130,7 +130,7 @@ describe("Codex engine wiring", () => {
 		expect(index).toContain('EXPLICIT_ENGINE_ARG === "codex"');
 		expect(index).toContain('msg.engine === "codex"');
 		expect(index).toContain(
-			"driverFactory: (cwd) => new CodexDriver(cwd, { agentDir: getAgentDir(), dataDir: DATA_DIR })",
+			"driverFactory: (cwd) => new CodexAcpDriver(cwd, { agentDir: getAgentDir(), dataDir: DATA_DIR })",
 		);
 		expect(index).toContain("if (codexServiceInstance) list.push(codexServiceInstance)");
 		const protocol = readFileSync(sourceOf("protocol"), "utf8");
@@ -138,10 +138,10 @@ describe("Codex engine wiring", () => {
 		const canvasEngine: CanvasEngineId = "codex";
 		expect(isBuiltinEngineId(engine)).toBe(true);
 		expect(canvasEngine).toBe(engine);
-		expect(protocol).toContain('export type EngineId = import("./engine-catalog.js").BuiltinEngineId;');
+		expect(protocol).toContain('export type EngineId = import("./engine-catalog.js").NativeCliEngineId;');
 		expect(protocol.match(/export type CanvasEngineId = [^;]+/)?.[0]).toContain('"codex"');
-		const cli = readFileSync(new URL("../../bin/pi-web-ui.mjs", import.meta.url), "utf8");
-		expect(cli).toContain("env.PI_WEB_ENGINE = engine");
-		expect(cli.match(/\["pi", "dsh", "claude", "codex", "durable"\]\.includes/g)).toHaveLength(2);
+		const cli = readFileSync(new URL("../../bin/keel.mjs", import.meta.url), "utf8");
+		expect(cli).toContain("env.KEEL_ENGINE = engine");
+		expect(cli.match(/\["pi", "claude", "codex", "agy", "durable"\]\.includes/g)).toHaveLength(2);
 	});
 });

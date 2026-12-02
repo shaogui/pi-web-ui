@@ -236,14 +236,14 @@ export default function (pi: ExtensionAPI): void {
 				}
 			} catch {}
 
-			const dataDir = process.env.PI_WEB_DATA_DIR ? resolve(process.env.PI_WEB_DATA_DIR) : join(cwd, ".pi-web");
+			const dataDir = process.env.KEEL_DATA_DIR ? resolve(process.env.KEEL_DATA_DIR) : join(cwd, ".pi-web");
 			const env = {
 				...process.env,
 				PORT: String(port),
-				PI_WEB_PORT: String(port),
-				PI_WEB_CWD: cwd,
-				...(hostSdkDir ? { PI_WEB_SDK_DIR: hostSdkDir } : {}),
-				PI_WEB_DATA_DIR: dataDir,
+				KEEL_PORT: String(port),
+				KEEL_CWD: cwd,
+				...(hostSdkDir ? { KEEL_SDK_DIR: hostSdkDir } : {}),
+				KEEL_DATA_DIR: dataDir,
 			};
 			const hookPath = join(PKG_ROOT, "dist", "server", "resolve-global-sdk.js");
 			const nodeArgs = buildNodeArgs(SERVER_ENTRY, hookPath);

@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CoreUiBridges, createCoreUiBridge } from "../../server/core-ui-bridge-adapter.js";
+import { WebUIContext } from "../../server/webui-context.js";
+import type { ServerMessage } from "../../packages/keel/src/protocol.js";
 import { UiDialogTable } from "../../packages/keel/src/domains/ui-bridge/dialogs.js";
 import { UiOverlayTable } from "../../packages/keel/src/domains/ui-bridge/overlays.js";
 
@@ -121,5 +123,62 @@ describe("宿主 UI 桥适配器（core-ui-bridge-adapter）", () => {
 		bridges.forget("client-1");
 		expect(bridges.size()).toBe(1);
 		expect(bridges.portOf("client-1", tables())).not.toBe(first);
+	});
+
+	it("issue #1035：WebUIContext 接通 activeConversationId 后，uiContextFor.setStatus/setWidget 正常下发并支持切换刷新、重连同步与销毁清理", () => {
+		let active: string | null = "conv-1";
+		const alive = new Set(["conv-1", "conv-2"]);
+		const frames: ServerMessage[] = [];
+		const webUi = new WebUIContext((msg) => frames.push(msg), {
+			activeConversationId: () => active,
+			isConversationAlive: (id) => alive.has(id),
+		});
+		const bridges = new CoreUiBridges({ agentDir: tempDir() });
+		let disposed = false;
+		const port = bridges.portOf("client-1", webUi, () => {
+			disposed = true;
+		});
+
+		const extUi1 = port.uiContextFor?.("conv-1") as {
+			setStatus: (key: string, text: string | undefined) => void;
+			setWidget: (key: string, content: string[]) => void;
+		};
+		extUi1.setStatus("test-ext", "hello");
+		extUi1.setWidget("panel", ["line-1"]);
+
+		expect(frames.filter((m) => m.type === "statuses").at(-1)).toEqual({
+			type: "statuses",
+			statuses: [{ key: "test-ext", text: "hello" }],
+		});
+		expect(frames.filter((m) => m.type === "widgets").at(-1)).toEqual({
+			type: "widgets",
+			widgets: [{ key: "panel", lines: ["line-1"] }],
+		});
+
+		// 切换到没有 status/widget 的对话：refresh() 推空数组清空前端面板
+		active = "conv-2";
+		port.refresh?.();
+		expect(frames.filter((m) => m.type === "statuses").at(-1)).toEqual({ type: "statuses", statuses: [] });
+		expect(frames.filter((m) => m.type === "widgets").at(-1)).toEqual({ type: "widgets", widgets: [] });
+
+		// 切回 conv-1 并模拟重连 syncCurrent()
+		active = "conv-1";
+		port.refresh?.();
+		const countBeforeSync = frames.length;
+		port.syncCurrent?.();
+		const synced = frames.slice(countBeforeSync);
+		expect(synced.find((m) => m.type === "statuses")).toEqual({
+			type: "statuses",
+			statuses: [{ key: "test-ext", text: "hello" }],
+		});
+		expect(synced.find((m) => m.type === "widgets")).toEqual({
+			type: "widgets",
+			widgets: [{ key: "panel", lines: ["line-1"] }],
+		});
+
+		// dispose() 清理桥梁缓存并回调宿主清理
+		port.dispose?.();
+		expect(disposed).toBe(true);
+		expect(bridges.size()).toBe(0);
 	});
 });

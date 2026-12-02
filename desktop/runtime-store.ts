@@ -14,7 +14,16 @@
  * 不 import electron，纯 fs + 纯函数，可直接单测（tests/unit/desktop-runtime-store.test.ts）。
  */
 
-import { existsSync, createReadStream, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import {
+	createReadStream,
+	createWriteStream,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	readdirSync,
+	rmSync,
+	statSync,
+} from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -319,32 +328,33 @@ export async function extractRuntimeArchive(options: {
 	// 不抛：tar 的 filter 里 throw 会把管线挂住。这里只拒绝该条目并记账，
 	// 管线跑完再整包判死（目标目录本来就是新建的，删掉不留半成品）。
 	const violations: string[] = [];
+	const tmpTar = `${targetDir}.tmp-${process.pid}.tar`;
 	try {
-		await pipeline(
-			createReadStream(archivePath),
-			createZstdDecompress(),
-			tar.x({
-				cwd: targetDir,
-				filter: (entryPath, entry) => {
-					const pathVerdict = checkArchiveEntryPath(entryPath);
-					if (!pathVerdict.ok) {
-						violations.push(pathVerdict.reason);
-						return false;
-					}
-					const entryType = (entry as { type?: string }).type;
-					const typeVerdict = checkArchiveEntryType(entryType, entryPath);
-					if (!typeVerdict.ok) {
-						violations.push(typeVerdict.reason);
-						return false;
-					}
-					if (entryType === "File") files += 1;
-					return true;
-				},
-			}),
-		);
+		await pipeline(createReadStream(archivePath), createZstdDecompress(), createWriteStream(tmpTar));
+		await tar.x({
+			file: tmpTar,
+			cwd: targetDir,
+			filter: (entryPath, entry) => {
+				const pathVerdict = checkArchiveEntryPath(entryPath);
+				if (!pathVerdict.ok) {
+					violations.push(pathVerdict.reason);
+					return false;
+				}
+				const entryType = (entry as { type?: string }).type;
+				const typeVerdict = checkArchiveEntryType(entryType, entryPath);
+				if (!typeVerdict.ok) {
+					violations.push(typeVerdict.reason);
+					return false;
+				}
+				if (entryType === "File") files += 1;
+				return true;
+			},
+		});
 	} catch (error) {
 		rmSync(targetDir, { recursive: true, force: true });
 		return { ok: false, code: "corrupt", reason: (error as Error).message };
+	} finally {
+		rmSync(tmpTar, { force: true });
 	}
 	if (violations.length > 0) {
 		rmSync(targetDir, { recursive: true, force: true });

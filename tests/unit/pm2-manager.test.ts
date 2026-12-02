@@ -52,9 +52,9 @@ describe("pm2-manager pm2 入口候选与 jlist", () => {
 	it("环境变量优先，其次 node 前缀布局，且去重", () => {
 		const list = pm2EntryCandidates({
 			execPath: "/usr/local/bin/node",
-			env: { PI_WEB_PM2: "/opt/pm2/bin/pm2" },
+			env: { KEEL_PM2: "/opt/pm2/bin/pm2" },
 		});
-		expect(list[0]).toEqual({ bin: "/opt/pm2/bin/pm2", source: "env:PI_WEB_PM2" });
+		expect(list[0]).toEqual({ bin: "/opt/pm2/bin/pm2", source: "env:KEEL_PM2" });
 		expect(list.some((c) => c.bin === join("/usr/local/bin", "node_modules", "pm2", "bin", "pm2"))).toBe(true);
 		const bins = list.map((c) => c.bin);
 		expect(new Set(bins).size).toBe(bins.length);

@@ -27,7 +27,7 @@
 - 下载校验固定 SHA-256；取消与插件停用传播至网关请求和 Worker。运行时通过宿主资产流水线安装。
 - 画布会话使用独立随机令牌，最多 16 份，闲置 10 分钟失效；每会话最多 8 个 WebSocket、32 个并发请求，单次上传 6 MiB、响应 16 MiB；每会话累计上传 32 MiB、请求正文和 Socket 发送累计 64 MiB，队列与等待时间有上限。
 - iframe 保持 `allow-scripts allow-downloads`，不授予同源权限；CSP 禁止直接网络连接。浏览器内缓存仅保留在内存，持久保存通过宿主执行。
-- `PI_WEB_OFFICE_IDLE_TIMEOUT_MS` 调整休眠时间，最小 60 秒。
+- `KEEL_OFFICE_IDLE_TIMEOUT_MS` 调整休眠时间，最小 60 秒。
 
 ## 开发验证
 

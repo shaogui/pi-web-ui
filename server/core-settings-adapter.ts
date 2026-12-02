@@ -35,10 +35,14 @@ import {
 import {
 	BUILTIN_SOUL,
 	buildToolsSchemaText,
+	renderPromptTemplate,
 	resolveSectionTexts,
 	type PromptComposerInputs,
 	type ToolSchemaEntry,
 } from "./prompt-composer.js";
+import { getBotExecution } from "./device-center/bot-execution.js";
+import { getBotChatCapability } from "./device-center/bot-chat.js";
+import { composeBotSystemPrompt, resolveBotPromptSections } from "./device-center/bot-prompt.js";
 import { renderMainCompose } from "./prompt-assembler.js";
 import { formatCompactSignature } from "./tool-signature.js";
 import { readPromptBase } from "./prompt-base-store.js";
@@ -77,7 +81,7 @@ const EMPTY_MCP: McpServerInventory = { servers: [], globalPath: "", projectPath
 export function createCoreSettingsAdapter(
 	options: CoreSettingsAdapterOptions,
 ): SettingsFramePort & PromptRenderCapable {
-	const { service, stateStore, clientId } = createCoreSettingsService(options);
+	const { service, host, approvalRules, stateStore, clientId } = createCoreSettingsService(options);
 	/**
 	 * 会话开好了吗？设置帧里的 `visionModels`（读 `host.getSession().modelRuntime`）、
 	 * `effectiveSystemPrompt` / `toolsSchema` 都从当前对话的会话现算：没有会话时它们只能是空值。
@@ -116,6 +120,10 @@ export function createCoreSettingsAdapter(
 		saveApprovalRules: (rules) => service.saveApprovalRules(rules),
 		deleteApprovalRule: (id) => service.deleteApprovalRule(id),
 		resetBuiltinApprovalRule: (id) => service.resetBuiltinApprovalRule(id),
+		approvalRules: () => approvalRules.list(),
+
+		applySessionOverrides: (session) => host.applySessionOverrides?.(session),
+		applyCompactionOverrides: (session) => host.applyCompactionOverrides(session),
 
 		saveTemplate: (template) => service.saveTemplate(template),
 		deleteTemplate: (name) => service.deleteTemplate(name),
@@ -148,6 +156,8 @@ export function createCoreSettingsAdapter(
 /** 构造宿主设置叶子：模板 / 审批规则库按老树同一路径落在 `stateStore.dataDir` 下。 */
 export function createCoreSettingsService(options: CoreSettingsAdapterOptions): {
 	service: SettingsService;
+	host: ReturnType<typeof createCoreSettingsHost>;
+	approvalRules: ApprovalRulesStore;
 	stateStore: ClientStateStore;
 	clientId: string;
 } {
@@ -155,8 +165,9 @@ export function createCoreSettingsService(options: CoreSettingsAdapterOptions): 
 		options.templates ?? new SubagentTemplatesStore(join(options.stateStore.dataDir, "subagent-templates.json"));
 	const approvalRules =
 		options.approvalRules ?? new ApprovalRulesStore(join(options.stateStore.dataDir, "approval-rules.json"));
-	const service = new SettingsService(createCoreSettingsHost(options), templates, approvalRules);
-	return { service, stateStore: options.stateStore, clientId: options.clientId };
+	const host = createCoreSettingsHost(options);
+	const service = new SettingsService(host, templates, approvalRules);
+	return { service, host, approvalRules, stateStore: options.stateStore, clientId: options.clientId };
 }
 
 function computePromptSnapshot(
@@ -167,6 +178,10 @@ function computePromptSnapshot(
 		cwd?: string;
 		/** 内核算好的目录口径（常驻基线 + 按需目录）；缺省 = 按设置现算（设置帧预览走这条）。 */
 		tools?: LazyCatalogInput;
+		/** Bot 禁用全局系统提示词时，只保留工具 / 技能 / 工作目录等必要环境段。 */
+		skipGlobalPrompt?: boolean;
+		/** Bot 技能白名单：存在时仅保留白名单内的技能。 */
+		allowedSkills?: readonly string[];
 	},
 ): {
 	full: string;
@@ -237,12 +252,16 @@ function computePromptSnapshot(
 			}
 		}
 
-		const rawSkills =
+		const rawSkillsAll =
 			loader?.getSkills?.()?.skills?.map((s: any) => ({
 				name: s.name,
 				description: s.description ?? "",
 				filePath: s.filePath ?? "",
 			})) ?? [];
+		const allowedSkillSet = target?.allowedSkills ? new Set(target.allowedSkills) : undefined;
+		const rawSkills = allowedSkillSet
+			? rawSkillsAll.filter((s: { name: string }) => allowedSkillSet.has(s.name))
+			: rawSkillsAll;
 		const showSkills = presetShowsSkillCatalog(preset);
 		const effectiveSkills = showSkills
 			? fillSkillContents(rawSkills, settings.skillsFullText, {
@@ -273,16 +292,18 @@ function computePromptSnapshot(
 		};
 
 		const texts = resolveSectionTexts(inputs);
-		const rendered = renderMainCompose(inputs, {
-			promptTemplate: settings.promptTemplate,
-			promptOverrides: settings.promptOverrides,
-			promptDisabled: settings.promptDisabled ?? [],
-			preset,
-			disabledToolCount: effectiveDisabledAgentTools(settings).length,
-			isLazy: lazyOn,
-			hasSkills: effectiveSkills.length > 0,
-			hasSkillsFullText: (settings.skillsFullText?.length ?? 0) > 0,
-		});
+		const rendered = target?.skipGlobalPrompt
+			? renderPromptTemplate("{{tools}}\n\n{{skills}}\n\n{{cwd}}", texts, undefined)
+			: renderMainCompose(inputs, {
+					promptTemplate: settings.promptTemplate,
+					promptOverrides: settings.promptOverrides,
+					promptDisabled: settings.promptDisabled ?? [],
+					preset,
+					disabledToolCount: effectiveDisabledAgentTools(settings).length,
+					isLazy: lazyOn,
+					hasSkills: effectiveSkills.length > 0,
+					hasSkillsFullText: (settings.skillsFullText?.length ?? 0) > 0,
+				});
 
 		const constraints = buildPlatformConstraints({
 			remoteCwd: isRemoteWorkspaceUri(realCwd) ? realCwd : undefined,
@@ -305,9 +326,35 @@ function computePromptSnapshot(
  */
 function renderTurnPrompt(options: CoreSettingsAdapterOptions, input: PromptRenderInput): string | undefined {
 	const settings = options.stateStore.getSettings(options.clientId);
-	if (!lazyEffectiveOf(settings)) return undefined;
+	const botExecution = getBotExecution(input.clientId) ?? (input.botId ? getBotChatCapability(input.botId) : undefined);
+	if (!botExecution && !lazyEffectiveOf(settings)) return undefined;
 	const session = sessionOfConversation(options, input.conversationId);
 	if (!session) return undefined;
+	if (botExecution) {
+		const selectedSections = resolveBotPromptSections(botExecution.bot);
+		const snapshot = computePromptSnapshot(options, session, {
+			cwd: input.cwd,
+			tools: input.tools,
+			allowedSkills: botExecution.bot.skills,
+		});
+		const realCwd = restoreWorkspaceUriFromSessionDir(input.cwd);
+		const constraints = buildPlatformConstraints({
+			remoteCwd: isRemoteWorkspaceUri(realCwd) ? realCwd : undefined,
+			planMode: false,
+			delegateMode: false,
+			planPrompt: { mode: settings.planModePromptMode, custom: settings.planModePrompt },
+		});
+		const result = composeBotSystemPrompt({
+			sectionTexts: snapshot.texts,
+			promptOverrides: settings.promptOverrides,
+			botSystemPrompt: botExecution.bot.systemPrompt,
+			executionInstructions: botExecution.instructions,
+			memoryBlock: botExecution.memoryBlock,
+			constraints,
+			selectedSections,
+		});
+		return result.full || undefined;
+	}
 	const snapshot = computePromptSnapshot(options, session, { cwd: input.cwd, tools: input.tools });
 	return snapshot.full.trim() === "" ? undefined : snapshot.full;
 }
@@ -328,19 +375,31 @@ function sessionOfConversation(options: CoreSettingsAdapterOptions, conversation
  * 把 `CoreSettingsSinks` 收窄成「只认注入值」的 `SettingsHost`：设置叶子（`SettingsService`）
  * 不认识新树的会话实体，只拿到这里如实投影出来的成员。
  */
-export function createCoreSettingsHost(options: CoreSettingsAdapterOptions): SettingsHost {
-	const applyRetry = (): void => {
+export function createCoreSettingsHost(options: CoreSettingsAdapterOptions): SettingsHost & {
+	applyCompactionOverrides: (targetSession?: unknown) => void;
+	applySessionOverrides: (targetSession?: unknown) => void;
+} {
+	const resolveTargetSession = (targetSession?: unknown): any => {
+		if (targetSession !== undefined) return targetSession;
 		try {
-			const sess = options.getSession() as any;
+			return options.getSession();
+		} catch {
+			return undefined;
+		}
+	};
+
+	const applyRetry = (targetSession?: unknown): void => {
+		try {
+			const sess = resolveTargetSession(targetSession);
 			const settings = options.stateStore.getSettings(options.clientId);
 			const n = normalizeRetryMaxAttempts(settings.retryMaxAttempts);
 			sess?.settingsManager?.applyOverrides?.({ retry: { maxRetries: n } });
 		} catch {}
 	};
 
-	const applyQueue = (): void => {
+	const applyQueue = (targetSession?: unknown): void => {
 		try {
-			const sess = options.getSession() as any;
+			const sess = resolveTargetSession(targetSession);
 			if (sess) {
 				const settings = options.stateStore.getSettings(options.clientId);
 				applyQueueModesToSession(sess, settings);
@@ -348,9 +407,9 @@ export function createCoreSettingsHost(options: CoreSettingsAdapterOptions): Set
 		} catch {}
 	};
 
-	const applyCompaction = (): void => {
+	const applyCompaction = (targetSession?: unknown): void => {
 		try {
-			const sess = options.getSession() as any;
+			const sess = resolveTargetSession(targetSession);
 			if (sess) {
 				const s = options.stateStore.getSettings(options.clientId);
 				let reserve = DEFAULT_COMPACTION_RESERVE_TOKENS;
@@ -372,9 +431,9 @@ export function createCoreSettingsHost(options: CoreSettingsAdapterOptions): Set
 		} catch {}
 	};
 
-	const applyCodemode = (): void => {
+	const applyCodemode = (targetSession?: unknown): void => {
 		try {
-			const sess = options.getSession() as any;
+			const sess = resolveTargetSession(targetSession);
 			if (sess) {
 				const s = options.stateStore.getSettings(options.clientId);
 				const mode = s.codemodeMode ?? "on";
@@ -430,12 +489,12 @@ export function createCoreSettingsHost(options: CoreSettingsAdapterOptions): Set
 		} catch {}
 	};
 
-	const applySessionOverrides = (): void => {
-		applyQueue();
-		applyRetry();
-		applyCompaction();
-		applyCodemode();
-		applyToolGating();
+	const applySessionOverrides = (targetSession?: unknown): void => {
+		applyQueue(targetSession);
+		applyRetry(targetSession);
+		applyCompaction(targetSession);
+		applyCodemode(targetSession);
+		if (targetSession === undefined) applyToolGating();
 	};
 
 	return {

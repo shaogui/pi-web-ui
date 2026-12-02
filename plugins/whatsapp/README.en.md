@@ -26,7 +26,7 @@ Sessions isolate accounts by channel origin. It uses the real `conversationId` a
 
 Enable WhatsApp Business on the Meta developer platform and configure the Phone Number ID plus an Access Token with the `whatsapp_business_messaging` permission. Test, save and start the bot in the plugin panel. The token lives in host secrets, and file access is governed by host fs permissions.
 
-The plugin's inbound entrypoint is `POST /plugins-api/whatsapp/inbox` (deployments behind a reverse-proxy subpath need the host prefix), accepting the Meta webhook `entry[].changes[].value.messages[]` JSON. The entrypoint is authenticated by the host `PI_WEB_TOKEN`; it returns 503 while the bot is disabled. Run a trusted webhook relay that verifies the Meta signature and then forwards the JSON with host auth attached. This plugin has no public direct-webhook GET challenge and no Meta signature verification, so an unauthenticated public callback cannot be treated as trusted input.
+The plugin's inbound entrypoint is `POST /plugins-api/whatsapp/inbox` (deployments behind a reverse-proxy subpath need the host prefix), accepting the Meta webhook `entry[].changes[].value.messages[]` JSON. The entrypoint is authenticated by the host `KEEL_TOKEN`; it returns 503 while the bot is disabled. Run a trusted webhook relay that verifies the Meta signature and then forwards the JSON with host auth attached. This plugin has no public direct-webhook GET challenge and no Meta signature verification, so an unauthenticated public callback cannot be treated as trusted input.
 
 ## Capability Boundaries
 

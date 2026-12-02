@@ -485,7 +485,7 @@ async function getVerifiedSession(
 	if (
 		session.targetBotId !== params.targetBotId ||
 		session.targetBotRevision !== params.targetBotRevision ||
-		resolve(session.repoRoot) !== resolve(params.repoRoot)
+		(await canonicalPath(session.repoRoot)) !== (await canonicalPath(params.repoRoot))
 	) {
 		throw new Error("Integration session Bot identity, revision or workspace mismatch");
 	}

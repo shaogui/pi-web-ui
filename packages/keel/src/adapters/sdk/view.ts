@@ -36,12 +36,9 @@ export function projectSessionMessages(session: TurnCapableSession | undefined):
 
 export function projectStreamingMessage(session: TurnCapableSession | undefined): UiMessage | null {
 	if (!session?.isStreaming) return null;
-	const streaming = (session as any)?.agent?.state?.streamingMessage;
-	if (streaming) return serializeStreamingMessage(streaming as AgentMessage);
-	const raw = session?.messages ?? [];
-	const last = raw[raw.length - 1];
-	if (!last || (last as any).role !== "assistant") return null;
-	return serializeStreamingMessage(last as AgentMessage);
+	const streaming = (session as { agent?: { state?: { streamingMessage?: AgentMessage } } })?.agent?.state
+		?.streamingMessage;
+	return streaming ? serializeStreamingMessage(streaming) : null;
 }
 
 /**
@@ -78,6 +75,8 @@ export function conversationViewFromSession(
 		tools: [...(tools ?? activeToolNamesOf(session))],
 		steering: conv.queues.texts("steer"),
 		followUp: conv.queues.texts("followUp"),
+		// 压缩门态（#1042）：`compaction_start/end` 写它，横幅只读它。
+		compaction: conv.compaction,
 	};
 }
 

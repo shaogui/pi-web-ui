@@ -6,7 +6,7 @@ import type { WorkspacePort } from "../../contracts/files.js";
 import type { WorkspaceHostPort, WorkspaceTarget } from "../../contracts/workspace.js";
 import type { Conversation, ConversationRegistry } from "../../kernel/conversation/index.js";
 import { isRemoteWorkspaceUri } from "../../remote-workspace.js";
-import { rebindSession, type RebindFrames, type RebindSessions } from "./rebind.js";
+import { displacePrevious, rebindSession, type RebindFrames, type RebindSessions } from "./rebind.js";
 
 /** 额外根的读写口（宿主设置存储的窄面）；缺省 = 只活在内存里。 */
 export interface WorkspaceRootsStore {
@@ -128,11 +128,24 @@ export function createWorkspaceSwitcher(options: WorkspaceSwitcherOptions): Work
 		try {
 			// 扫盘是宿主的活，抛错就当「不知道最近的哪一份」：宁肯新建，也不拿半熟路径去重绑。
 			const recent = await resumeTarget(target).catch(() => undefined);
-			await rebindSession(rebindCtx, {
-				cwd: target.cwd,
-				...(target.sessionCwd ? { sessionCwd: target.sessionCwd } : {}),
-				...(recent ? { sessionFile: recent } : {}),
-			});
+			const existing = recent ? options.registry.bySessionFile(recent) : undefined;
+			if (existing) {
+				// 该转录已在本客户端打开：直接复用，避免新建第二条对话把原对话的 sessionFile 抢走。
+				const previous = options.registry.activeConv();
+				if (previous && previous.id !== existing.id) displacePrevious(rebindCtx, previous);
+				options.registry.activate(existing.id);
+				options.onActivated?.(existing.id);
+				options.frames.flush(true);
+				options.frames.pushConversations?.();
+				void options.frames.pushSessions?.();
+				void options.frames.pushProjects?.();
+			} else {
+				await rebindSession(rebindCtx, {
+					cwd: target.cwd,
+					...(target.sessionCwd ? { sessionCwd: target.sessionCwd } : {}),
+					...(recent ? { sessionFile: recent } : {}),
+				});
+			}
 		} catch (error) {
 			options.setWorkspace(previousCwd, previousRoots);
 			// 重绑自己发过一帧（带的是新 cwd）：回滚状态之后要再把客户端拨回旧工作区。

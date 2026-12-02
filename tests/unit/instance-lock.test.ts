@@ -63,8 +63,8 @@ describe("acquireKernelLock", () => {
 		expect(readKernelLock(dataDir)?.pid).toBe(666);
 	});
 
-	it("PI_WEB_ALLOW_MULTI_INSTANCE=1 → disabled，不写锁", () => {
-		const result = acquireKernelLock({ dataDir, pid: 777, env: { PI_WEB_ALLOW_MULTI_INSTANCE: "1" } });
+	it("KEEL_ALLOW_MULTI_INSTANCE=1 → disabled，不写锁", () => {
+		const result = acquireKernelLock({ dataDir, pid: 777, env: { KEEL_ALLOW_MULTI_INSTANCE: "1" } });
 		expect(result.state).toBe("disabled");
 		expect(existsSync(kernelLockPath(dataDir))).toBe(false);
 	});
@@ -97,7 +97,7 @@ describe("formatLockDenied", () => {
 		expect(text).toContain("4321");
 		expect(text).toContain("8787");
 		expect(text).toContain("--data-dir");
-		expect(text).toContain("PI_WEB_ALLOW_MULTI_INSTANCE=1");
+		expect(text).toContain("KEEL_ALLOW_MULTI_INSTANCE=1");
 	});
 
 	it("拿不到持有者时也不崩", () => {

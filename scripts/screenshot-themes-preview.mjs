@@ -28,10 +28,10 @@ async function main() {
 
 	const env = {
 		...process.env,
-		PI_WEB_PORT: String(PORT),
-		PI_WEB_HOST: "127.0.0.1",
-		PI_WEB_CWD: REPO,
-		PI_WEB_DATA_DIR: DATA_DIR,
+		KEEL_PORT: String(PORT),
+		KEEL_HOST: "127.0.0.1",
+		KEEL_CWD: REPO,
+		KEEL_DATA_DIR: DATA_DIR,
 	};
 
 	const srv = spawn(process.execPath, [join(REPO, "dist", "server", "index.js")], {

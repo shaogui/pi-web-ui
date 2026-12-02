@@ -3,11 +3,11 @@ import { existsSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { publishFileExclusiveSync } from "./atomic-file.js";
 import { shellQuotePosix, type RemoteSshService } from "./remote-ssh-service.js";
-import { homedir } from "node:os";
 import { join, resolve, posix } from "node:path";
+import { resolveDefaultDataDir } from "../shared/data-dir.js";
 
 export function resolveDataDir(): string {
-	return resolve(process.env.PI_WEB_DATA_DIR ?? join(homedir(), ".pi-web"));
+	return resolveDefaultDataDir();
 }
 
 export function uploadsRoot(dataDir = resolveDataDir()): string {
@@ -15,7 +15,7 @@ export function uploadsRoot(dataDir = resolveDataDir()): string {
 }
 
 export function uploadRetentionDays(): number {
-	const v = Number(process.env.PI_WEB_UPLOAD_RETENTION_DAYS);
+	const v = Number(process.env.KEEL_UPLOAD_RETENTION_DAYS);
 	return Number.isFinite(v) && v >= 0 ? v : 14;
 }
 

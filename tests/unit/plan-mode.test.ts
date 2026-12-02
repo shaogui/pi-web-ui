@@ -139,7 +139,7 @@ describe("bashCommandIsReadOnly", () => {
 
 describe("planModeDenial", () => {
 	it("放行只读工具", () => {
-		for (const t of ["read", "grep", "ls", "plan_update", "present_files", "scm", "conversation_read", "skill"]) {
+		for (const t of ["read", "grep", "ls", "plan_update", "present_files", "scm", "skill"]) {
 			expect(planModeDenial(t, {}), t).toBeUndefined();
 		}
 	});

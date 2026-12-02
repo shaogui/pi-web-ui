@@ -16,6 +16,11 @@ export const LOCAL_MODELS = {
 	small: "Xenova/whisper-small",
 };
 
+export const STT_ENGINE_IDS = {
+	local: "voice-input-local",
+	remote: "voice-input-remote",
+};
+
 export function resolveLocalModel(size) {
 	const s = typeof size === "string" ? size.trim().toLowerCase() : "";
 	return Object.prototype.hasOwnProperty.call(LOCAL_MODELS, s) ? LOCAL_MODELS[s] : null;
@@ -304,8 +309,8 @@ export default {
 				return {};
 			}
 		};
-		const localReady = () => {
-			const id = wantedModelId();
+		const localReady = (modelId = wantedModelId()) => {
+			const id = modelId;
 			if (installedModels()[id]) return true;
 			if (hasCachedModelOnDisk(cacheDir, id)) {
 				const prev = installedModels();
@@ -316,6 +321,24 @@ export default {
 				return true;
 			}
 			return false;
+		};
+		const localModelReady = (modelId) => localReady(modelId) || Boolean(local.pipe && local.loadedModel === modelId);
+		const requestedLocalModel = (model) => {
+			const selected = str(model);
+			if (!selected) return wantedModelId();
+			const resolved = resolveLocalModel(selected);
+			if (resolved) return resolved;
+			if (Object.values(LOCAL_MODELS).includes(selected)) return selected;
+			const err = new Error(`未知的本地 Whisper 模型：${selected}；可选 tiny / base / small`);
+			err.statusCode = 400;
+			throw err;
+		};
+		const localInstallRequired = (modelId) => {
+			const err = new Error(
+				`本地 Whisper 尚未安装（${modelId}）：请先到「设置 → 界面插件 → 语音输入」安装本地语音运行时与模型`,
+			);
+			err.statusCode = 501;
+			return err;
 		};
 
 		const localStatus = () => ({
@@ -393,22 +416,38 @@ export default {
 			return createRequire(join(dir, "index.mjs")).resolve(TRANSFORMERS_PKG);
 		}
 
-		async function importTransformers() {
-			const ok = await host.ensureDeps?.([TRANSFORMERS_SPEC], {
-				onProgress: (m) => {
-					local.phase = str(m) || "正在安装本地语音运行时…";
-				},
-			});
-			if (!ok) throw new Error("本地语音运行时安装失败（npm install 没跑通，请检查网络后重试）");
+		async function importTransformers(allowInstall = true, modelId = wantedModelId()) {
+			if (allowInstall) {
+				const ok = await host.ensureDeps?.([TRANSFORMERS_SPEC], {
+					onProgress: (m) => {
+						local.phase = str(m) || "正在安装本地语音运行时…";
+					},
+				});
+				if (!ok) throw new Error("本地语音运行时安装失败（npm install 没跑通，请检查网络后重试）");
+			}
 			let entry;
 			try {
 				entry = transformersEntry();
 			} catch {
+				if (!allowInstall) throw localInstallRequired(modelId);
 				throw new Error("本地语音运行时装上了但解析不到入口（node_modules 可能损坏，删了重装）");
 			}
-			ensureSharpStub(entry);
-			const mod = await import(pathToFileURL(entry).href);
-			if (!mod || !mod.pipeline) throw new Error("本地语音运行时加载失败（依赖装上了但 import 不到）");
+			let mod;
+			try {
+				ensureSharpStub(entry);
+				mod = await import(pathToFileURL(entry).href);
+			} catch (err) {
+				if (!allowInstall) {
+					const installError = localInstallRequired(modelId);
+					installError.cause = err;
+					throw installError;
+				}
+				throw err;
+			}
+			if (!mod || !mod.pipeline) {
+				if (!allowInstall) throw localInstallRequired(modelId);
+				throw new Error("本地语音运行时加载失败（依赖装上了但 import 不到）");
+			}
 			mod.env.cacheDir = cacheDir;
 			applyHfEndpoint(mod.env, hfEndpointHost(cfg.hfEndpoint));
 			return mod;
@@ -478,21 +517,41 @@ export default {
 			}
 		}
 
-		async function getPipe(modelId) {
+		async function getPipe(modelId, options = {}) {
+			options.signal?.throwIfAborted();
 			if (local.pipe && local.loadedModel === modelId) return local.pipe;
-			const tf = await importTransformers();
+			const tf = await importTransformers(options.allowInstall !== false, modelId);
+			options.signal?.throwIfAborted();
 			try {
 				if (local.pipe) {
 					await local.pipe.model?.dispose?.();
 				}
 			} catch {}
-			local.pipe = await tf.pipeline("automatic-speech-recognition", modelId);
+			local.pipe = null;
+			local.loadedModel = "";
+			try {
+				local.pipe = await tf.pipeline("automatic-speech-recognition", modelId, {
+					local_files_only: options.allowInstall === false,
+				});
+			} catch (err) {
+				if (options.signal?.aborted) throw options.signal.reason;
+				if (options.allowInstall === false) {
+					const installError = localInstallRequired(modelId);
+					installError.cause = err;
+					throw installError;
+				}
+				throw err;
+			}
 			local.loadedModel = modelId;
+			options.signal?.throwIfAborted();
 			return local.pipe;
 		}
 
-		async function transcribeLocal(audio, lang) {
-			const modelId = wantedModelId();
+		async function transcribeLocal(audio, lang, options = {}) {
+			const signal = options.signal;
+			signal?.throwIfAborted();
+			const modelId = options.modelId || wantedModelId();
+			if (options.allowInstall === false && !localModelReady(modelId)) throw localInstallRequired(modelId);
 			let samples;
 			try {
 				samples = decodeWav16k(audio);
@@ -506,8 +565,11 @@ export default {
 				e.statusCode = 400;
 				throw e;
 			}
-			const capped = samples.length > 16000 * 480 ? samples.slice(0, 16000 * 480) : samples;
-			const pipe = await getPipe(modelId);
+			const truncated = samples.length > 16000 * 480;
+			const capped = truncated ? samples.slice(0, 16000 * 480) : samples;
+			if (truncated) options.onTruncated?.();
+			const pipe = await getPipe(modelId, options);
+			signal?.throwIfAborted();
 			const fullLang = whisperFullLang(lang);
 			const initialPrompt = resolveInitialPrompt(lang, cfg);
 			const generateKwargs = {};
@@ -523,6 +585,7 @@ export default {
 				chunk_length_s: 30,
 				stride_length_s: 5,
 			});
+			signal?.throwIfAborted();
 			const text = str(out?.text);
 			if (!text) {
 				const e = new Error("本地转写返回空（可能全是静音），请靠近麦克风再说一次");
@@ -532,7 +595,7 @@ export default {
 			return text;
 		}
 
-		async function transcribeRemote(audio, mime, lang) {
+		async function transcribeRemote(audio, mime, lang, options = {}) {
 			const baseUrl = str(cfg.transcribeUrl);
 			const apiKey = str(cfg.transcribeKey);
 			if (!baseUrl || !apiKey) {
@@ -558,23 +621,32 @@ export default {
 			const wl = whisperLang(lang);
 			const form = new FormData();
 			form.set("file", new Blob([audio], { type: mime }), `voice.${ext}`);
-			form.set("model", str(cfg.transcribeModel) || "whisper-1");
+			form.set("model", str(options.model) || str(cfg.transcribeModel) || "whisper-1");
 			if (wl) form.set("language", wl);
 			const prompt = resolveInitialPrompt(lang, cfg);
 			if (prompt) form.set("prompt", prompt);
 			const ctrl = new AbortController();
-			const timer = setTimeout(() => ctrl.abort(), REMOTE_TRANSCRIBE_TIMEOUT_MS);
+			const timer = setTimeout(
+				() => ctrl.abort(new Error("转写超时（120s），请分段录制")),
+				REMOTE_TRANSCRIBE_TIMEOUT_MS,
+			);
+			const externalSignal = options.signal;
+			if (externalSignal?.aborted) ctrl.abort(externalSignal.reason);
+			const fetchSignal = externalSignal ? AbortSignal.any([ctrl.signal, externalSignal]) : ctrl.signal;
 			let r;
 			try {
 				r = await fetch(joinUrl(baseUrl, "/audio/transcriptions"), {
 					method: "POST",
 					headers: { Authorization: `Bearer ${apiKey}` },
 					body: form,
-					signal: ctrl.signal,
+					signal: fetchSignal,
 				});
 			} catch (err) {
+				if (externalSignal?.aborted) throw externalSignal.reason ?? new Error("转写已取消");
 				const e = new Error(
-					err?.name === "AbortError" ? "转写超时（120s），请分段录制" : `转写接口 unreachable：${err.message}`,
+					ctrl.signal.aborted
+						? `转写超时（${REMOTE_TRANSCRIBE_TIMEOUT_MS / 1000}s），请分段录制`
+						: `转写接口 unreachable：${err?.message ?? String(err)}`,
 				);
 				e.statusCode = 502;
 				throw e;
@@ -590,6 +662,46 @@ export default {
 			const data = await r.json().catch(() => ({}));
 			return str(data?.text);
 		}
+
+		const offSttLocal = host.stt?.registerEngine({
+			id: STT_ENGINE_IDS.local,
+			label: "本地 Whisper",
+			labelEn: "Local Whisper",
+			listModels: () =>
+				Object.keys(LOCAL_MODELS).map((id) => ({ id, label: `Whisper ${id}`, labelEn: `Whisper ${id}` })),
+			async transcribe({ audio, lang, model, signal, allowInstall }) {
+				const modelId = requestedLocalModel(model);
+				if (audio.byteLength > MAX_LOCAL_AUDIO_BYTES) {
+					const err = new Error("音频太长（>8分钟），请分段");
+					err.statusCode = 413;
+					throw err;
+				}
+				let truncated = false;
+				const text = await transcribeLocal(audio, lang, {
+					modelId,
+					signal,
+					allowInstall,
+					onTruncated: () => {
+						truncated = true;
+					},
+				});
+				return { text, engine: STT_ENGINE_IDS.local, model: modelId, ...(truncated ? { truncated: true } : {}) };
+			},
+		});
+		const offSttRemote = host.stt?.registerEngine({
+			id: STT_ENGINE_IDS.remote,
+			label: "远端转写接口",
+			labelEn: "Remote transcription",
+			listModels: () => {
+				const model = str(cfg.transcribeModel) || "whisper-1";
+				return remoteReady() ? [{ id: model, label: model }] : [];
+			},
+			async transcribe({ audio, mime, lang, model, signal }) {
+				const selectedModel = str(model) || str(cfg.transcribeModel) || "whisper-1";
+				const text = await transcribeRemote(audio, mime, lang, { model: selectedModel, signal });
+				return { text, engine: STT_ENGINE_IDS.remote, model: selectedModel };
+			},
+		});
 
 		const offGet = safe("GET", "/settings", async (_req, res) => {
 			res.json({
@@ -844,7 +956,7 @@ export default {
 				offTranscribeTool?.();
 				offTranscribeTool = null;
 			} catch {}
-			for (const off of [offGet, offStatus, offEngine, offInstall, offUninstall, offPost]) {
+			for (const off of [offSttLocal, offSttRemote, offGet, offStatus, offEngine, offInstall, offUninstall, offPost]) {
 				try {
 					off();
 				} catch {}

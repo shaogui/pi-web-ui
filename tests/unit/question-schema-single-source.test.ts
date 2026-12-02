@@ -26,48 +26,29 @@ describe("question schema single source（结构化提问只在一处声明）",
 		expect(offenders, `请改用 server/question-params.ts 的共享 schema：\n${offenders.join("\n")}`).toEqual([]);
 	});
 
-	it("富档仍声明弹窗需要的全部字段", () => {
+	it("问题 schema 声明最简做题字段", () => {
 		const schema = richQuestionsSchema() as any;
-		expect(Object.keys(schema.items.properties)).toEqual([
-			"id",
-			"question",
-			"detail",
-			"header",
-			"options",
-			"multiSelect",
-			"dependsOn",
-			"optionsMap",
-		]);
-		expect(Object.keys(schema.items.properties.options.items.properties)).toEqual([
-			"label",
-			"description",
-			"preview",
-			"recommended",
-		]);
+		expect(Object.keys(schema.items.properties)).toEqual(["id", "question", "options", "multiSelect"]);
+		expect(Object.keys(schema.items.properties.options.items.properties)).toEqual(["label"]);
 	});
 
-	it("转发档不拒绝富字段（能力不减，只是不再重复说明）", () => {
-		const rich = [
+	it("转发档与弹窗档字段一致", () => {
+		const questions = [
 			{
 				id: "pick",
 				question: "Which one?",
-				detail: "context",
-				header: "Header",
 				multiSelect: true,
-				options: [{ label: "A", description: "fast", preview: "code", recommended: true }, { label: "B" }],
-				dependsOn: { questionId: "prior", value: ["x"] },
-				optionsMap: { x: [{ label: "B" }, { label: "C" }] },
+				options: [{ label: "A" }, { label: "B" }],
 			},
 		];
-		expect(Value.Errors(relayQuestionsSchema("relay"), rich)).toEqual([]);
+		expect(Value.Errors(relayQuestionsSchema("relay"), questions)).toEqual([]);
 	});
 
-	it("communicate 把富字段原样转交给宿主", async () => {
+	it("communicate 把问题原样转交给宿主", async () => {
 		const question = {
 			id: "pick",
 			question: "Which one?",
-			options: [{ label: "A", preview: "code", recommended: true }, { label: "B" }],
-			optionsMap: { x: [{ label: "C" }, { label: "D" }] },
+			options: [{ label: "A" }, { label: "B" }],
 		};
 		const host = { communicate: vi.fn(async () => ({ ok: true })) };
 		const tool = makeCommunicateTool(host as any) as any;
@@ -79,7 +60,7 @@ describe("question schema single source（结构化提问只在一处声明）",
 		);
 	});
 
-	it("consult 同样接受富字段", async () => {
+	it("consult 同样接受问题列表", async () => {
 		const consultParent = vi.fn(async () => ({}));
 		const tool = makeSubagentTools(
 			{ consultParent } as unknown as SubagentToolHost,
@@ -90,22 +71,20 @@ describe("question schema single source（结构化提问只在一处声明）",
 			{
 				id: "q1",
 				question: "Proceed?",
-				options: [{ label: "Yes", recommended: true }, { label: "No" }],
+				options: [{ label: "Yes" }, { label: "No" }],
 			},
 		];
 		await tool.execute("call", { action: "consult", questions }, undefined, undefined, {} as any);
 		expect(consultParent).toHaveBeenCalledWith("child", questions, undefined);
 	});
 
-	it("ask_user_question 用富档派生视图（字段定义仍只有一处）", () => {
+	it("ask_user_question 用同一份 schema 去掉装饰关键字", () => {
 		const tool = makeAskUserQuestionTool({ askUser: async () => ({}) as any }) as any;
 		const ask = tool.parameters.properties.questions;
 		const rich = richQuestionsSchema() as any;
-		expect(Object.keys(ask.items.properties)).toEqual(
-			Object.keys(rich.items.properties).filter((k) => !["header", "dependsOn", "optionsMap"].includes(k)),
-		);
+		expect(Object.keys(ask.items.properties)).toEqual(Object.keys(rich.items.properties));
 		expect(Object.keys(ask.items.properties.options.items.properties)).toEqual(
-			Object.keys(rich.items.properties.options.items.properties).filter((k) => k !== "preview"),
+			Object.keys(rich.items.properties.options.items.properties),
 		);
 		expect(JSON.stringify(ask)).not.toMatch(/"(minItems|maxItems|minLength)":\d/);
 		expect(JSON.stringify(ask)).not.toMatch(/"description":"/);

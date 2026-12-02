@@ -4,7 +4,7 @@ export interface StartupBannerParams {
 	port: number;
 	host: string;
 	/**
-	 * 口令来源的**描述**（`env PI_WEB_TOKEN` / `file <path>` / `generated → <path>`）。
+	 * 口令来源的**描述**（`env KEEL_TOKEN` / `file <path>` / `generated → <path>`）。
 	 * 横幅永不打印口令本身（issue #969）：stdout 会进日志、CI、截图与工单。
 	 */
 	tokenSource?: string | null;
@@ -25,7 +25,7 @@ export function formatStartupBannerLines(params: StartupBannerParams): string[] 
 	const mainUrl = buildMainUrl(params.port, params.host);
 	const lines = [
 		"",
-		"  ⚡ pi-web-ui — web chat for the pi coding agent",
+		"  ⚡ keel — web chat for the pi coding agent",
 		`    ${mainUrl}`,
 		`    workspace   : ${params.cwd}`,
 		`    session dir : ${params.sessionDir}`,

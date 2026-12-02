@@ -53,7 +53,7 @@
 		"startedAt": 1762400000000,
 		"uptimeMs": 10800000,
 		"minShell": 1, // 内核要求的最低壳能力（与 SHELL_CAPABILITY_VERSION 对表）
-		"lock": "held", // held / disabled（PI_WEB_ALLOW_MULTI_INSTANCE=1）
+		"lock": "held", // held / disabled（KEEL_ALLOW_MULTI_INSTANCE=1）
 	},
 	"web": { "ok": true }, // 界面资源是否齐全；缺入口时是 { ok:false, missing:"web/dist/index.html" }
 }
@@ -76,11 +76,11 @@ pi-web-ui"），公网绑定场景不该把本机路径吐给任何人。要路�
 
 现在这条路径分三段收口：
 
-| 阶段 | 行为 |
-| --- | --- |
-| 启动 | 缺入口 → 打结构化错误（含修复命令）；受托管重启（`RESTART_CHILD_ENV`）直接 `exit 1`，由壳给修复入口；普通启动仍提供 API（手机 / 设备中心 / CLI 不陪葬） |
-| 页面请求 | 每次现算一次 → 缺就回**自包含诊断页**（缺哪个文件 / 修复命令 / 每 3 秒自动重试，装好后自动进界面，无需重启内核） |
-| 客户端 | `/api/health.web.ok=false` → 桌面壳把覆盖层留着并给「修复内核 / 重试 / 退出」（见 §9.1.3） |
+| 阶段     | 行为                                                                                                                                                    |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 启动     | 缺入口 → 打结构化错误（含修复命令）；受托管重启（`RESTART_CHILD_ENV`）直接 `exit 1`，由壳给修复入口；普通启动仍提供 API（手机 / 设备中心 / CLI 不陪葬） |
+| 页面请求 | 每次现算一次 → 缺就回**自包含诊断页**（缺哪个文件 / 修复命令 / 每 3 秒自动重试，装好后自动进界面，无需重启内核）                                        |
+| 客户端   | `/api/health.web.ok=false` → 桌面壳把覆盖层留着并给「修复内核 / 重试 / 退出」（见 §9.1.3）                                                              |
 
 「升级内核」装完之后也走同一个判据验收：装出来的包缺入口就不交棒（`desktop/main.ts` 的 `upgradeKernel`），
 否则壳会高高兴兴接手一个只能白屏的内核。
@@ -130,12 +130,12 @@ pi-web-ui"），公网绑定场景不该把本机路径吐给任何人。要路�
 - **装服务必须用内核自己的 CLI 与系统 node**：`runKernelCli()` 传 `pkgRoot`（全局包根）与 `nodePath`
   （系统 node）。CLI 会把 `process.execPath` 烘焙进看门狗脚本，用 Electron 的 execPath 装出来的服务会拿
   `electron.exe` 去跑内核，永远起不来。
-- 数据目录沿用壳当前那份（`PI_WEB_DATA_DIR` → 否则 `<userData>/data`），装完看到的还是同一批会话。
+- 数据目录沿用壳当前那份（`KEEL_DATA_DIR` → 否则 `<userData>/data`），装完看到的还是同一批会话。
 - 离线 / 纯壳包机器：没有全局包内核就没有可托管的代码，只能先跑临时内核（面板会提示可以升级成服务）。
 
 ## 5. 一键装成系统服务
 
-按钮 / 启动流程 → 壳主进程 → 本包 CLI（`bin/pi-web-ui.mjs server install`，**不经 shell**）。顺序是有原因的：
+按钮 / 启动流程 → 壳主进程 → 本包 CLI（`bin/keel.mjs server install`，**不经 shell**）。顺序是有原因的：
 
 ```text
 1. 本地 sidecar 正持着数据目录锁 → 先停它（否则服务启动会被单实例锁拒绝）
@@ -160,11 +160,11 @@ pi-web-ui"），公网绑定场景不该把本机路径吐给任何人。要路�
 
 `<dataDir>/kernel.lock`，内容 `{ pid, port, version, cwd, startedAt }`。
 
-| 结果       | 语义                            | 进程行为                                      |
-| ---------- | ------------------------------- | --------------------------------------------- |
-| `held`     | 拿到锁                          | 正常启动；`process.once("exit")` 释放         |
-| `denied`   | 另一个**活着的**内核占着        | 打印 FATAL + 三条出路，`exit(1)`              |
-| `disabled` | `PI_WEB_ALLOW_MULTI_INSTANCE=1` | 不写锁，`/api/health` 的 `lock` 报 `disabled` |
+| 结果       | 语义                          | 进程行为                                      |
+| ---------- | ----------------------------- | --------------------------------------------- |
+| `held`     | 拿到锁                        | 正常启动；`process.once("exit")` 释放         |
+| `denied`   | 另一个**活着的**内核占着      | 打印 FATAL + 三条出路，`exit(1)`              |
+| `disabled` | `KEEL_ALLOW_MULTI_INSTANCE=1` | 不写锁，`/api/health` 的 `lock` 报 `disabled` |
 
 - 为什么是 pid 文件而不是 `flock`：Node 标准库没有跨平台文件锁，Windows 上根本没有 `flock(2)`；
   pid 文件 + `process.kill(pid, 0)` 是常驻进程的通用做法，崩溃后不留死锁（死进程探活即失败）。

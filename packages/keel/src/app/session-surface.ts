@@ -77,7 +77,9 @@ export interface SessionSurfaceOptions {
 	/** 活动对话换了：出帧基线与增量缓存要跟着换。 */
 	onActivated(conversationId: ConversationId): void;
 	/** 打开转录后把「历史根」告给帧层。 */
-	noteSessionFile?(file: string | undefined): void;
+	noteSessionFile?(file: string | undefined, cwd?: string): void;
+	/** 该转录是否已通过 `sessions` 帧发给客户端（只有确认客户端有历史行，才把 `rowKind` 交给历史行）。 */
+	hasSentHistoryRow?(sessionFile: string): boolean;
 	/** CLI 对话的实时投影（配置 / 终端 id / 状态）：`conversations` 帧用它把运行中的 CLI 行画对。 */
 	nativeCliOf?(conversationId: ConversationId): import("../protocol.js").NativeCliConversation | undefined;
 	/** 允许打开哪些转录（缺省 fail-closed）。 */
@@ -216,15 +218,19 @@ export function createSessionSurface(options: SessionSurfaceOptions): SessionSur
 			const thinkingLevel = typeof session?.thinkingLevel === "string" ? session.thinkingLevel : undefined;
 			// CLI 账与状态在宿主那边：非 CLI 对话这里恒为 `undefined`（不编相位）。
 			const nativeCli = options.nativeCliOf?.(conv.id);
+			const messageCount = Array.isArray(session?.messages) ? session.messages.length : 0;
 			return {
 				id: conv.id,
 				title: conv.meta.title,
 				cwd: conv.meta.cwd,
 				kind: conv.meta.kind,
-				messageCount: Array.isArray(session?.messages) ? session.messages.length : 0,
+				messageCount,
 				isStreaming: session?.isStreaming === true || conv.phase === "running",
 				updatedAt: conv.meta.lastActiveAt,
-				hasHistoryRow: conv.meta.sessionFile !== undefined,
+				hasHistoryRow:
+					conv.meta.sessionFile !== undefined &&
+					messageCount > 0 &&
+					(options.hasSentHistoryRow ? options.hasSentHistoryRow(conv.meta.sessionFile) : true),
 				...(options.hasQuestionOf?.(conv.id) ? { hasQuestion: true } : {}),
 				...(conv.ephemeral ? { isEphemeral: true } : {}),
 				...(nativeCli ? { nativeCli } : {}),
@@ -287,11 +293,23 @@ export function createSessionSurface(options: SessionSurfaceOptions): SessionSur
 		inFlight: inFlightOf,
 	});
 	const rebind = async (request: Parameters<typeof rebindSession>[1]) => {
-		const result = await rebindSession(rebindCtx(), request);
-		// 切转录 = 换工作区（老口径：`switchSession` 之后 `cwd` / 额外根跟着转录 header 走）。
 		const store = options.store?.();
-		options.setWorkspace(request.cwd, store ? store.getWorkspaceRoots(options.clientId, request.cwd) : options.roots());
-		return result;
+		const baseCtx = rebindCtx();
+		return rebindSession(
+			{
+				...baseCtx,
+				onActivated: (id) => {
+					// 先切工作区与历史根再出帧：否则 rebindSession 末尾的 flush/pushSessions 会带着旧 cwd 出帧。
+					options.setWorkspace(
+						request.cwd,
+						store ? store.getWorkspaceRoots(options.clientId, request.cwd) : options.roots(),
+					);
+					if (request.sessionFile) options.noteSessionFile?.(request.sessionFile, request.cwd);
+					baseCtx.onActivated(id);
+				},
+			},
+			request,
+		);
 	};
 
 	let workspace: WorkspacePort | undefined;

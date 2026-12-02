@@ -7,12 +7,8 @@ describe("questionnaire args parsing & hints", () => {
 			questions: [
 				{
 					id: "arch_choice",
-					header: "技术架构选型",
 					question: "请选择适合本次需求的架构方案：",
-					options: [
-						{ label: "方案 A (推荐)", description: "基于轻量级状态机", recommended: true },
-						{ label: "方案 B", description: "基于独立工作流引擎" },
-					],
+					options: [{ label: "方案 A" }, { label: "方案 B" }],
 				},
 				{
 					id: "confirm_db",
@@ -26,8 +22,7 @@ describe("questionnaire args parsing & hints", () => {
 		expect(res).not.toBeNull();
 		expect(res?.questions.length).toBe(2);
 		expect(res?.questions[0].id).toBe("arch_choice");
-		expect(res?.questions[0].header).toBe("技术架构选型");
-		expect(res?.questions[0].options?.[0].recommended).toBe(true);
+		expect(res?.questions[0].options?.[0].label).toBe("方案 A");
 	});
 
 	it("脏数据、非 JSON 或非对象时安全回落为 null 而不抛错", () => {

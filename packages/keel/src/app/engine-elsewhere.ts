@@ -144,7 +144,7 @@ export function findSessionOwner(
 }
 
 export function offlineRowsTtlMs(): number {
-	const raw = String(process.env.PI_WEB_OFFLINE_ROWS_TTL_MS ?? "")
+	const raw = String(process.env.KEEL_OFFLINE_ROWS_TTL_MS ?? "")
 		.trim()
 		.toLowerCase();
 	if (raw === "0" || raw === "off" || raw === "false" || raw === "no") return 0;

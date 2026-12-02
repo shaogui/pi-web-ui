@@ -10,12 +10,12 @@ export const MANAGED_MESSAGES = [
 ] as const;
 
 export function isManaged(env: NodeJS.ProcessEnv = process.env): boolean {
-	const v = (env.PI_WEB_MANAGED ?? "").trim().toLowerCase();
+	const v = (env.KEEL_MANAGED ?? "").trim().toLowerCase();
 	return v === "1" || v === "true" || v === "yes" || v === "on";
 }
 
 export function managedRefusal(type: string, managed: boolean): string | null {
 	if (!managed) return null;
 	if (!(MANAGED_MESSAGES as readonly string[]).includes(type)) return null;
-	return "This instance is managed: updates and plugin installs are handled by whoever deploys it (PI_WEB_MANAGED=1).";
+	return "This instance is managed: updates and plugin installs are handled by whoever deploys it (KEEL_MANAGED=1).";
 }

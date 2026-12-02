@@ -26,6 +26,7 @@ export function registerTtsRoutes(app: Express, tts: TtsClient = ttsService): vo
 			const audio = await tts.synthesize({
 				text: req.body.text,
 				engine: req.body.engine,
+				model: req.body.model,
 				voice: req.body.voice,
 				rate: req.body.rate,
 				signal: controller.signal,

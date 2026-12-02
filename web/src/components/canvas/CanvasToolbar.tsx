@@ -25,6 +25,7 @@ import {
 	FiEdit3,
 	FiFilePlus,
 	FiTarget,
+	FiZap,
 } from "react-icons/fi";
 
 export interface CanvasToolbarProps {
@@ -40,6 +41,7 @@ export interface CanvasToolbarProps {
 	onRunAll: () => void;
 	onStopAll: () => void;
 	onResetStatus: () => void;
+	onOpenTriggers: () => void;
 	onCreateGraph: (name: string) => void;
 	onDeleteGraph: (id: string) => void;
 	onRenameGraph: (name: string) => void;
@@ -69,6 +71,7 @@ export function CanvasToolbar({
 	onRunAll,
 	onStopAll,
 	onResetStatus,
+	onOpenTriggers,
 	onCreateGraph,
 	onDeleteGraph,
 	onRenameGraph,
@@ -288,6 +291,15 @@ export function CanvasToolbar({
 							document.body,
 						)}
 				</div>
+
+				<button
+					type="button"
+					className="canvas-toolbar-btn"
+					onClick={onOpenTriggers}
+					title={t("canvas.toolbar.triggersHint")}
+				>
+					<FiZap /> {t("canvas.toolbar.triggers")}
+				</button>
 
 				<button
 					type="button"

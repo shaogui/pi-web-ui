@@ -39,6 +39,13 @@ describe("Windows screenshot helper", () => {
 		expect(spawn.mock.calls[0][2]).toMatchObject({ windowsHide: true });
 		expect(vi.getTimerCount()).toBe(0);
 	});
+	it("keeps the selection overlay above the foreground window", () => {
+		// 遮罩窗必须拿到 WS_EX_TOPMOST：`TopMost = true` 在真实抓屏之后不生效，
+		// 窗口会落到最大化的桌面壳下面（用户侧「点完变灰、什么都没发生」）。
+		const script = windowsScreenshotScript(token, "en");
+		expect(script).toContain("protected override CreateParams CreateParams");
+		expect(script).toContain("cp.ExStyle |= 0x00000008; // WS_EX_TOPMOST");
+	});
 	it("encodes Unicode instructions without interpolating arbitrary user input", () => {
 		expect(windowsScreenshotScript(token, "zh")).toContain("拖动框选");
 		expect(() => windowsScreenshotScript("'; malicious", "en")).toThrow("invalid screenshot token");

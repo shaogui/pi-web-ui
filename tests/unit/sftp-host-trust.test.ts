@@ -21,7 +21,7 @@ let file: string;
 beforeEach(async () => {
 	dir = await mkdtemp(path.join(os.tmpdir(), "sftp-trust-"));
 	file = path.join(dir, "known_hosts");
-	vi.stubEnv("PI_WEB_SSH_KNOWN_HOSTS", file);
+	vi.stubEnv("KEEL_SSH_KNOWN_HOSTS", file);
 });
 afterEach(async () => {
 	vi.unstubAllEnvs();
@@ -153,7 +153,7 @@ describe("explicit shared SSH trust", () => {
 	);
 
 	it("fails closed for an unreadable trust file", async () => {
-		vi.stubEnv("PI_WEB_SSH_KNOWN_HOSTS", dir);
+		vi.stubEnv("KEEL_SSH_KNOWN_HOSTS", dir);
 		await expect(save()).rejects.toThrow("Cannot read SSH known_hosts");
 	});
 });

@@ -1,73 +1,50 @@
-import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { appResourceCrossOrigin } from "../base-url";
+import { Fragment, memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { FiList, FiSquare, FiPaperclip, FiArrowUp, FiBookOpen, FiMic, FiCamera, FiTarget } from "react-icons/fi";
-import type {
-	FileSearchResult,
-	GoalStatus,
-	ModelInfo,
-	ProviderKeyInfo,
-	ProviderStatus,
-	SlashCommandInfo,
-	UiMessage,
-	UiState,
-} from "../types";
+import type { FileSearchResult, GoalStatus, ModelInfo, ProviderKeyInfo, ProviderStatus } from "../types";
+import type { SlashCommandInfo, UiMessage, UiState } from "../types";
 import { isZhLocale, useT, useI18n } from "../i18n";
-import { appSend, useAppField, useIsDsh, useEngineCapabilities } from "../app-globals";
-import { mapCanvasHits, searchCanvasMentions } from "../canvas-mentions";
+import { appSend, useAppField, useEngineCapabilities } from "../app-globals";
 import {
 	applyTemplateFill,
 	mergeRecalledDraft,
-	selectDraftToRestore,
-	shouldPreserveDraftOnSwitch,
 	shouldConfirmTemplateFill,
 	type TemplateFillChoice,
 } from "../composer-draft";
 import {
-	getLastSessionSwitchTime,
 	registerDraftSink,
 	registerFocusSink,
 	registerInsertSink,
 	registerRemoveMentionSink,
 } from "../composer-bridge";
+import {
+	getActiveQuestionSubmitSnapshot,
+	subscribeActiveQuestionSubmit,
+	useQuestionComposerBridge,
+} from "../question-composer-bridge";
 import { shouldSkipInsertion } from "../composer-insert";
-import { attachmentKey, goalMaterialsOf, hasSendableContent, sendBlockedReason } from "../composer-gate";
-import { setGoalCompose, setGoalPlan, useGoalCompose, useGoalPlan, useGoalRefine } from "../goal-compose";
+import { hasSendableContent, sendBlockedReason } from "../composer-gate";
+import { setGoalCompose, setGoalPanelOpen, useGoalCompose, useGoalPlan, useGoalRefine } from "../goal-compose";
 import { caretVisualLineFlags } from "../caret-visual-line";
 import { isRasterImage } from "../image-paste";
 import { collectClipboardFiles } from "../clipboard-files";
-import { recordModelUsage } from "../model-usage";
-import { loadPromptHistory, pushPromptHistory } from "../prompt-history";
-import { filterSlashCommands } from "../slash-filter";
-import {
-	mapFileHits,
-	mapPageHits,
-	mapSkillHits,
-	matchAtToken,
-	mergeAtHits,
-	normalizeAtHits,
-	type AtHit,
-} from "../at-mention";
-import { getLastBrowserControlPages, pokeBrowserControl } from "../browser-control";
-import { getPluginComposerProvider, listPluginComposerProviders } from "../plugin-host";
+import { loadPromptHistory } from "../prompt-history";
 import { detectTouchFirstDevice } from "../touch-device";
 import { resolveEnterAction, useEffectiveSendKey } from "../composer-keys";
 import { resolveBackspaceMention } from "../chat-input-backspace";
-import { projectNameFromCwd } from "../title-settings";
+import { resolveProjectDisplayName } from "../title-settings";
 import { copyTextToClipboard } from "../use-copy-feedback";
 import { useImeCompositionGuard } from "../use-ime-composition-guard";
 import { groupByAlign } from "../ui-slots";
-import { nextSearchReqId } from "../search-req-id";
 
 import { ModelThinking } from "./ModelThinking";
 import { SystemScreenshotButton } from "./SystemScreenshotButton";
-import { groupConversationHits, groupMessageTargets } from "../device-group-messages";
+import { groupMessageTargets } from "../device-group-messages";
 import { subscribeBotReference } from "../bot-reference";
+import { subscribeBotAiDraftMode } from "../bot-create";
 import {
 	insertGroupMember,
 	registerGroupMemberSink,
 	updateGroupMemberReferences,
-	serializeGroupMemberReferences,
-	groupReferenceDestination,
 	groupMemberDeletion,
 	type GroupMemberReference,
 } from "../group-member-reference";
@@ -76,22 +53,21 @@ import { ClaudePermissionBar } from "./ClaudePermissionBar";
 import { DshPermissionBar } from "./DshPermissionBar";
 import type { DshPermissionOption, UiAgentPreset } from "../types";
 import { useTemplates } from "./PromptTemplates";
-import { availableTemplateCommands, expandTemplateCommand, normalizeTemplateCommand } from "../template-commands";
-import { TextQuoteCard } from "./TextQuoteCard";
-import { openImageLightbox } from "../image-lightbox-bridge";
-import { openFilePreview } from "../file-preview-bridge";
-import { resolveWorkspaceFileUrl } from "../workspace-file-url";
+import { availableTemplateCommands, normalizeTemplateCommand } from "../template-commands";
+import { ComposerAttachmentChips } from "../features/composer/ComposerAttachmentChips";
+import { useComposerDraft } from "../features/composer/use-composer-draft";
+import { useComposerMenus } from "../features/composer/use-composer-menus";
+import {
+	COMPOSER_H_KEY,
+	COMPOSER_MIN_H,
+	getComposerSafeMaxH,
+	useComposerResize,
+} from "../features/composer/use-composer-resize";
+import { useComposerSubmit } from "../features/composer/use-composer-submit";
 
 const IS_TOUCH = detectTouchFirstDevice();
 
-const COMPOSER_MIN_H = 40;
 const COMPOSER_MAX_H = 320;
-const COMPOSER_H_KEY = "pi-web-ui:composer-height";
-
-function getComposerSafeMaxH(): number {
-	if (typeof window === "undefined") return COMPOSER_MAX_H;
-	return Math.max(160, Math.min(COMPOSER_MAX_H, Math.floor(window.innerHeight * 0.42)));
-}
 
 interface ChatInputProps {
 	groupDevices?: readonly import("../device-group-messages").GroupDevice[];
@@ -174,6 +150,10 @@ interface ChatInputProps {
 	sessionId?: string;
 	preserveDraftAcrossConversations?: boolean;
 	goal?: GoalStatus | null;
+	goalModeEnabled?: boolean;
+	botDraftPrompt?: string;
+	botDraftDefaultPrompt?: string;
+	activeBotId?: string | null;
 }
 
 export const ChatInput = memo(function ChatInput({
@@ -225,30 +205,39 @@ export const ChatInput = memo(function ChatInput({
 	sessionId,
 	preserveDraftAcrossConversations = false,
 	goal,
+	goalModeEnabled = true,
+	botDraftPrompt,
+	botDraftDefaultPrompt,
+	activeBotId,
 }: ChatInputProps) {
 	const t = useT();
 	const localReady = useAppField("ready");
 	const ready = groupDevices ? Boolean(groupReady) : localReady;
-	const isDsh = useIsDsh();
 	const capabilities = useEngineCapabilities();
 	const effectivePlanMode = Boolean(planMode && capabilities.planMode);
+	const [botDraftMode, setBotDraftMode] = useState(false);
 	const goalCompose = useGoalCompose();
 	const goalRefine = useGoalRefine();
 	const goalPlan = useGoalPlan();
 	const goalActive = Boolean(goal?.goal) || Boolean(goal?.wizard?.active);
-	const goalMode = !groupDevices && goalCompose && !goalActive;
-	// 目标已在跑 / 换对话时退出撰写态，否则占位符会一直挂着「输入要达成的目标…」
+	const goalMode = goalModeEnabled && !groupDevices && goalCompose && !goalActive;
+	// 目标已在跑 / 关闭目标模式 / 换对话时退出撰写态与面板，否则占位符会一直挂着「输入要达成的目标…」
 	useEffect(() => {
-		if (goalActive) setGoalCompose(false);
-	}, [goalActive]);
+		if (goalActive || !goalModeEnabled) {
+			setGoalCompose(false);
+			setGoalPanelOpen(false);
+		}
+	}, [goalActive, goalModeEnabled]);
 	useEffect(() => {
 		setGoalCompose(false);
+		setGoalPanelOpen(false);
 	}, [conversationId]);
 	const { locale } = useI18n();
 	const effectiveSendKey = useEffectiveSendKey(IS_TOUCH);
 	const isModEnter = effectiveSendKey === "mod-enter";
 	const cwd = useAppField("cwd");
-	const idleProjectName = projectNameFromCwd(cwd || "") || "pi";
+	const projects = useAppField("projects");
+	const idleProjectName = resolveProjectDisplayName(cwd || "", projects) || "pi";
 	const { openPicker, templates } = useTemplates();
 	const commandTemplates = availableTemplateCommands(templates, slashCommands);
 	const allSlashCommands: SlashCommandInfo[] = [
@@ -264,43 +253,116 @@ export const ChatInput = memo(function ChatInput({
 	const slashHint = (c: SlashCommandInfo) =>
 		!isZhLocale(locale) && c.argumentHintEn ? c.argumentHintEn : (c.argumentHint ?? "");
 	const [text, setText] = useState("");
-	const [composerH, setComposerH] = useState<number | null>(() => {
-		try {
-			const v = Number(localStorage.getItem(COMPOSER_H_KEY));
-			if (Number.isFinite(v) && v > COMPOSER_MIN_H + 4) {
-				return Math.min(v, COMPOSER_MAX_H);
-			}
-		} catch {}
-		return null;
-	});
-	const dragResizeRef = useRef<{ startY: number; startH: number; next: number | null } | null>(null);
-	type ComposerMenu =
-		{ kind: "slash"; items: SlashCommandInfo[] } | { kind: "at"; start: number; end: number; items: AtHit[] };
-	const [menu, setMenu] = useState<ComposerMenu | null>(null);
-	const [menuIndex, setMenuIndex] = useState(0);
-	const atReqRef = useRef(0);
-	const fileWaiters = useRef(new Map<number, (v: unknown) => void>());
-	const menuTextRef = useRef("");
+	const connected = ready;
 	const [showHelp, setShowHelp] = useState(false);
 	const [helpWidth, setHelpWidth] = useState<number | undefined>(undefined);
 	const taRef = useRef<HTMLTextAreaElement>(null);
+	const composerRef = useRef<HTMLDivElement>(null);
+	const attachRowRef = useRef<HTMLDivElement>(null);
+	const quickRowRef = useRef<HTMLDivElement>(null);
 	const fileInputRef = useRef<HTMLInputElement>(null);
-	const menuRef = useRef<HTMLDivElement>(null);
 	const historyIndexRef = useRef(-1);
 	const draftRef = useRef("");
 	const [groupPlanOnly, setGroupPlanOnly] = useState(false);
 	const lastRecallSeqRef = useRef(0);
+	const selectedGroupDevices = useRef(new Set<string>());
+	const groupReferences = useRef<GroupMemberReference[]>([]);
+	const groupReferenceText = useRef("");
+	const imeGuard = useImeCompositionGuard();
+	// 问卷接管输入框时，输入的文字会作为答案的补充说明随答案提交，placeholder 要跟着改口。
+	const questionTakesComposer = useSyncExternalStore(
+		subscribeActiveQuestionSubmit,
+		getActiveQuestionSubmitSnapshot,
+		getActiveQuestionSubmitSnapshot,
+	);
+
+	const { composerH, setComposerH, dragResizeRef } = useComposerResize({
+		maxH: COMPOSER_MAX_H,
+		text,
+		attachmentsCount: attachments.length,
+		quickPhrasesEnabled,
+		quickPhrasesCount: quickPhrases.length,
+		taRef,
+		composerRef,
+		attachRowRef,
+		quickRowRef,
+	});
+
+	const clearMenuRef = useRef<() => void>(() => {});
+	const refreshMenusRef = useRef<(value: string, cursor: number | null) => void>(() => {});
+	const { textMirrorRef, lastEditTsRef, touchedRef, flushComposerDraft, noteComposerEdit, clearDraftAfterConsume } =
+		useComposerDraft({
+			sessionId,
+			conversationId,
+			sessionDraft,
+			connected,
+			ready,
+			isTouch: IS_TOUCH,
+			messagesLength: messages.length,
+			hasGroupDevices: Boolean(groupDevices),
+			preserveDraftAcrossConversations,
+			taRef,
+			historyIndexRef,
+			setText,
+			clearMenu: () => clearMenuRef.current(),
+			refreshMenus: (value, cursor) => refreshMenusRef.current(value, cursor),
+			onGroupTextEdit: groupDevices
+				? (value) => {
+						groupReferences.current = updateGroupMemberReferences(
+							groupReferenceText.current,
+							value,
+							groupReferences.current,
+						);
+						groupReferenceText.current = value;
+						const present = new Set(groupMessageTargets(value, groupDevices));
+						for (const id of selectedGroupDevices.current)
+							if (!present.has(id)) selectedGroupDevices.current.delete(id);
+					}
+				: undefined,
+		});
+
+	const {
+		menu,
+		setMenu,
+		setMenuIndex,
+		menuTextRef,
+		menuRef,
+		refreshMenus,
+		updateCompletions,
+		acceptMenu,
+		renderSlashRows,
+		renderAtRows,
+	} = useComposerMenus({
+		ready,
+		text,
+		setText,
+		taRef,
+		allSlashCommands,
+		slashCommands,
+		slashDesc,
+		slashHint,
+		capabilities,
+		fileSearch,
+		onSearchFiles,
+		onAddPathAttachment,
+		groupDevices,
+		groupConversations,
+		selectedGroupDevices,
+		groupReferences,
+		noteComposerEdit,
+	});
+	clearMenuRef.current = () => setMenu(null);
+	refreshMenusRef.current = refreshMenus;
 	useEffect(() => {
 		if (!recallDrafts || recallDrafts.length === 0) return;
 		const pending = recallDrafts.filter((d) => d.text && d.seq > lastRecallSeqRef.current);
 		if (pending.length === 0) return;
 		lastRecallSeqRef.current = pending[pending.length - 1].seq;
 		setMenu(null);
-		setText((prev) => {
-			const next = pending.reduce((acc, d) => mergeRecalledDraft(acc, d.text), prev);
-			menuTextRef.current = next;
-			return next;
-		});
+		const next = pending.reduce((acc, d) => mergeRecalledDraft(acc, d.text), lastTextRef.current);
+		menuTextRef.current = next;
+		setText(next);
+		noteComposerEdit(next);
 		historyIndexRef.current = -1;
 		draftRef.current = "";
 		requestAnimationFrame(() => {
@@ -315,11 +377,10 @@ export const ChatInput = memo(function ChatInput({
 		if (groupDevices) return;
 		registerDraftSink((incoming) => {
 			setMenu(null);
-			setText((prev) => {
-				const next = mergeRecalledDraft(prev, incoming);
-				menuTextRef.current = next;
-				return next;
-			});
+			const next = mergeRecalledDraft(lastTextRef.current, incoming);
+			menuTextRef.current = next;
+			setText(next);
+			noteComposerEdit(next);
 			historyIndexRef.current = -1;
 			draftRef.current = "";
 			requestAnimationFrame(() => {
@@ -416,54 +477,6 @@ export const ChatInput = memo(function ChatInput({
 		return () => registerRemoveMentionSink(null);
 	}, []);
 
-	const DRAFT_TEXT_CAP = 20000;
-	const DRAFT_SAVE_DEBOUNCE_MS = 2000;
-	const draftSessionKey = sessionId ? `${conversationId ?? ""}${sessionId}` : null;
-	const draftLocalKey = draftSessionKey && sessionId ? `pi-web-ui:composer-draft:${sessionId}` : null;
-	const textMirrorRef = useRef("");
-	const lastEditTsRef = useRef(0);
-	const touchedRef = useRef(false);
-	const appliedDraftTsRef = useRef(0);
-	const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-	const draftScopeRef = useRef<string | null>(null);
-	const pendingCarryOverRef = useRef<{ text: string; userEditedAfterSwitch: boolean } | null>(null);
-	const preserveAcrossRef = useRef(preserveDraftAcrossConversations);
-	preserveAcrossRef.current = preserveDraftAcrossConversations;
-	const imeGuard = useImeCompositionGuard();
-
-	const readLocalDraft = (key: string): { text: string; ts: number } | null => {
-		try {
-			const raw = localStorage.getItem(key);
-			if (!raw) return null;
-			const o = JSON.parse(raw) as { text?: unknown; ts?: unknown };
-			if (typeof o.text !== "string" || !o.text || typeof o.ts !== "number") return null;
-			return { text: o.text.slice(0, DRAFT_TEXT_CAP), ts: o.ts };
-		} catch {
-			return null;
-		}
-	};
-
-	const persistComposerDraft = (sid: string, localKey: string, text: string, ts: number) => {
-		const capped = text.slice(0, DRAFT_TEXT_CAP);
-		try {
-			if (capped.trim()) localStorage.setItem(localKey, JSON.stringify({ text: capped, ts }));
-			else localStorage.removeItem(localKey);
-		} catch {}
-		if (!groupDevices) appSend({ type: "draft_update", sessionId: sid, text: capped, ts });
-	};
-
-	const flushComposerDraft = () => {
-		if (draftTimerRef.current) {
-			clearTimeout(draftTimerRef.current);
-			draftTimerRef.current = null;
-		}
-		if (!touchedRef.current || !draftSessionKey || !draftLocalKey || !sessionId || !connected) return;
-		persistComposerDraft(sessionId, draftLocalKey, textMirrorRef.current, lastEditTsRef.current);
-	};
-
-	const selectedGroupDevices = useRef(new Set<string>());
-	const groupReferences = useRef<GroupMemberReference[]>([]);
-	const groupReferenceText = useRef("");
 	useEffect(() => {
 		groupReferences.current = [];
 		groupReferenceText.current = textRef.current;
@@ -489,6 +502,15 @@ export const ChatInput = memo(function ChatInput({
 			});
 		});
 	}, [sessionId, Boolean(groupDevices)]);
+	useEffect(
+		() =>
+			subscribeBotAiDraftMode(() => {
+				setBotDraftMode(true);
+				window.setTimeout(() => taRef.current?.focus(), 0);
+			}),
+		[],
+	);
+
 	// 「引用到对话」：左栏智能体右键 → 把这个 Bot 作为 @ 目标塞进输入框。
 	// 群组房间里必须落成成员 chip（`@名字(id)`），否则 @ 不是发送目标；主对话里就是一句普通文本。
 	useEffect(
@@ -525,38 +547,6 @@ export const ChatInput = memo(function ChatInput({
 			}),
 		[groupDevices],
 	);
-	const noteComposerEdit = (value: string) => {
-		if (groupDevices) {
-			groupReferences.current = updateGroupMemberReferences(groupReferenceText.current, value, groupReferences.current);
-			groupReferenceText.current = value;
-			const present = new Set(groupMessageTargets(value, groupDevices));
-			for (const id of selectedGroupDevices.current) if (!present.has(id)) selectedGroupDevices.current.delete(id);
-		}
-		textMirrorRef.current = value;
-		touchedRef.current = true;
-		lastEditTsRef.current = Date.now();
-		if (draftLocalKey) {
-			const capped = value.slice(0, DRAFT_TEXT_CAP);
-			try {
-				if (capped.trim())
-					localStorage.setItem(draftLocalKey, JSON.stringify({ text: capped, ts: lastEditTsRef.current }));
-				else localStorage.removeItem(draftLocalKey);
-			} catch {}
-		}
-		if (draftSessionKey && sessionId && connected) {
-			if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
-			const sid = sessionId;
-			const localKey = draftLocalKey;
-			const ts = lastEditTsRef.current;
-			const scope = draftSessionKey;
-			draftTimerRef.current = setTimeout(() => {
-				draftTimerRef.current = null;
-				if (scope !== draftScopeRef.current || !localKey) return;
-				persistComposerDraft(sid, localKey, textMirrorRef.current, ts);
-			}, DRAFT_SAVE_DEBOUNCE_MS);
-		}
-	};
-
 	const handleTextChange = (value: string, cursor: number | null) => {
 		historyIndexRef.current = -1;
 		setText(value);
@@ -564,372 +554,12 @@ export const ChatInput = memo(function ChatInput({
 		noteComposerEdit(value);
 	};
 
-	useEffect(() => {
-		const scope = draftSessionKey;
-		const sid = sessionId;
-		const localKey = draftLocalKey;
-		return () => {
-			if (draftTimerRef.current) {
-				clearTimeout(draftTimerRef.current);
-				draftTimerRef.current = null;
-			}
-			const curText = textMirrorRef.current;
-			if (touchedRef.current && curText.trim()) {
-				if (scope && sid && localKey) {
-					persistComposerDraft(sid, localKey, curText, lastEditTsRef.current);
-				}
-				const switchTime = getLastSessionSwitchTime();
-				const userEditedAfterSwitch = Boolean(switchTime > 0 && lastEditTsRef.current > switchTime);
-				pendingCarryOverRef.current = { text: curText, userEditedAfterSwitch };
-			} else {
-				pendingCarryOverRef.current = null;
-			}
-		};
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [draftSessionKey]);
-
-	useEffect(() => {
-		draftScopeRef.current = draftSessionKey;
-		const carryInfo = pendingCarryOverRef.current;
-		pendingCarryOverRef.current = null;
-		const carryText = carryInfo?.text ?? null;
-		const userEditedAfterSwitch = carryInfo?.userEditedAfterSwitch ?? false;
-
-		const existingLocal = draftLocalKey ? readLocalDraft(draftLocalKey) : null;
-		const hasExistingDraft = Boolean(
-			(sessionDraft && sessionDraft.text?.trim() && sessionDraft.ts > 0) ||
-			(existingLocal && existingLocal.text?.trim()),
-		);
-
-		const shouldPreserve = shouldPreserveDraftOnSwitch(
-			carryText,
-			userEditedAfterSwitch,
-			messages.length,
-			hasExistingDraft,
-			preserveAcrossRef.current,
-		);
-
-		if (shouldPreserve && carryText !== null && draftLocalKey && sessionId) {
-			touchedRef.current = true;
-			appliedDraftTsRef.current = Date.now();
-			textMirrorRef.current = carryText;
-			lastEditTsRef.current = appliedDraftTsRef.current;
-			setText(carryText);
-			if (!hasExistingDraft) {
-				persistComposerDraft(sessionId, draftLocalKey, carryText, lastEditTsRef.current);
-			}
-		} else {
-			touchedRef.current = false;
-			appliedDraftTsRef.current = 0;
-			textMirrorRef.current = "";
-			lastEditTsRef.current = 0;
-			setText("");
-		}
-		setMenu(null);
-		historyIndexRef.current = -1;
-	}, [draftSessionKey]);
-
-	const prevSessionKeyRef = useRef<string | null>(null);
-	useEffect(() => {
-		const isNewChat = messages.length === 0;
-		const sessionChanged = prevSessionKeyRef.current !== null && prevSessionKeyRef.current !== draftSessionKey;
-		const isInitialNewChat = prevSessionKeyRef.current === null && isNewChat;
-		prevSessionKeyRef.current = draftSessionKey;
-		if (ready && !IS_TOUCH && (sessionChanged || isInitialNewChat)) {
-			requestAnimationFrame(() => {
-				taRef.current?.focus();
-			});
-		}
-	}, [draftSessionKey, messages.length, ready]);
-
-	useEffect(() => {
-		if (!draftSessionKey || !draftLocalKey) return;
-		if (touchedRef.current) return;
-		if (textMirrorRef.current !== "") return;
-		const cappedServer =
-			sessionDraft && sessionDraft.text
-				? { text: sessionDraft.text.slice(0, DRAFT_TEXT_CAP), ts: sessionDraft.ts }
-				: null;
-		const best = selectDraftToRestore(cappedServer, readLocalDraft(draftLocalKey), appliedDraftTsRef.current);
-		if (!best) return;
-		appliedDraftTsRef.current = best.ts;
-		textMirrorRef.current = best.text;
-		lastEditTsRef.current = best.ts;
-		setText(best.text);
-		refreshMenus(best.text, null);
-	});
-
 	const SOURCE_LABEL: Record<SlashCommandInfo["source"], string> = {
 		builtin: t("slashBuiltin"),
 		extension: t("slashExtension"),
 		prompt: t("slashPrompt"),
 		skill: t("slashSkill"),
 		plugin: t("slashPlugin"),
-	};
-
-	const refreshMenus = (value: string, cursor: number | null) => {
-		menuTextRef.current = value;
-		const m = value.match(/^\/([^\s]*)$/);
-		if (m && ready && !groupDevices) {
-			const prefix = m[1].toLowerCase();
-			const matches = filterSlashCommands(allSlashCommands, prefix);
-			setMenu(matches.length > 0 ? { kind: "slash", items: matches } : null);
-			setMenuIndex(0);
-			return;
-		}
-		if (cursor === null || !ready) {
-			setMenu(null);
-			return;
-		}
-		const tok = matchAtToken(value, cursor);
-		if (!tok) {
-			setMenu(null);
-			return;
-		}
-		if (groupDevices) {
-			const items = groupConversationHits(groupDevices, groupConversations, tok.query, t);
-			setMenu(items.length ? { kind: "at", start: tok.start, end: cursor, items } : null);
-			setMenuIndex(0);
-			return;
-		}
-		let ids: { id: string; label: string }[] = [];
-		try {
-			ids = listPluginComposerProviders();
-		} catch {
-			ids = [];
-		}
-		const req = ++atReqRef.current;
-		const snapshot = value;
-		const start = tok.start;
-		const query = tok.query;
-		const end = start + 1 + query.length;
-		const jobs: { id: string; label: string; run: () => Promise<unknown> }[] = ids.map((p) => ({
-			id: p.id,
-			label: p.label,
-			run: () => {
-				let search: ((q: string) => Promise<unknown>) | undefined;
-				try {
-					search = getPluginComposerProvider(p.id)?.search as ((q: string) => Promise<unknown>) | undefined;
-				} catch {
-					search = undefined;
-				}
-				if (typeof search !== "function") return Promise.resolve([]);
-				return search(query);
-			},
-		}));
-		jobs.push({
-			id: "host:canvases",
-			label: t("canvasTab"),
-			run: async () =>
-				mapCanvasHits(await searchCanvasMentions(() => appSend({ type: "canvas_list" })), query, t("canvasTab")),
-		});
-		if (query && typeof onSearchFiles === "function") {
-			jobs.push({ id: "host:files", label: t("openFiles"), run: () => searchBuiltinFiles(query) });
-		}
-		let immediatePages: AtHit[] = [];
-		if (capabilities.pageRef) {
-			pokeBrowserControl(t);
-			immediatePages = mapPageHits(t("browserControl"), getLastBrowserControlPages(), query);
-			jobs.push({
-				id: "host:pages",
-				label: t("browserControl"),
-				run: () => Promise.resolve(immediatePages),
-			});
-		}
-		if (jobs.length === 0) {
-			setMenu(null);
-			return;
-		}
-		const skillItems = mapSkillHits(t("slashSkill"), slashCommands, query, 15, slashDesc);
-		const eagerItems = mergeAtHits({ pages: immediatePages, skills: skillItems }, query, 30);
-		let eagerRendered = false;
-		if (eagerItems.length > 0) {
-			eagerRendered = true;
-			setMenu({ kind: "at", start, end, items: eagerItems });
-			setMenuIndex(0);
-		}
-		void Promise.allSettled(
-			jobs.map((j) =>
-				Promise.race([
-					j.run(),
-					new Promise<never>((_, reject) => setTimeout(() => reject(new Error("at-mention timeout")), 2000)),
-				]),
-			),
-		).then((results) => {
-			if (atReqRef.current !== req || menuTextRef.current !== snapshot) return;
-			const canvasItems: AtHit[] = [];
-			const pageItems: AtHit[] = [];
-			const fileItems: AtHit[] = [];
-			const pluginItems: AtHit[] = [];
-			results.forEach((r, i) => {
-				if (r.status !== "fulfilled") return;
-				if (jobs[i].id === "host:pages" && Array.isArray(r.value)) pageItems.push(...(r.value as AtHit[]));
-				else if (jobs[i].id === "host:canvases" && Array.isArray(r.value)) canvasItems.push(...(r.value as AtHit[]));
-				else if (jobs[i].id === "host:files") fileItems.push(...mapFileHits(jobs[i].label, r.value));
-				else pluginItems.push(...normalizeAtHits(jobs[i].id, jobs[i].label, r.value));
-			});
-			const items = mergeAtHits(
-				{ canvases: canvasItems, pages: pageItems, skills: skillItems, files: fileItems, plugins: pluginItems },
-				query,
-				30,
-			);
-			setMenu(items.length > 0 ? { kind: "at", start, end, items } : null);
-			if (!eagerRendered && items.length > 0) {
-				setMenuIndex(0);
-			}
-		});
-	};
-
-	const searchBuiltinFiles = (query: string): Promise<unknown> => {
-		if (typeof onSearchFiles !== "function") return Promise.resolve([]);
-		const reqId = nextSearchReqId();
-		return new Promise((resolve) => {
-			fileWaiters.current.set(reqId, resolve);
-			try {
-				onSearchFiles(reqId, query);
-			} catch {
-				fileWaiters.current.delete(reqId);
-				resolve([]);
-				return;
-			}
-			setTimeout(() => {
-				if (fileWaiters.current.get(reqId) === resolve) {
-					fileWaiters.current.delete(reqId);
-					resolve([]);
-				}
-			}, 3000);
-		});
-	};
-
-	useEffect(() => {
-		if (!fileSearch || !fileSearch.ok) return;
-		const resolve = fileWaiters.current.get(fileSearch.reqId);
-		if (!resolve) return;
-		fileWaiters.current.delete(fileSearch.reqId);
-		resolve(fileSearch.results ?? []);
-	}, [fileSearch]);
-
-	const updateCompletions = (value: string) => refreshMenus(value, null);
-
-	useEffect(() => {
-		const el = menuRef.current?.querySelector(".slash-item.active");
-		el?.scrollIntoView({ block: "nearest" });
-	}, [menuIndex, menu]);
-
-	const acceptSlash = (cmd?: SlashCommandInfo) => {
-		const list = menu?.kind === "slash" ? menu.items : [];
-		const pick = cmd ?? list[menuIndex % Math.max(list.length, 1)];
-		if (!pick) {
-			setMenu(null);
-			return;
-		}
-		const m = text.match(/^\/([^\s]*)([\s\S]*)$/);
-		const rest = m ? m[2] : "";
-		const next = `/${pick.name} ${rest}`;
-		menuTextRef.current = next;
-		setText(next);
-		noteComposerEdit(next);
-		setMenu(null);
-		taRef.current?.focus();
-	};
-
-	const acceptAt = (hit?: AtHit, start?: number) => {
-		const cur = menu?.kind === "at" ? menu : null;
-		const list = cur?.items ?? [];
-		const pick = hit ?? list[menuIndex % Math.max(list.length, 1)];
-		const at = start ?? cur?.start;
-		if (!pick || at === undefined) {
-			setMenu(null);
-			return;
-		}
-		const ta = taRef.current;
-		const cursor = ta ? (ta.selectionStart ?? text.length) : text.length;
-		const replaceEnd = cur?.end !== undefined && cur.end >= at ? cur.end : cursor;
-		const atts = pick.attachments ?? [];
-		const conversation =
-			pick.providerId === "host:group-conversations"
-				? groupConversations.find((item) => item.id === pick.hint)
-				: undefined;
-		const groupMember = groupDevices?.find((member) =>
-			pick.providerId === "host:group-devices" ? member.id === pick.hint : member.id === conversation?.botId,
-		);
-		const rawText = pick.text ?? (groupMember ? `@${groupMember.name}` : pick.title);
-		if (groupDevices && pick.providerId === "host:group-devices" && pick.hint)
-			selectedGroupDevices.current.add(pick.hint);
-		const insert = atts.length > 0 && !rawText.startsWith("@") ? `@${rawText} ` : `${rawText} `;
-		const next = `${text.slice(0, at)}${insert}${text.slice(replaceEnd)}`;
-		menuTextRef.current = next;
-		setText(next);
-		noteComposerEdit(next);
-		if (groupMember)
-			groupReferences.current.push({
-				start: at,
-				end: at + rawText.length,
-				member: groupMember,
-				conversationId: conversation?.id,
-			});
-		setMenu(null);
-		for (const a of atts) {
-			try {
-				onAddPathAttachment?.({
-					path: a.path,
-					name: a.name ?? a.path.split("/").pop() ?? a.path,
-					...(a.mode ? { mode: a.mode } : { mode: "reference" as const }),
-					...(typeof a.isDir === "boolean" ? { isDir: a.isDir } : {}),
-					...(a.lines ? { lines: a.lines } : {}),
-					silent: true,
-				});
-			} catch {}
-		}
-		requestAnimationFrame(() => {
-			const el = taRef.current;
-			if (!el) return;
-			el.focus();
-			el.selectionStart = el.selectionEnd = at + insert.length;
-		});
-	};
-
-	const renderSlashRows = () => {
-		if (menu?.kind !== "slash") return null;
-		return menu.items.map((c, i) => (
-			<button
-				type="button"
-				key={c.name}
-				className={`slash-item${i === menuIndex ? " active" : ""}`}
-				onMouseEnter={() => setMenuIndex(i)}
-				onClick={() => acceptMenu(c)}
-			>
-				<span className="slash-name">/{c.name}</span>
-				<span className={`slash-source ${c.source}`}>{SOURCE_LABEL[c.source]}</span>
-				<span className="slash-desc">
-					{slashDesc(c)}
-					{c.argumentHint && <span className="slash-hint">{slashHint(c)}</span>}
-				</span>
-			</button>
-		));
-	};
-	const renderAtRows = () => {
-		if (menu?.kind !== "at") return null;
-		return menu.items.map((h, i) => (
-			<button
-				type="button"
-				key={`${h.providerId}:${h.title}:${i}`}
-				className={`slash-item${i === menuIndex ? " active" : ""}`}
-				onMouseEnter={() => setMenuIndex(i)}
-				onClick={() => acceptMenu(h)}
-				title={groupDevices ? h.title : (h.hint ?? h.title)}
-			>
-				<span className="slash-name">@{h.title}</span>
-				<span className={`slash-source ${h.providerId === "host:skills" ? "skill" : "plugin"}`}>{h.providerLabel}</span>
-				{h.hint && !groupDevices && <span className="slash-desc">{h.hint}</span>}
-			</button>
-		));
-	};
-
-	const acceptMenu = (item?: SlashCommandInfo | AtHit) => {
-		if (!menu) return;
-		if (menu.kind === "slash") acceptSlash(item as SlashCommandInfo | undefined);
-		else acceptAt(item as AtHit | undefined, menu.start);
 	};
 
 	const copyLastAssistant = async () => {
@@ -984,7 +614,6 @@ export const ChatInput = memo(function ChatInput({
 		return info && info.vision === false ? t("modelNoVision", { name: info.name }) : null;
 	};
 
-	const connected = ready;
 	const sessionReady = ready && Boolean(sessionId);
 
 	const lastTextRef = useRef(text);
@@ -1021,6 +650,7 @@ export const ChatInput = memo(function ChatInput({
 			setMenu(null);
 			menuTextRef.current = detail;
 			setText(detail);
+			noteComposerEdit(detail);
 			taRef.current?.focus();
 		};
 		window.addEventListener("pi-web:fill", onFill);
@@ -1043,309 +673,55 @@ export const ChatInput = memo(function ChatInput({
 		return () => window.removeEventListener("keydown", onKey);
 	}, [showHelp, pendingFill]);
 
-	const composerRef = useRef<HTMLDivElement>(null);
-	useEffect(() => {
-		const ta = taRef.current;
-		const box = composerRef.current;
-		if (!ta || !box) return;
-		const list = ta.closest("main")?.querySelector<HTMLElement>(".messages");
-		const hBefore = box.getBoundingClientRect().height;
-		const stBefore = list?.scrollTop ?? 0;
+	const { submit, sendPhrase } = useComposerSubmit({
+		text,
+		setText,
+		attachments,
+		connected,
+		sessionReady,
+		isTouch: IS_TOUCH,
+		goalMode,
+		goalRefine,
+		goalPlan,
+		goal,
+		capabilities,
+		groupDevices,
+		groupPlanOnly,
+		onGroupSend,
+		selectedGroupDevices,
+		groupReferences,
+		groupReferenceText,
+		textMirrorRef,
+		historyIndexRef,
+		draftRef,
+		taRef,
+		clearDraftAfterConsume,
+		flushComposerDraft,
+		onNotice,
+		onSent,
+		setHelpWidth,
+		setShowHelp,
+		copyLastAssistant,
+		botDraftMode,
+		setBotDraftMode,
+		activeBotId,
+		botDraftPrompt,
+		botDraftDefaultPrompt,
+		cwd,
+		conversationId,
+		commandTemplates,
+		model: modelState?.model,
+	});
 
-		const maxCap = getComposerSafeMaxH();
-		ta.style.maxHeight = `${maxCap}px`;
-
-		const isManualFixed = composerH != null && composerH > COMPOSER_MIN_H + 4;
-		let h: number;
-
-		ta.style.height = "auto";
-		const naturalH = ta.scrollHeight;
-
-		if (isManualFixed) {
-			h = Math.min(composerH, maxCap);
-		} else {
-			h = Math.min(Math.max(naturalH, COMPOSER_MIN_H), maxCap);
-		}
-
-		ta.style.height = `${h}px`;
-		ta.style.overflowY = naturalH > h ? "auto" : "hidden";
-
-		if (list) {
-			const grew = box.getBoundingClientRect().height - hBefore;
-			list.scrollTop = stBefore + grew;
-		}
-	}, [text, composerH]);
-
-	const attachRowRef = useRef<HTMLDivElement>(null);
-	const quickRowRef = useRef<HTMLDivElement>(null);
-	const goalHintRef = useRef<HTMLDivElement>(null);
-	useEffect(() => {
-		// 输入框上方的带子只有一个单源：附件行 / 快捷短语行 / 目标用法提示行，谁在就量谁，
-		// 相邻间距 6px 与 CSS 的 margin-bottom 对齐（`--composer-strip` 由它算出来）。
-		const rows = [attachRowRef.current, quickRowRef.current, goalHintRef.current].filter(
-			(el): el is HTMLDivElement => el !== null,
-		);
-		const root = document.documentElement;
-		if (rows.length === 0) {
-			root.style.removeProperty("--quick-row-h");
-			return;
-		}
-		const apply = () => {
-			const total = rows.reduce((n, el) => n + el.offsetHeight, 0) + Math.max(0, rows.length - 1) * 6;
-			root.style.setProperty("--quick-row-h", `${total}px`);
-		};
-		apply();
-		const ro = new ResizeObserver(apply);
-		for (const el of rows) ro.observe(el);
-		return () => {
-			ro.disconnect();
-			root.style.removeProperty("--quick-row-h");
-		};
-	}, [attachments.length, quickPhrasesEnabled, quickPhrases.length, goalMode]);
-
-	const buildPromptAttachments = () =>
-		attachments.map((a) => {
-			if (a.mode === "quote") return { path: "", mode: "quote" as const, quote: a.quote };
-			if (a.imageData) {
-				return {
-					path: "",
-					imageData: a.imageData,
-					mimeType: a.mimeType,
-					name: a.name,
-				};
-			}
-			if (a.fileData) {
-				return {
-					path: "",
-					fileData: a.fileData,
-					mimeType: a.mimeType,
-					name: a.name,
-					size: a.size,
-				};
-			}
-			return {
-				path: a.path,
-				mode: a.mode,
-				...(a.lines ? { lines: a.lines } : {}),
-				...(a.mode === "page" || a.mode === "canvas" || a.mode === "terminal" ? { name: a.name } : {}),
-				...(a.mode === "terminal" && a.terminalId ? { terminalId: a.terminalId } : {}),
-				...(a.mode === "conversation"
-					? {
-							name: a.name,
-							...(a.conversationId ? { conversationId: a.conversationId } : {}),
-							...(a.sessionPath ? { sessionPath: a.sessionPath } : {}),
-						}
-					: {}),
-			};
-		});
-
-	/**
-	 * 目标态的材料：有路径的直接进规格；只有 base64 的随消息瞬态上传，服务端落盘成路径再进规格。
-	 * 两者都没有的才给 notice（R6 不静默），但**不拦截发送**。
-	 */
-	const goalMaterials = () => {
-		const projection = goalMaterialsOf(buildPromptAttachments());
-		if (projection.unusable.length > 0) {
-			onNotice("warning", t("goalMaterialUnaddressable", { names: projection.unusable.join("、") }));
-		}
-		return projection;
-	};
-
-	const clearDraftAfterConsume = () => {
-		if (draftLocalKey) {
-			try {
-				localStorage.removeItem(draftLocalKey);
-			} catch {}
-		}
-		if (draftTimerRef.current) {
-			clearTimeout(draftTimerRef.current);
-			draftTimerRef.current = null;
-		}
-		touchedRef.current = false;
-		appliedDraftTsRef.current = Date.now();
-		textMirrorRef.current = "";
-		lastEditTsRef.current = 0;
-	};
-
-	const groupSending = useRef(false);
-	const submit = (queue = false) => {
-		const trimmed = text.trim();
-		const hasAttach = attachments.length > 0;
-		// 目标是一个字符串：目标态下光有附件不算内容（附件只能是目标的材料，不能代替目标）。
-		if (!trimmed && (goalMode || !hasAttach)) return;
-		if (!connected) {
-			onNotice("error", t("netDisconnected"));
-			return;
-		}
-		if (!sessionReady) {
-			onNotice("warning", t("sessionInitializingNotice"));
-			return;
-		}
-		if (groupDevices) {
-			if (!onGroupSend || groupSending.current) return;
-			let destination: string | undefined;
-			try {
-				destination = groupReferenceDestination(groupReferences.current);
-			} catch (error) {
-				onNotice("error", (error as Error).message);
-				return;
-			}
-			groupSending.current = true;
-			const serialized = serializeGroupMemberReferences(text, groupReferences.current);
-			void onGroupSend(
-				serialized.text.trim(),
-				[
-					...new Set([
-						...serialized.targets,
-						...groupMessageTargets(trimmed, groupDevices).filter((id) => selectedGroupDevices.current.has(id)),
-					]),
-				],
-				destination,
-				{ planOnly: groupPlanOnly },
-			)
-				.then((ok) => {
-					if (ok && textMirrorRef.current.trim() === trimmed) {
-						setText("");
-						selectedGroupDevices.current.clear();
-						groupReferences.current = [];
-						groupReferenceText.current = "";
-						clearDraftAfterConsume();
-						onSent();
-					}
-				})
-				.catch((error: unknown) => onNotice("error", String(error)))
-				.finally(() => {
-					groupSending.current = false;
-				});
-			return;
-		}
-		// 执行期护栏：键盘 Enter / 快捷指令可能绕过禁用的按钮，这里再拦一次（与按钮共用同一条判定）。
-		const block = sendBlockedReason({
-			attachments,
-			conversationRefSupported: Boolean(capabilities.conversationRef),
-		});
-		if (block) {
-			onNotice(block.level, t(block.key));
-			return;
-		}
-		if (goalMode) {
-			const prefsLocked = goal?.locked ?? true;
-			const prefsRounds = goal?.maxRounds ?? 0;
-			const prefsReview = (goal?.reviewModel ?? "").trim() ? (goal?.reviewModel as string) : "";
-			// 附件在目标态不再是死路：能寻址的都作为材料指针带走（issue #962）。
-			const { materials, blobs: materialBlobs } = goalMaterials();
-			let ok = false;
-			if (goalRefine) {
-				ok = appSend({
-					type: "start_goal_wizard",
-					text: trimmed,
-					...(prefsReview ? { wizardModel: prefsReview } : {}),
-					maxRounds: prefsRounds,
-					locked: prefsLocked,
-					...(materials.length > 0 ? { materials } : {}),
-					...(materialBlobs.length > 0 ? { materialBlobs } : {}),
-				});
-			} else {
-				ok = appSend({
-					type: "set_goal",
-					goal: trimmed,
-					...(prefsReview ? { reviewModel: prefsReview } : {}),
-					maxRounds: prefsRounds,
-					locked: prefsLocked,
-					...(materials.length > 0 ? { materials } : {}),
-					...(materialBlobs.length > 0 ? { materialBlobs } : {}),
-				});
-			}
-			if (goalPlan) {
-				appSend({ type: "set_plan_mode", enabled: true });
-				// 「计划」是一次性修饰（这次发送顺带开计划模式），发送即消费；
-				// 否则这个持久偏好会在计划模式已被关掉之后仍然亮着，成为第二个真相源。
-				setGoalPlan(false);
-			}
-			if (ok) {
-				if (trimmed) pushPromptHistory(trimmed);
-				historyIndexRef.current = -1;
-				draftRef.current = "";
-				setText("");
-				clearDraftAfterConsume();
-				setGoalCompose(false);
-				onSent();
-				taRef.current?.focus();
-			} else {
-				onNotice("error", t("netDisconnected"));
-			}
-			return;
-		}
-		if (trimmed === "/help") {
-			const box = taRef.current?.closest(".inputbox")?.getBoundingClientRect();
-			setHelpWidth(box?.width);
-			setShowHelp(true);
-			setText("");
-			clearDraftAfterConsume();
-			taRef.current?.focus();
-			return;
-		}
-		if (trimmed === "/copy") {
-			setText("");
-			clearDraftAfterConsume();
-			taRef.current?.focus();
-			void copyLastAssistant();
-			return;
-		}
-		if (
-			appSend({
-				type: "prompt",
-				text: expandTemplateCommand(trimmed, commandTemplates),
-				queue,
-				attachments: buildPromptAttachments(),
-			})
-		) {
-			if (trimmed) pushPromptHistory(trimmed);
-			historyIndexRef.current = -1;
-			draftRef.current = "";
-			setText("");
-			clearDraftAfterConsume();
-			onSent();
-			const m = modelState?.model;
-			if (m) recordModelUsage(`${m.provider}/${m.id}`);
-			taRef.current?.focus();
-		} else {
-			onNotice("error", t("netDisconnected"));
-		}
-	};
-
-	const sendPhrase = (phrase: string, queue = false) => {
-		if (groupDevices) return;
-		const trimmed = phrase.trim();
-		if (!trimmed) return;
-		if (!connected) {
-			onNotice("error", t("netDisconnected"));
-			return;
-		}
-		if (!sessionReady) {
-			onNotice("warning", t("sessionInitializingNotice"));
-			return;
-		}
-		if (
-			appSend({
-				type: "prompt",
-				text: trimmed,
-				queue,
-				attachments: buildPromptAttachments(),
-			})
-		) {
-			if (trimmed) pushPromptHistory(trimmed);
-			historyIndexRef.current = -1;
-			draftRef.current = "";
-			flushComposerDraft();
-			onSent();
-			const m = modelState?.model;
-			if (m) recordModelUsage(`${m.provider}/${m.id}`);
-			if (!IS_TOUCH) taRef.current?.focus();
-		} else {
-			onNotice("error", t("netDisconnected"));
-		}
-	};
+	useQuestionComposerBridge(useEffect, {
+		groupDevices: Boolean(groupDevices),
+		text,
+		attachments,
+		attachmentLabel: t("attachment"),
+		setText,
+		clearDraftAfterConsume,
+		onSent,
+	});
 
 	const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
 		if (imeGuard.isImeKey(e.nativeEvent)) return;
@@ -1566,8 +942,8 @@ export const ChatInput = memo(function ChatInput({
 		);
 	};
 
-	const canSteer = Boolean(capabilities.steer !== false && !isDsh);
-	const showGoalToggle = !groupDevices && !goalActive;
+	const canSteer = Boolean(capabilities.steer !== false);
+	const showGoalToggle = goalModeEnabled && !groupDevices && !goalActive;
 	const goalToggle = showGoalToggle ? (
 		<button
 			type="button"
@@ -1577,7 +953,9 @@ export const ChatInput = memo(function ChatInput({
 			aria-pressed={goalMode}
 			disabled={!connected}
 			onClick={() => {
-				setGoalCompose(!goalCompose);
+				const next = !goalCompose;
+				setGoalCompose(next);
+				setGoalPanelOpen(next);
 				requestAnimationFrame(() => taRef.current?.focus());
 			}}
 		>
@@ -1732,133 +1110,14 @@ export const ChatInput = memo(function ChatInput({
 				handleFiles(e.dataTransfer?.files ?? null);
 			}}
 		>
-			{attachments.length > 0 && (
-				<div className="attach-row" ref={attachRowRef}>
-					{attachments.map((a) => {
-						if (a.mode === "quote" && a.quote) {
-							return (
-								<TextQuoteCard key={a.key} quote={a.quote} onRemove={() => onRemoveAttachment(attachmentKey(a))} />
-							);
-						}
-						const isImage = Boolean(a.imageData || (a.path && /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(a.path)));
-						const isFile = Boolean(
-							a.path && !a.isDir && a.mode !== "conversation" && a.mode !== "page" && a.mode !== "canvas",
-						);
-						const isPreviewable = Boolean(a.imageData || isFile);
-						const imgSrc = a.imageData
-							? a.imageData.startsWith("data:")
-								? a.imageData
-								: `data:${a.mimeType ?? "image/png"};base64,${a.imageData}`
-							: isImage && a.path
-								? resolveWorkspaceFileUrl(a.path)
-								: undefined;
-						const handlePreview = () => {
-							if (imgSrc) {
-								openImageLightbox({
-									src: imgSrc,
-									alt: a.name,
-									onSaveAnnotation: onAnnotateImage ? (dataUrl) => onAnnotateImage(a, dataUrl) : undefined,
-								});
-							} else if (isFile && a.path) {
-								openFilePreview({ path: a.path, name: a.name });
-							}
-						};
-						const baseTitle = a.imageData
-							? t("attachImage", { name: a.name })
-							: a.fileData
-								? t("attachFile", { name: a.name })
-								: a.isDir
-									? t("folderRef", { path: a.path })
-									: a.mode === "page"
-										? t("attachPage", { name: a.name })
-										: a.mode === "canvas"
-											? `${t("canvasTab")} · ${a.name}`
-											: a.mode === "terminal"
-												? t("attachTerminal", { name: a.name })
-												: a.mode === "conversation"
-													? t("attachConversation", { name: a.name })
-													: a.mode === "reference"
-														? t("refOnly", { path: a.path })
-														: a.mode === "lines" && a.lines
-															? t("attachLines", {
-																	path: a.path,
-																	start: a.lines.start,
-																	end: a.lines.end,
-																})
-															: t("attachContent", { path: a.path });
-						return (
-							<span
-								key={
-									a.key ??
-									(a.mode === "conversation"
-										? `conv|${a.conversationId ?? ""}|${a.sessionPath ?? ""}`
-										: `${a.path}|${a.mode}|${a.lines ? `${a.lines.start}-${a.lines.end}` : ""}`)
-								}
-								className={`attach-chip ${a.imageData ? "image" : a.fileData ? "file" : a.mode}${isPreviewable ? " previewable" : ""}`}
-								title={baseTitle + (isPreviewable ? ` (${isImage ? t("toolImageZoom") : t("fileOpenPreview")})` : "")}
-								onClick={isPreviewable ? handlePreview : undefined}
-								role={isPreviewable ? "button" : undefined}
-								tabIndex={isPreviewable ? 0 : undefined}
-								onKeyDown={
-									isPreviewable
-										? (e) => {
-												if (e.key === "Enter" || e.key === " ") {
-													e.preventDefault();
-													handlePreview();
-												}
-											}
-										: undefined
-								}
-							>
-								{imgSrc ? (
-									<img
-										crossOrigin={appResourceCrossOrigin(imgSrc)}
-										src={imgSrc}
-										alt={a.name}
-										className="attach-thumb"
-									/>
-								) : a.fileData ? (
-									"📄"
-								) : a.isDir ? (
-									"📁"
-								) : a.mode === "page" ? (
-									"🌐"
-								) : a.mode === "canvas" ? (
-									"◇"
-								) : a.mode === "terminal" ? (
-									"🖥"
-								) : a.mode === "conversation" ? (
-									"💬"
-								) : a.mode === "reference" ? (
-									"🔗"
-								) : (
-									"📎"
-								)}
-								<span className="attach-label" title={a.name}>
-									{a.name}
-								</span>
-								{a.mode === "lines" && a.lines && (
-									<span className="attach-range">
-										L{a.lines.start}-{a.lines.end}
-									</span>
-								)}
-								<button
-									type="button"
-									className="attach-remove"
-									title={t("removeAttachment")}
-									onClick={(e) => {
-										e.stopPropagation();
-										onRemoveAttachment(attachmentKey(a));
-									}}
-								>
-									×
-								</button>
-							</span>
-						);
-					})}
-					<span className="attach-hint">{t("attachHint")}</span>
-				</div>
-			)}
+			<ComposerAttachmentChips
+				attachRowRef={attachRowRef}
+				attachments={attachments}
+				botDraftMode={botDraftMode}
+				onCancelBotDraft={() => setBotDraftMode(false)}
+				onRemoveAttachment={onRemoveAttachment}
+				onAnnotateImage={onAnnotateImage}
+			/>
 			{menu && menu.items.length > 0 && (
 				<div
 					className="slash-menu"
@@ -1964,24 +1223,6 @@ export const ChatInput = memo(function ChatInput({
 					))}
 				</div>
 			)}
-			{goalMode && (
-				<div className="goal-composer-hint" ref={goalHintRef} aria-label={t("goalBarHelp")}>
-					<FiTarget />
-					<span className="gch-lead">{t("goalComposerLead")}</span>
-					<span className="gch-sep" aria-hidden="true">
-						·
-					</span>
-					<span className="gch-tip">{t("goalComposerMaterials")}</span>
-					<span className="gch-sep" aria-hidden="true">
-						·
-					</span>
-					<span className="gch-tip">{t("goalComposerRefine")}</span>
-					<span className="gch-sep" aria-hidden="true">
-						·
-					</span>
-					<span className="gch-tip">{t("goalComposerHelp")}</span>
-				</div>
-			)}
 			<div className="inputbox" data-pi-anchor="composer">
 				<div
 					className={`composer-resize${composerH != null && composerH > COMPOSER_MIN_H + 4 ? " is-manual" : ""}`}
@@ -2005,7 +1246,7 @@ export const ChatInput = memo(function ChatInput({
 					onPointerMove={(e) => {
 						const d = dragResizeRef.current;
 						if (!d) return;
-						const maxCap = getComposerSafeMaxH();
+						const maxCap = getComposerSafeMaxH(COMPOSER_MAX_H);
 						const next = Math.min(maxCap, Math.max(COMPOSER_MIN_H, d.startH + (d.startY - e.clientY)));
 						d.next = next;
 						if (next <= COMPOSER_MIN_H + 4) {
@@ -2063,17 +1304,19 @@ export const ChatInput = memo(function ChatInput({
 								? t("chatInputGroupPlaceholderWithBot", { name: groupPrimaryBotName })
 								: t("chatInputGroupPlaceholder")
 							: connected
-								? streaming
-									? isDsh
-										? t("placeholderStreamingQueued")
-										: t("placeholderStreaming")
-									: goalMode
-										? t("goalBarPlaceholder")
-										: effectivePlanMode
-											? t("placeholderPlanMode")
-											: isModEnter
-												? t("placeholderIdleMod", { name: idleProjectName })
-												: t("placeholderIdle", { name: idleProjectName })
+								? questionTakesComposer && !goalMode
+									? t("placeholderQuestionSupplement")
+									: streaming
+										? t("placeholderStreaming")
+										: botDraftMode
+											? t("agentBotsCreatePlaceholder")
+											: goalMode
+												? t("goalBarPlaceholder")
+												: effectivePlanMode
+													? t("placeholderPlanMode")
+													: isModEnter
+														? t("placeholderIdleMod", { name: idleProjectName })
+														: t("placeholderIdle", { name: idleProjectName })
 								: t("placeholderConnecting")
 					}
 					disabled={!connected}

@@ -258,7 +258,7 @@ describe.skipIf(!existsSync(bash))("physical bash framing and status", () => {
 		["false # trailing comment", 1],
 		["cat <<'END'\nhello\nEND", 0],
 		["printf '%s\\n' \"a'b\"\nfalse", 1],
-		["echo syntax |", 2],
+		["echo syntax |", process.platform === "darwin" ? [1, 2] : 2],
 	])("preserves status for %s", (command, code) => {
 		const line = buildTerminalBashLine(command as string, undefined, nonce);
 		expect(line).not.toMatch(/[\r\n]/);
@@ -266,7 +266,8 @@ describe.skipIf(!existsSync(bash))("physical bash framing and status", () => {
 			encoding: "utf8",
 			stdio: ["pipe", "pipe", "pipe"],
 		});
-		expect(output).toContain(`[pi-exit-${nonce}:${code}]`);
+		const expected = Array.isArray(code) ? code : [code];
+		expect(expected.some((c) => output.includes(`[pi-exit-${nonce}:${c}]`))).toBe(true);
 	});
 
 	it("read consumes the user's next line rather than the completion marker", () => {

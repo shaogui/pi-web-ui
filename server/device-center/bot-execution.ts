@@ -9,6 +9,7 @@ import type { ClientMessage } from "../protocol.js";
 import type { LocalBot } from "./bots.js";
 import { getBotExecutionInstructions } from "./execution-instructions.js";
 import { buildBotMemoryInjection, createBotMemory } from "./bot-memory.js";
+import { createMemoryWriteQuota, type MemoryWriteQuota } from "./bot-memory-quota.js";
 import type { GroupTaskContext } from "./group-context.js";
 import { checkGroupTaskPlanGuard, isGroupToolForbiddenInPlanCatalog } from "./group-plan-guard.js";
 
@@ -17,6 +18,8 @@ export interface BotExecutionCapability {
 	readonly instructions: string;
 	/** 记忆目录（私产，跨项目）。缺失 = 本次执行不开放记忆工具。 */
 	readonly memoryRoot?: string;
+	/** 记忆写入配额（每回合 ≤2 / 每会话 ≤20，服务端执行）；有 `memoryRoot` 才建。 */
+	readonly memoryQuota?: MemoryWriteQuota;
 	/** 启动时装载的记忆块（常驻 + 目录 + 预取），由 runtime 异步预读后带入；每轮前可刷新。 */
 	readonly memoryBlock?: string;
 	/**
@@ -193,9 +196,13 @@ export function registerBotExecution(
 	let memoryBlock = context?.memoryBlock;
 	// 私聊直接声明 `chat: true`；历史 `kind:"direct"` 房间按同一语义处理。
 	const directChat = context?.chat === true || context?.groupContext?.roomKind === "direct";
+	// 记忆写入配额：一次执行 = 一个回合起点；有记忆目录才建（没有 `memory` 工具就不限也无意义）。
+	const memoryQuota = context?.memoryRoot ? createMemoryWriteQuota() : undefined;
+	memoryQuota?.beginTurn();
 	const capability: BotExecutionCapability = {
 		bot: snapshot,
 		memoryRoot: context?.memoryRoot,
+		memoryQuota,
 		get memoryBlock() {
 			return memoryBlock;
 		},

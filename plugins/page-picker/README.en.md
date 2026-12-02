@@ -147,7 +147,7 @@ Remote caveats:
 | Address not authorized                                   | Explicit "Not authorized `https://pi.example.com/*` — go to the options page and click authorize", plus copy fallback                       |
 | Several tabs open (including the site you are debugging) | Re-verified by URL, delivered only to the pi-web-ui page; **never injected into the debug site or a prefix-similar site**                   |
 | Reverse proxy with a sub-path (`https://host/pi/`)       | Supported (authorization is per origin, page matching uses the path prefix you entered)                                                     |
-| `PI_WEB_TOKEN` enabled                                   | Irrelevant to the extension: auth is carried by the page itself (cookie/URL); the extension only writes into an already signed-in page      |
+| `KEEL_TOKEN` enabled                                     | Irrelevant to the extension: auth is carried by the page itself (cookie/URL); the extension only writes into an already signed-in page      |
 | HTTPS + self-signed cert                                 | The browser must trust that cert first, otherwise the page won't open and there is nothing to inject into                                   |
 | Server and browser on different machines                 | No problem at all; the extension never talks to the server directly (only "Test connection" on the options page fetches `/api/health` once) |
 

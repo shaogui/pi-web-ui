@@ -89,19 +89,16 @@ describe("canvas pointer and capability controls", () => {
 		).toBeTruthy();
 		expect(el.querySelector('.canvas-node-card[data-canvas-node-id="n1"]')).toBeTruthy();
 	});
-	it.each(["cron", "webhook", "memory", "subflow"] as const)(
-		"blocks %s execution and hides editable config",
-		(role) => {
-			const p = props(role);
-			const el = mount(createElement(CanvasNodeCard, p));
-			const button = el.querySelector(".canvas-btn.run") as HTMLButtonElement;
-			expect(button.disabled).toBe(true);
-			expect(el.querySelector('[role="alert"]')?.textContent).toMatch(/未实现|Not implemented/);
-			expect(el.querySelector(".canvas-instruction-input")).toBeNull();
-			act(() => button.click());
-			expect(p.onRun).not.toHaveBeenCalled();
-		},
-	);
+	it.each(["memory", "subflow"] as const)("blocks %s execution and hides editable config", (role) => {
+		const p = props(role);
+		const el = mount(createElement(CanvasNodeCard, p));
+		const button = el.querySelector(".canvas-btn.run") as HTMLButtonElement;
+		expect(button.disabled).toBe(true);
+		expect(el.querySelector('[role="alert"]')?.textContent).toMatch(/未实现|Not implemented/);
+		expect(el.querySelector(".canvas-instruction-input")).toBeNull();
+		act(() => button.click());
+		expect(p.onRun).not.toHaveBeenCalled();
+	});
 	it("portals the palette to body and closes on outside click", () => {
 		const graph = SQUAD_TEMPLATES[0].createGraph();
 		const p: CanvasToolbarProps = {
@@ -114,6 +111,7 @@ describe("canvas pointer and capability controls", () => {
 			onRunAll: vi.fn(),
 			onStopAll: vi.fn(),
 			onResetStatus: vi.fn(),
+			onOpenTriggers: vi.fn(),
 			onCreateGraph: vi.fn(),
 			onDeleteGraph: vi.fn(),
 			onRenameGraph: vi.fn(),
@@ -134,10 +132,14 @@ describe("canvas pointer and capability controls", () => {
 		const menu = document.body.querySelector(".canvas-node-palette") as HTMLElement;
 		expect(menu.parentElement).toBe(document.body);
 		expect(menu.style.position).toBe("fixed");
-		expect([...menu.querySelectorAll("b")].map((b) => b.textContent).join(" ")).not.toMatch(
-			/Webhook|Cron|Memory|Subflow|定时触发|记忆读写/,
-		);
+		expect([...menu.querySelectorAll("b")].map((b) => b.textContent).join(" ")).not.toMatch(/Memory|Subflow|记忆读写/);
+		expect(menu.textContent).toMatch(/Webhook|Schedule|Speech/);
 		act(() => document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
 		expect(document.body.querySelector(".canvas-node-palette")).toBeNull();
+		const triggerButton = [...el.querySelectorAll("button")].find(
+			(button) => button.textContent?.includes("Triggers") || button.textContent?.includes("触发器"),
+		)!;
+		act(() => triggerButton.click());
+		expect(p.onOpenTriggers).toHaveBeenCalledOnce();
 	});
 });

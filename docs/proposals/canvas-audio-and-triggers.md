@@ -1,8 +1,12 @@
 # Canvas 音频节点与自动触发（issue #950）落地方案
 
+> **落地状态（2026-11-30）**：P1–P4 的核心能力已实现。语音节点、STT 宿主注册表、Webhook/watch/poll、幂等去重、每图 FIFO、版本化触发源、健康快照与画布侧面板均已接入；定时任务继续复用 `SchedulerStore`。实际边界以 [`architecture-canvas.md`](../architecture-canvas.md#事件触发与无人值守) 与 [`architecture-canvas.md`](../architecture-canvas.md#语音节点与媒体) 为准，本文保留为设计决策与反向清单。
+>
+> **已采用的取舍**：STT 走 `host.stt.registerEngine`；保持 30 分钟整轮死线；定时任务不迁入事件入口；provider/model 放节点 `config`；`cron`/`webhook` 保留为触发源锚点；文件源只支持本机目录。事件只从图根启动，不引入任意入口节点语义。
+>
 > **一句话**：Canvas 的**数据通道只有一条**（`artifact.text` → `edge.lastHandoffSummary`），**时间触发的底座已经有了**（`SchedulerStore` 的 `target: "canvas"`），**TTS 中心已经能进程内复用**（`ttsService`）；真正缺的是三件东西——一个**确定性音频节点**、一个**进程内 STT 服务**、以及一个**图外的事件触发层 + 去重键**。
 >
-> 本文只讲设计与边界，不含实现，不改任何源码。所有「现状」断言都带 `file:line` 或文档锚点。
+> 本文保留原始设计、证据索引与分期验收谓词；实现后的真值以 architecture 文档和源码为准。所有「现状」断言均对应设计时的 `file:line` 或文档锚点。
 
 ---
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getLocalBotOptions } from "../../server/device-center/bot-catalog.js";
@@ -12,7 +12,7 @@ afterEach(async () => {
 	for (const path of cleanups.splice(0)) await rm(path, { recursive: true, force: true });
 });
 async function fixture() {
-	const root = await mkdtemp(join(tmpdir(), "bot-catalog-"));
+	const root = await realpath(await mkdtemp(join(tmpdir(), "bot-catalog-")));
 	cleanups.push(root);
 	const cwd = join(root, "project");
 	const agentDir = join(root, "agent");

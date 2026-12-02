@@ -94,10 +94,10 @@ async function remoteCliControl(service: PersistenceService, uri: string, key: s
 		"set +x",
 		"unset TMUX TMUX_PANE",
 		"umask 077",
-		"PI_WEB_TMUX_UID=$(id -u) || exit 125",
-		'case "$PI_WEB_TMUX_UID" in ""|*[!0-9]*) exit 125;; esac',
-		`PI_WEB_SOCKET="/tmp/tmux-$PI_WEB_TMUX_UID/${sessionName}"`,
-		'[ ! -L "$PI_WEB_SOCKET" ] || exit 125',
+		"KEEL_TMUX_UID=$(id -u) || exit 125",
+		'case "$KEEL_TMUX_UID" in ""|*[!0-9]*) exit 125;; esac',
+		`KEEL_SOCKET="/tmp/tmux-$KEEL_TMUX_UID/${sessionName}"`,
+		'[ ! -L "$KEEL_SOCKET" ] || exit 125',
 		`pi_tmux() { TMUX_TMPDIR=/tmp ${q(executable)} -f /dev/null -L ${q(sessionName)} "$@"; }`,
 	].join("\n");
 	const exec = async (script: string, requestSignal?: AbortSignal) => {
@@ -115,13 +115,13 @@ async function remoteCliControl(service: PersistenceService, uri: string, key: s
 		const marker = randomBytes(16).toString("hex");
 		const result = await exec(
 			[
-				`if PI_WEB_STATE=$(LC_ALL=C pi_tmux display-message -p -t ${q(sessionName)} ${q(`${marker}|#{@pi-web-owner}|#{@pi-web-state}|#{pane_dead}|#{pane_dead_status}|#{pid}|#{session_id}|#{@pi-web-generation}`)} 2>&1); then`,
-				'    printf "%s\\n" "$PI_WEB_STATE"',
+				`if KEEL_STATE=$(LC_ALL=C pi_tmux display-message -p -t ${q(sessionName)} ${q(`${marker}|#{@pi-web-owner}|#{@pi-web-state}|#{pane_dead}|#{pane_dead_status}|#{pid}|#{session_id}|#{@pi-web-generation}`)} 2>&1); then`,
+				'    printf "%s\\n" "$KEEL_STATE"',
 				"  else",
 				// tmux leaves a stale Unix socket after the last session. These kernel/client errors prove
 				// the private server is gone; SSH failures never reach this branch and still reject.
-				'    case "$PI_WEB_STATE" in',
-				'      "no server running on $PI_WEB_SOCKET"|"error connecting to $PI_WEB_SOCKET (Connection refused)"|"error connecting to $PI_WEB_SOCKET (No such file or directory)")',
+				'    case "$KEEL_STATE" in',
+				'      "no server running on $KEEL_SOCKET"|"error connecting to $KEEL_SOCKET (Connection refused)"|"error connecting to $KEEL_SOCKET (No such file or directory)")',
 				`        printf '%s\\n' ${q(`${marker}|absent`)};;`,
 				"      *) exit 125;;",
 				"    esac",
@@ -197,7 +197,7 @@ export async function attachPersistentRemoteNativeCli(
 		if (!state.id) throw new Error("Remote CLI tmux session is missing; retry to resume the CLI");
 		const q = shellQuotePosix;
 		const token = randomBytes(16).toString("hex");
-		const prefix = `__PI_WEB_ATTACH_${token}_`;
+		const prefix = `__KEEL_ATTACH_${token}_`;
 		const condition = `#{&&:#{==:#{pid},${state.pid}},#{&&:#{==:#{session_id},${state.id}},#{&&:#{==:#{@pi-web-owner},${key}},#{==:#{@pi-web-generation},${state.generation}}}}}`;
 		const args = [
 			"-f",
@@ -333,22 +333,22 @@ export async function openPersistentRemoteNativeCli(
 					if (!state.alive) {
 						const paneBootstrap = bootstrap
 							.replace(
-								`trap 'stty "$PI_WEB_BOOTSTRAP_TTY" 2>/dev/null' 0`,
+								`trap 'stty "$KEEL_BOOTSTRAP_TTY" 2>/dev/null' 0`,
 								[
-									"PI_WEB_BOOTSTRAP_PID=$$",
-									'(sleep 25; kill -TERM "$PI_WEB_BOOTSTRAP_PID" 2>/dev/null) </dev/null >/dev/null 2>&1 &',
-									"PI_WEB_BOOTSTRAP_WATCHDOG=$!",
-									`trap 'kill "$PI_WEB_BOOTSTRAP_WATCHDOG" 2>/dev/null; stty "$PI_WEB_BOOTSTRAP_TTY" 2>/dev/null' 0`,
+									"KEEL_BOOTSTRAP_PID=$$",
+									'(sleep 25; kill -TERM "$KEEL_BOOTSTRAP_PID" 2>/dev/null) </dev/null >/dev/null 2>&1 &',
+									"KEEL_BOOTSTRAP_WATCHDOG=$!",
+									`trap 'kill "$KEEL_BOOTSTRAP_WATCHDOG" 2>/dev/null; stty "$KEEL_BOOTSTRAP_TTY" 2>/dev/null' 0`,
 								].join("\n"),
 							)
 							.replace(
-								'eval "$PI_WEB_BOOTSTRAP_PAYLOAD" || exit 125',
+								'eval "$KEEL_BOOTSTRAP_PAYLOAD" || exit 125',
 								[
-									'kill "$PI_WEB_BOOTSTRAP_WATCHDOG" 2>/dev/null; wait "$PI_WEB_BOOTSTRAP_WATCHDOG" 2>/dev/null',
-									"unset PI_WEB_BOOTSTRAP_WATCHDOG PI_WEB_BOOTSTRAP_PID",
+									'kill "$KEEL_BOOTSTRAP_WATCHDOG" 2>/dev/null; wait "$KEEL_BOOTSTRAP_WATCHDOG" 2>/dev/null',
+									"unset KEEL_BOOTSTRAP_WATCHDOG KEEL_BOOTSTRAP_PID",
 									prelude,
 									`pi_tmux set-option -t ${q(sessionName)} @pi-web-state running || exit 125`,
-									'eval "$PI_WEB_BOOTSTRAP_PAYLOAD" || exit 125',
+									'eval "$KEEL_BOOTSTRAP_PAYLOAD" || exit 125',
 								].join("\n"),
 							);
 						const cols = Math.max(2, Math.floor(options.cols) || 80);

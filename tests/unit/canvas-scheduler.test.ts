@@ -262,7 +262,7 @@ describe("Canvas scheduler run semantics", () => {
 	});
 
 	it("reports unsupported executors and blocks downstream without invoking an engine", async () => {
-		for (const role of ["cron", "webhook", "memory", "loop"] as const) {
+		for (const role of ["memory", "loop"] as const) {
 			const g = await admit(graph([node("unsupported", role), node("after")], [edge("unsupported", "after")]));
 			await orch.runAll(g);
 			expect(g.nodes[0].error).toContain("Unsupported canvas executor");

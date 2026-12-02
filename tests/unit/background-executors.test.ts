@@ -213,10 +213,10 @@ describe("PluginManager alwaysOn 作用域（无 WebSocket 连接时也应激活
 		mgr = new PluginManager(dir, dir);
 	});
 	afterEach(async () => {
-		await mgr.dispose();
-		rmSync(dir, { recursive: true, force: true });
 		(globalThis as Record<string, unknown>).__alwaysOnProbe = undefined;
 		delete (globalThis as Record<string, unknown>).__alwaysOnFail;
+		await mgr.dispose();
+		rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 	});
 
 	function makePlugin(id: string, opts: { alwaysOn?: boolean; body?: string } = {}): void {

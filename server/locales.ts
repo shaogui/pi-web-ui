@@ -198,7 +198,7 @@ export async function installPack(
 }
 
 export function resolveSystemDefaultLocale(env: Record<string, string | undefined> = process.env): string | null {
-	const explicit = (env.PI_WEB_LOCALE ?? "").trim();
+	const explicit = (env.KEEL_LOCALE ?? "").trim();
 	if (explicit) return explicit.toLowerCase();
 
 	const candidates = [env.LC_ALL, env.LC_MESSAGES, env.LANG, env.LANGUAGE];

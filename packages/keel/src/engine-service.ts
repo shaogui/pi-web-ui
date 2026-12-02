@@ -1,7 +1,7 @@
 /**
  * 引擎服务契约（唯一事实源）：一次运行里「谁能接客户端」与「一个会话能干什么」。
  *
- * 五个引擎（pi / dsh / claude / codex / durable）都实现 `EngineService`，
+ * 四个引擎（pi / claude / codex / durable）都实现 `EngineService`，
  * 每个引擎内部会话实现 `DispatchSession`。契约住在这里而不是 `index.ts`：
  * 入口是装配代码，服务模块反过来 import 它会把「入口当类型库用」，形成难以看清的循环边。
  */
@@ -79,6 +79,17 @@ export interface DispatchSession {
 	restartBgJob?(taskId: string): void;
 	setBackgroundKeep(port: number, keep: boolean): boolean;
 	cleanBackgroundLeftovers(minutesOverride?: number): Promise<number[]>;
+	/**
+	 * 往指定对话的转录里追加一条**结构化旁述**（custom 消息 + `details`，不触发新一轮）。
+	 *
+	 * 后台任务的状态通知就靠它落地：面板的「本对话的后台任务」只从转录派生，
+	 * 只发一个 notice 帧它看不见，任务会永远停在 running。
+	 * 不实现 = 该引擎只能发 notice（调用方按能力探测，不假装成功）。
+	 */
+	noteStructured?(
+		conversationId: string,
+		message: { customType: string; text: string; details?: unknown },
+	): Promise<void>;
 	newChat(
 		preset?: string,
 		ephemeral?: boolean,
@@ -120,6 +131,7 @@ export interface DispatchSession {
 	setSessionListLimit?(cwd: string, limit?: number): number;
 	pushProjects(): Promise<void>;
 	removeProject(path: string): Promise<void>;
+	renameProject?(path: string, name: string): Promise<void>;
 	createSandbox?(opts: { name?: string; sourcePath?: string; ephemeral?: boolean }): Promise<void>;
 	resetSandbox?(path?: string): Promise<void>;
 	persistSandbox?(path?: string): Promise<void>;
@@ -131,9 +143,12 @@ export interface DispatchSession {
 	switchWorktree?(path: string): Promise<void>;
 	removeWorktree?(path: string, force?: boolean): Promise<void>;
 	deleteSession(path: string): Promise<void>;
+	deleteProjectSessions?(path: string): Promise<void>;
 	renameSession(path: string, name: string): Promise<void>;
 	renameConversation(id: string, name: string): Promise<void>;
 	dismissConversation(id: string, withFinishedSubagents?: boolean, force?: boolean): Promise<void>;
+	/** 通知引擎当前是否为连接的主激活引擎；切走时非激活引擎可清理未保留的空白对话。 */
+	setEngineActive?(active: boolean): void;
 	dismissFinishedSubagents(parentId?: string): Promise<void>;
 	persistConversation?(id: string): Promise<void>;
 	setConversationPinned?(id: string, pinned: boolean): Promise<void>;
@@ -162,7 +177,7 @@ export interface DispatchSession {
 	copyEntry(src: string, destDir: string, move?: boolean): Promise<void>;
 	revealEntry(path: string): Promise<void>;
 	openDefaultEntry(path: string): Promise<void>;
-	listModels(): Promise<void>;
+	listModels(refresh?: boolean): Promise<void>;
 	setModel(modelId: string): Promise<void>;
 	setDefaultModel?(modelId: string): Promise<void>;
 	clearDefaultModel?(): void;
@@ -267,6 +282,7 @@ export interface DispatchSession {
 		signal: AbortSignal,
 	): Promise<import("./contracts/plugin.js").QuickAskConversationSnapshot | undefined>;
 	pushSettings(): void;
+	pushDefaultModel?(): void;
 	refreshSettings(): void;
 	setSettings(partial: {
 		promptMode?: "append" | "replace";
@@ -297,6 +313,7 @@ export interface DispatchSession {
 		quickAskThinking?: ThinkingLevel;
 		botDraftModel?: string | null;
 		botDraftThinking?: ThinkingLevel;
+		botDraftPrompt?: string;
 		quickAskSystemPrompt?: string;
 		quickAskExplainPrompt?: string;
 		quickAskTranslateModel?: import("./quick-ask-settings.js").QuickAskSettings["quickAskTranslateModel"];
@@ -311,12 +328,6 @@ export interface DispatchSession {
 		reviewDisabledSkills?: string[];
 	}): Promise<void>;
 	reloadExtensions(): Promise<void>;
-	listDshPatches?(): Promise<void>;
-	rescanDshPatches?(): Promise<void>;
-	installDshPatch?(spec: string, id?: string): Promise<void>;
-	toggleDshPatch?(name: string, enabled: boolean): Promise<void>;
-	deleteDshPatch?(name: string): Promise<void>;
-	fetchDshMarket?(force?: boolean): Promise<void>;
 	refreshAgentPresets?(): Promise<void>;
 	selectAgentPreset?(preset: string): Promise<void>;
 	setDefaultAgentPreset?(preset: string): Promise<void>;
@@ -337,6 +348,15 @@ export interface DispatchSession {
 	): boolean;
 	resolvePageCall?(id: string, ok: boolean, result?: unknown, error?: string): void;
 	resolvePhoneCall?(id: string, ok: boolean, result?: unknown, error?: string): void;
+	/**
+	 * 手机操控的**发起端**（工具用，不是 wire 命令）：挂起表与帧出口都在引擎内部。
+	 * 与 `resolvePhoneCall` 配对——只回包不发起，`phone` 工具就没有可调的口。
+	 */
+	phoneCall?(
+		req: import("./contracts/phone.js").PhoneCallRequest,
+		signal: { aborted?: boolean },
+		conversationId?: string,
+	): Promise<import("./contracts/phone.js").PhoneCallResult>;
 	forkSession?(messageId: string, position?: "before" | "at", conversationId?: string): Promise<void>;
 	rollbackSession?(messageId: string, conversationId?: string, restoreWorkspace?: boolean): Promise<void>;
 	resolveToolApproval?(

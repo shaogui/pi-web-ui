@@ -1,6 +1,8 @@
 import type { DispatchSession } from "../engine-service.js";
 import type { ModelAdminPort } from "../contracts/model-admin.js";
 import type { SettingsStorePort } from "../contracts/settings-store.js";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import type { ServerMessage } from "../protocol.js";
 import type { Conversation } from "../kernel/conversation/index.js";
 import { DEFAULT_GOAL_PREFS, goalStatusOfPrefs } from "../domains/goals/handlers.js";
@@ -108,6 +110,14 @@ async function openLeadingConversation(runtime: ClientRuntime, sessions: Session
 	// 老 `ClientSession.create` 用 `SessionManager.continueRecent`：续工作区里最近那份转录，
 	// 而不是永远从空白开始（否则重连后历史全丢、左栏也没有「当前对话」）。
 	const recent = await runtime.leadingSessionFile();
+	// 这份转录可能已经在本页开着（钉住的会话 / 恢复的运行列表 / 重连后的第二条连接）：
+	// 直接复用并激活，不能再建一条顶着它的新对话（`registry.add` 也会 fail-closed，#1040）。
+	const opened = recent ? runtime.registry.bySessionFile(recent) : undefined;
+	if (opened) {
+		runtime.registry.activate(opened.id);
+		runtime.publisher.switchConversation(opened.id);
+		return;
+	}
 	const conv: Conversation = runtime.createConversation(recent ? { sessionFile: recent } : undefined);
 	try {
 		await sessions.ensure(conv);
@@ -187,6 +197,8 @@ function pushConnectFrames(input: ConnectFrameInput, dispatch: DispatchSession):
 	void runtime.optionalFrames()?.refreshSessions();
 	// 14 待答问卷队列（question_queue）：连接期推一次，恢复待处理问卷。
 	runtime.pushQuestionQueue();
+	// 15 扩展状态栏 / widget（重连或会话已挂载条目时同步给新连接）。
+	faces.uiBridge?.syncCurrent?.();
 }
 
 export interface ConnectionInitInput extends ConnectFrameInput {
@@ -199,9 +211,58 @@ export interface ConnectionInitInput extends ConnectFrameInput {
  * 连接期的唯一入口（`CoreEngine.attach()` 建好运行时之后调一次）。
  * 返回「重推连接期初始态」的闭包：重连复用同一个运行时时，`attach()` 直接调它。
  */
+const MAX_PINNED_PREOPEN = 12;
+
+function normalizePathKey(p: string): string {
+	const abs = resolve(p);
+	return process.platform === "win32" ? abs.toLowerCase() : abs;
+}
+
+/**
+ * 预开当前工作区钉住（📌）的会话，使其在重启重连后仍出现在左侧「运行的对话」列表（#1029）。
+ * 已由 `openLeadingConversation` 打开的会话跳过；单个损坏或缺失文件只跳过不阻塞连接。
+ */
+async function openPinnedConversations(
+	runtime: ClientRuntime,
+	sessions: SessionRegistry,
+	stateStore: SettingsStorePort,
+): Promise<void> {
+	if (runtime.isDisposed()) return;
+	const pinnedPaths = stateStore.getPinnedSessions?.(runtime.cwd) ?? [];
+	if (pinnedPaths.length === 0) return;
+	const alreadyOpen = new Set(
+		runtime.registry
+			.list()
+			.map((c) => c.meta.sessionFile)
+			.filter((f): f is string => typeof f === "string" && f.length > 0)
+			.map(normalizePathKey),
+	);
+	for (const sessionPath of pinnedPaths) {
+		if (runtime.isDisposed() || runtime.registry.list().length >= MAX_PINNED_PREOPEN) break;
+		if (!sessionPath || !existsSync(sessionPath)) continue;
+		if (alreadyOpen.has(normalizePathKey(sessionPath))) continue;
+		// 注册表的键就是原样路径：归一化键对不上时，这里再查一次原键（#1040：同一份转录只能一个持有者）。
+		if (runtime.registry.bySessionFile(sessionPath)) continue;
+		let conv: Conversation;
+		try {
+			conv = runtime.openBackgroundConversation({ sessionFile: sessionPath });
+		} catch {
+			// 已有持有者 / 其他 refuse：单个钉住会话失败不该拖垮整条连接初始化。
+			continue;
+		}
+		alreadyOpen.add(normalizePathKey(sessionPath));
+		try {
+			await sessions.ensure(conv);
+		} catch {
+			// 单个钉住会话损坏时保留行或跳过，不阻塞整条连接初始化。
+		}
+	}
+}
+
 export async function initializeConnection(input: ConnectionInitInput): Promise<() => void> {
 	const dispatch = input.runtime.handlers();
 	await openLeadingConversation(input.runtime, input.sessions);
+	await openPinnedConversations(input.runtime, input.sessions, input.stateStore);
 	applyQuiesceGate(dispatch, { isQuiesced: input.isQuiesced, emit: input.emit });
 	const pushInitial = (): void => pushConnectFrames(input, dispatch);
 	pushInitial();

@@ -9,6 +9,7 @@ import type {
 	CanvasNode,
 	CanvasNodeLogEntry,
 	CanvasNodeLogKind,
+	CanvasRunInput,
 	ServerMessage,
 	UiMessage,
 } from "../protocol.js";
@@ -40,6 +41,10 @@ import {
 } from "./canvas-scheduler.js";
 
 import { CanvasRuntimeError, canvasErrorMessage, canvasRuntimeMessage } from "./canvas-runtime-messages.js";
+import { assertCanvasRunInput } from "./canvas-validation.js";
+import { describeCanvasMedia } from "./canvas-media.js";
+import { formatCanvasRunInput } from "./canvas-run-input.js";
+import { executeCanvasSpeechNode } from "./canvas-speech.js";
 
 export type CanvasEventBroadcaster = (msg: ServerMessage) => void;
 export type EngineServiceGetter = (engine: CanvasEngineId) => any;
@@ -97,6 +102,19 @@ export class CanvasOrchestrator {
 
 	setBroadcaster(broadcaster: CanvasEventBroadcaster): void {
 		this.broadcaster = broadcaster;
+	}
+
+	isGraphRunning(graphId: string): boolean {
+		const status = this.runningGraphs.get(graphId)?.status;
+		return (
+			status === "running" ||
+			status === "waiting_approval" ||
+			[...this.activeExecutions.values()].some((e) => e.graphId === graphId)
+		);
+	}
+
+	graphStatus(graphId: string): CanvasGraph["status"] | undefined {
+		return this.runningGraphs.get(graphId)?.status;
 	}
 
 	private broadcast(msg: ServerMessage): void {
@@ -445,7 +463,7 @@ export class CanvasOrchestrator {
 		};
 		try {
 			releaseSlot = await this.executionQueue.acquire(controller.signal);
-			if (["cron", "webhook", "memory", "loop"].includes(node.role))
+			if (["memory", "loop"].includes(node.role))
 				throw new CanvasRuntimeError(`Unsupported canvas executor: ${node.role}`, "error.unsupportedExecutor", {
 					role: node.role,
 				});
@@ -498,10 +516,13 @@ export class CanvasOrchestrator {
 					? `pstack: ${String(node.config?.skill || "poteto-mode")}`
 					: node.role === "skill"
 						? `skill: ${String(node.config?.skillName || node.config?.skill || "soul")}`
-						: node.role;
-			node.currentAction = `[${node.engine.toUpperCase()}] 启动 ${node.model} 执行中 (${roleDetail})...`;
+						: node.role === "speech"
+							? `speech: ${String(node.config?.provider || "builtin")}`
+							: node.role;
+			const displayEngine = node.role === "speech" ? String(node.config?.provider || "builtin") : node.engine;
+			node.currentAction = `[${displayEngine.toUpperCase()}] 启动 ${node.model} 执行中 (${roleDetail})...`;
 			node.currentActionMessage = canvasRuntimeMessage("action.starting", {
-				engine: node.engine.toUpperCase(),
+				engine: displayEngine.toUpperCase(),
 				model: node.model,
 				role: roleDetail,
 			});
@@ -533,8 +554,12 @@ export class CanvasOrchestrator {
 				}
 			}
 
+			const isRoot = !graph.edges.some((edge) => edge.targetNodeId === nodeId && !isCanvasBackedge(edge));
+			const triggerContext = isRoot ? formatCanvasRunInput(graph.run?.input) : "";
 			const rawInstruction =
-				initialPrompt?.trim() || node.instruction?.trim() || node.systemPromptOverride?.trim() || "";
+				triggerContext && !initialPrompt?.trim()
+					? node.instruction?.trim() || node.systemPromptOverride?.trim() || ""
+					: initialPrompt?.trim() || node.instruction?.trim() || node.systemPromptOverride?.trim() || "";
 			let expandedInstruction = rawInstruction;
 			if (contractContext) {
 				expandedInstruction = expandedInstruction.replace(
@@ -547,16 +572,22 @@ export class CanvasOrchestrator {
 				(!expandedInstruction.trim() || expandedInstruction.trim() === contractContext.trim());
 			const cfgEntries = Object.entries(node.config ?? {}).filter((entry) => entry[1] !== undefined && entry[1] !== "");
 			let configContext = "";
-			if (!isCanvasPassthroughRole(node.role) && node.role !== "transform" && cfgEntries.length > 0) {
+			if (
+				!isCanvasPassthroughRole(node.role) &&
+				!["transform", "speech"].includes(node.role) &&
+				cfgEntries.length > 0
+			) {
 				configContext = `\n[Node-specific parameters]:\n${cfgEntries.map((entry) => `${entry[0]}=${String(entry[1])}`).join("; ")}\n`;
 			}
 			let prompt = isInputOnly
 				? `${contractContext}${configContext ? `\n${configContext}` : ""}`
 				: `${expandedInstruction || "Carry out the development task according to your role."}\n${configContext}${contractContext}`;
+			if (triggerContext) prompt += `\n\n${triggerContext}`;
 
 			if (
 				!contractContext.trim() &&
 				!initialPrompt?.trim() &&
+				!triggerContext.trim() &&
 				!node.instruction?.trim() &&
 				!isCanvasPassthroughRole(node.role)
 			) {
@@ -628,7 +659,7 @@ export class CanvasOrchestrator {
 						question: judgeAsk.slice(0, 200),
 					}),
 				);
-			} else if (!isCanvasPassthroughRole(node.role) && node.role !== "transform") {
+			} else if (!isCanvasPassthroughRole(node.role) && !["transform", "speech"].includes(node.role)) {
 				prompt += `\n\n[Automated workflow execution rules]:
 1. Proceed autonomously: this is an unattended collaborative workflow. Do not stop to ask the user questions or wait for a human decision. Resolve branches using sound engineering judgment and continue.
 2. Avoid blocking the terminal: do not leave long-running services or verification commands in the foreground. Check and resolve occupied ports (such as 3000/3001), and stop and clean up all background child processes when verification finishes.
@@ -636,13 +667,59 @@ export class CanvasOrchestrator {
 			}
 			// 材料：只有节点材料非空时才动 prompt（R10）；形态与文案分别只由 material 层两函数产出。
 			const materialNotice: string[] = [];
-			if (!wantAiJudge && !isCanvasPassthroughRole(node.role) && node.role !== "transform") {
+			if (!wantAiJudge && !isCanvasPassthroughRole(node.role) && !["transform", "speech"].includes(node.role)) {
 				const prepared = await this.prepareNodeMaterials(graph, node, resolvedCwd);
 				if (prepared.block) prompt = `${prompt}\n\n${prepared.block}`;
 				materialNotice.push(...prepared.notice);
 			}
 			if (materialNotice.length > 0) this.appendLog(graph.id, nodeId, "system", materialNotice.join("；"));
 			this.appendLog(graph.id, nodeId, "prompt", prompt.slice(0, 2000));
+			if (node.role === "speech") {
+				node.currentAction = `正在执行语音节点 (${String(node.config?.provider || "builtin")})...`;
+				node.currentActionMessage = canvasRuntimeMessage("action.speechStarted", {
+					provider: String(node.config?.provider || "builtin"),
+				});
+				const result = await executeCanvasSpeechNode({
+					dataDir: this.dataDir,
+					graph,
+					node,
+					cwd: resolvedCwd,
+					contractContext,
+					signal: controller.signal,
+					isCurrent,
+				});
+				if (!isCurrent()) return;
+				node.status = "done";
+				node.currentAction = "语音节点完成";
+				node.currentActionMessage = canvasRuntimeMessage("action.speechCompleted");
+				node.lastOutputSummary = result.text;
+				node.actualModel = result.model || result.engine;
+				await captureControlArtifact();
+				if (!isCurrent()) return;
+				node.artifact!.media = result.media;
+				this.appendLog(graph.id, nodeId, "done", result.text.slice(0, 2000));
+				if (!isCurrent()) return;
+				releaseCapacity();
+				this.activeExecutions.delete(execKey);
+				this.queueRuntimeSave(graph);
+				this.broadcastCanvasRuntime(graph);
+				this.broadcast({
+					type: "canvas_node_event",
+					graphId: graph.id,
+					nodeId,
+					event: "done",
+					currentAction: node.currentAction,
+					currentActionMessage: node.currentActionMessage,
+					summary: node.lastOutputSummary,
+				});
+				await this.handleDownstreamEdges(
+					graph,
+					node,
+					undefined,
+					() => lifecycleCurrent() && !controller.signal.aborted,
+				);
+				return;
+			}
 			if (node.role === "transform") {
 				const transformed = executeTransformNode(graph, node);
 				node.status = "done";
@@ -675,7 +752,7 @@ export class CanvasOrchestrator {
 				return;
 			}
 			if (!wantAiJudge && isCanvasPassthroughRole(node.role)) {
-				const passthroughSummary = buildPassthroughSummary(node, contractContext, initialPrompt);
+				const passthroughSummary = buildPassthroughSummary(node, contractContext, initialPrompt, graph.run?.input);
 				if (node.role === "human") {
 					node.status = "waiting_approval";
 					node.currentAction =
@@ -880,8 +957,15 @@ export class CanvasOrchestrator {
 		}
 	}
 
-	async runAll(graph: CanvasGraph, initialPrompt?: string, runBase?: string, materials?: string[]): Promise<void> {
+	async runAll(
+		graph: CanvasGraph,
+		initialPrompt?: string,
+		runBase?: string,
+		materials?: string[],
+		input?: CanvasRunInput,
+	): Promise<void> {
 		if (!fsExistsSync(pathJoin(this.dataDir, "canvas", `${graph.id}.json`))) return;
+		if (input !== undefined) assertCanvasRunInput(input);
 		const current = this.runningGraphs.get(graph.id);
 		if (current && ["running", "waiting_approval"].includes(current.status))
 			throw new CanvasRuntimeError("Canvas graph already running", "error.graphRunning");
@@ -891,7 +975,13 @@ export class CanvasOrchestrator {
 		for (const key of this.feedbackArtifacts.keys())
 			if (key.startsWith(`${graph.id}:`)) this.feedbackArtifacts.delete(key);
 		this.graphGenerations.set(graph.id, (this.graphGenerations.get(graph.id) ?? 0) + 1);
-		graph.run = { id: randomUUID(), graphRev: graph.rev ?? 0, startedAt: Date.now(), scope: "all" };
+		graph.run = {
+			id: randomUUID(),
+			graphRev: graph.rev ?? 0,
+			startedAt: Date.now(),
+			scope: "all",
+			...(input ? { input } : {}),
+		};
 		graph.status = "running";
 		for (const node of graph.nodes) {
 			node.status = "idle";
@@ -989,6 +1079,12 @@ export class CanvasOrchestrator {
 		const rework: CanvasNode[] = [];
 		for (const edge of graph.edges.filter((e) => e.sourceNodeId === completedNode.id)) {
 			const back = isCanvasBackedge(edge);
+			const mediaContext = completedNode.artifact.media ? describeCanvasMedia(completedNode.artifact.media) : "";
+			const handoffText = completedNode.artifact.text || "";
+			const handoff =
+				mediaContext && !handoffText.includes(mediaContext)
+					? `${handoffText}${handoffText ? "\n" : ""}${mediaContext}`
+					: handoffText;
 			const selected = back
 				? decision === "reject"
 				: via !== "reject" &&
@@ -1001,7 +1097,7 @@ export class CanvasOrchestrator {
 								: true);
 			edge.runId = graph.run?.id;
 			edge.active = selected;
-			edge.lastHandoffSummary = selected ? completedNode.artifact.text : undefined;
+			edge.lastHandoffSummary = selected ? handoff : undefined;
 			if (selected)
 				this.appendLog(
 					graph.id,
@@ -1599,7 +1695,8 @@ function executeTransformNode(graph: CanvasGraph, node: CanvasNode): string {
 		.filter(Boolean)
 		.join("\n")
 		.trim();
-	const fallbackInput = rawInput || String(cfg["input"] ?? "");
+	const fallbackInput =
+		rawInput || String(cfg["input"] ?? "") || graph.run?.input?.text?.trim() || formatCanvasRunInput(graph.run?.input);
 	try {
 		if (mode === "json2text") {
 			if (!fallbackInput) return "[Format conversion " + node.title + "] Empty input; no output";
@@ -1642,9 +1739,15 @@ function normalizeCanvasModelId(raw: string): string {
 	return `${provider}/${rest}`;
 }
 
-function buildPassthroughSummary(node: CanvasNode, contractContext: string, initialPrompt?: string): string {
+function buildPassthroughSummary(
+	node: CanvasNode,
+	contractContext: string,
+	initialPrompt?: string,
+	runInput?: CanvasRunInput,
+): string {
 	const cfg = (node as { config?: Record<string, string | number | boolean> }).config ?? {};
 	const cfgText = Object.entries(cfg)
+		.filter(([key]) => !/(token|secret|password)/i.test(key))
 		.map(([k, v]) => `${k}=${String(v)}`)
 		.slice(0, 8)
 		.join("; ");
@@ -1658,16 +1761,18 @@ function buildPassthroughSummary(node: CanvasNode, contractContext: string, init
 			return `[Human approval ${node.title}] ${cfgText ? `Approval hint: ${cfgText}` : ""}\nWaiting for approval or rejection in the node drawer. Upstream deliverables:\n${contract}`;
 		case "trigger": {
 			const popup = (initialPrompt ?? "").trim();
-			const payload = popup || String(cfg["payload"] ?? "").trim() || String(node.instruction ?? "").trim();
+			const eventText = runInput?.text?.trim() || formatCanvasRunInput(runInput);
+			const payload =
+				popup || eventText || String(cfg["payload"] ?? "").trim() || String(node.instruction ?? "").trim();
 			const extra = contractContext || "";
 			if (payload)
 				return `[Manual trigger · Task input ${node.title}] Task:\n${payload}${extra ? "\nUpstream input:\n" + extra : ""}`;
 			return `[Manual trigger · Task input ${node.title}]${extra ? "Upstream input:\n" + extra : "(No payload; starting directly)"}`;
 		}
 		case "cron":
-			return `[Scheduled trigger ${node.title}] Schedule: ${cfgText || "No Cron configured (manual start by default)"}\nUpstream deliverables:\n${contract}`;
+			return `[Scheduled trigger ${node.title}] Schedule: ${cfgText || "No Cron configured (manual start by default)"}\nUpstream deliverables:\n${contract}${runInput ? `\n${formatCanvasRunInput(runInput)}` : ""}`;
 		case "webhook":
-			return `[Webhook trigger ${node.title}] Connection configuration: ${cfgText || "No path configured"}\nUpstream deliverables:\n${contract}`;
+			return `[Webhook trigger ${node.title}] Connection configuration: ${cfgText || "No path configured"}\nUpstream deliverables:\n${contract}${runInput ? `\n${formatCanvasRunInput(runInput)}` : ""}`;
 		case "merge":
 			return `[Merge ${node.title}] Combined upstream deliverables:\n${contract}`;
 		case "memory":

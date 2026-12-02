@@ -115,7 +115,10 @@ export async function requestJson(host, url, init = {}) {
 			}
 		}
 		if (res?.error) throw new Error(String(res.error));
-		if (!res?.ok) {
+		// 宿主的 `ok` 只代表「请求发出去了」：它对 4xx/5xx 也回 ok:true（带真实 status）。
+		// 只看 ok 会把「401 / invalid_grant」当成成功，把厂商的错误 JSON 当数据用 ——
+		// 续期、登录失效、限流这些分支就全部失效了，所以必须同时看 HTTP 状态。
+		if (!res?.ok || (status >= 400 && status <= 599)) {
 			const err = /** @type {Error & { status?: number, code?: string }} */ (new Error(""));
 			err.status = status;
 			const inner = data?.error;
@@ -222,6 +225,8 @@ export function makeProvider(id, patch) {
 		extra: Array.isArray(patch.extra) ? patch.extra : [],
 		error: patch.error ?? "",
 		hint: patch.hint ?? "",
+		// 英文提示也得落到记录上：卡片按界面语言在 hint / hintEn 里选一份
+		hintEn: patch.hintEn ?? "",
 		checkedAt: new Date().toISOString(),
 	};
 }

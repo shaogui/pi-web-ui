@@ -1,6 +1,16 @@
 import type { NativeCliInheritModel } from "./engine-catalog.js";
+import type { BgServer } from "./protocol-background.js";
 import type { ModelErrorReport } from "./model-error.js";
 import type { ChatDecorationSpec } from "../../../shared/chat-decorations.js";
+import type {
+	CanvasCustomCard,
+	CanvasGraph,
+	CanvasGraphSummary,
+	CanvasMessage,
+	CanvasNodeLogEntry,
+	CanvasTriggerDraft,
+	CanvasTriggerView,
+} from "./protocol-canvas.js";
 
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
 
@@ -907,7 +917,7 @@ export interface KernelPublicInfo {
 	protocol: number;
 	/** 内核要求的最低壳能力版本：高过客户端自己的 SHELL_CAPABILITY_VERSION 就先更新壳。 */
 	minShell: number;
-	/** `disabled` = 显式关掉了数据目录单实例锁（PI_WEB_ALLOW_MULTI_INSTANCE=1）。 */
+	/** `disabled` = 显式关掉了数据目录单实例锁（KEEL_ALLOW_MULTI_INSTANCE=1）。 */
 	lock: "held" | "disabled";
 }
 
@@ -939,7 +949,7 @@ export interface AgentEngineCapabilities {
 	ephemeralChat?: boolean;
 }
 
-export type EngineId = import("./engine-catalog.js").BuiltinEngineId;
+export type EngineId = import("./engine-catalog.js").NativeCliEngineId;
 
 export interface EngineStatus {
 	id: string;
@@ -955,6 +965,8 @@ export interface EngineStatus {
 export interface UiState {
 	nativeCli?: NativeCliConversation;
 	sharedConversation?: { owner: string; conversationId: string; readOnly?: boolean } | null;
+	/** The active conversation itself is view only (native subagent transcript). */
+	readOnly?: boolean;
 	clientId: string;
 	cwd: string;
 	sessionId: string;
@@ -1032,9 +1044,11 @@ export interface UiState {
 			percent: number | null;
 			estimated?: boolean;
 			softCap?: number | null;
+			contextWindowSource?: "discovered" | "override" | "unknown";
 			categories?: ContextCategoryUsage[];
 		};
 	};
+	modelDiscovery?: { status: "ok" | "stale" | "error" | "empty"; updatedAt?: number; error?: string };
 }
 
 export interface CommandDef {
@@ -1145,172 +1159,11 @@ export interface QueuedPromptItem {
 	createdAt?: number;
 }
 
-export type CanvasEngineId = "pi" | "dsh" | "codex" | "claude" | "durable";
-export type CanvasNodeRole =
-	| "architect"
-	| "coder"
-	| "reviewer"
-	| "tester"
-	| "devops"
-	| "custom"
-	| "trigger"
-	| "planner"
-	| "researcher"
-	| "writer"
-	| "analyst"
-	| "condition"
-	| "ai_judge"
-	| "loop"
-	| "human"
-	| "knowledge"
-	| "tool"
-	| "code"
-	| "api"
-	| "merge"
-	| "memory"
-	| "evaluator"
-	| "end"
-	| "subflow"
-	| "cron"
-	| "webhook"
-	| "transform"
-	| "pstack"
-	| "skill";
-export type CanvasNodeStatus =
-	"idle" | "queued" | "running" | "waiting_approval" | "done" | "error" | "paused" | "skipped" | "cancelled";
+export type CanvasEngineId = "pi" | "codex" | "claude" | "agy" | "durable";
 
-export interface CanvasArtifact {
-	runId: string;
-	attempt: number;
-	summary: string;
-	text?: string;
-	files?: string[];
-	patchPath?: string;
-	baseCommit?: string;
-	workspace?: {
-		repoRoot: string;
-		baseCommit: string;
-		patchPath: string;
-		outputTree: string;
-		layers: { id: string; patchPath: string; sha256: string }[];
-	};
-	cwd?: string;
-	createdAt: number;
-}
-
-export interface CanvasRun {
-	id: string;
-	graphRev: number;
-	startedAt: number;
-	finishedAt?: number;
-	scope: "all" | "node";
-	nodeId?: string;
-	error?: string;
-}
-export type CanvasEdgeType =
-	"handoff" | "review" | "parallel" | "condition_true" | "condition_false" | "loop_back" | "approve" | "reject";
-
-export type CanvasNodeLogKind =
-	"prompt" | "text" | "tool" | "error" | "steer" | "handoff" | "review" | "system" | "done";
-
-/** Localize server-owned Canvas messages at the viewing client; keep text as a legacy fallback. */
-export interface CanvasMessage {
-	key: string;
-	vars?: Record<string, string | number>;
-}
-
-export interface CanvasNodeLogEntry {
-	id: string;
-	ts: number;
-	kind: CanvasNodeLogKind;
-	text: string;
-	message?: CanvasMessage;
-	toolName?: string;
-}
-
-export interface CanvasNode {
-	id: string;
-	title: string;
-	role: CanvasNodeRole;
-	x: number;
-	y: number;
-	width?: number;
-	height?: number;
-	engine: CanvasEngineId;
-	model: string;
-	thinkingLevel?: string;
-	cwd: string;
-	useWorktree: boolean;
-	systemPromptOverride?: string;
-	instruction?: string;
-	/** 节点材料指针（工作区相对路径）；渲染给执行者的清单由 server/material.ts 单源生成 */
-	materials?: string[];
-	config?: Record<string, string | number | boolean | undefined>;
-	status: CanvasNodeStatus;
-	activeConvId?: string;
-	currentAction?: string;
-	currentActionMessage?: CanvasMessage;
-	lastOutputSummary?: string;
-	aiVerdict?: boolean;
-	error?: string;
-	errorMessage?: CanvasMessage;
-	runId?: string;
-	attempt?: number;
-	artifact?: CanvasArtifact;
-	actualEngine?: CanvasEngineId;
-	actualModel?: string;
-}
-
-export type CanvasPortKey = string;
-
-export interface CanvasEdge {
-	id: string;
-	sourceNodeId: string;
-	targetNodeId: string;
-	type: CanvasEdgeType;
-	sourcePort?: CanvasPortKey;
-	targetPort?: CanvasPortKey;
-	label?: string;
-	maxLoopRetries?: number;
-	currentLoopCount?: number;
-	lastHandoffSummary?: string;
-	runId?: string;
-	active?: boolean;
-}
-
-export interface CanvasGraph {
-	id: string;
-	name: string;
-	viewport: { x: number; y: number; zoom: number };
-	nodes: CanvasNode[];
-	edges: CanvasEdge[];
-	status: "idle" | "running" | "paused" | "completed" | "error" | "blocked" | "waiting_approval";
-	run?: CanvasRun;
-	executionMode?: "real" | "simulate";
-	createdAt: number;
-	updatedAt: number;
-	rev?: number;
-}
-
-export interface CanvasCustomCard {
-	id: string;
-	title: string;
-	role: CanvasNodeRole;
-	instruction?: string;
-	systemPrompt?: string;
-	model?: string;
-	engine?: CanvasEngineId;
-	config?: Record<string, string | number | boolean>;
-	updatedAt: number;
-}
-
-export interface CanvasGraphSummary {
-	id: string;
-	name: string;
-	nodeCount: number;
-	edgeCount: number;
-	updatedAt: number;
-}
+export type * from "./protocol-canvas.js";
+export type * from "./protocol-background.js";
+export { BG_TASK_NOTIFICATION_TYPE, JOB_TASK_PREFIX } from "./protocol-background.js";
 
 export interface SamplingOverrides {
 	profile?: "default" | "gemma4";
@@ -1336,6 +1189,12 @@ export type ClientMessage =
 	| { type: "canvas_card_delete"; id: string }
 	| { type: "canvas_get_log"; graphId: string; nodeId: string }
 	| { type: "canvas_clear_log"; graphId: string; nodeId: string }
+	| { type: "canvas_trigger_list"; requestId: string; graphId?: string }
+	| { type: "canvas_trigger_save"; requestId: string; trigger: CanvasTriggerDraft }
+	| { type: "canvas_trigger_toggle"; requestId: string; id: string; enabled: boolean }
+	| { type: "canvas_trigger_delete"; requestId: string; id: string }
+	| { type: "canvas_trigger_regenerate_token"; requestId: string; id: string }
+	| { type: "canvas_trigger_run"; requestId: string; id: string }
 	| { type: "set_locale"; locale: string }
 	| { type: "get_commands" }
 	| {
@@ -1437,6 +1296,11 @@ export type ClientMessage =
 	| { type: "abort_bash"; conversationId?: string }
 	| { type: "retry_last" }
 	| { type: "kill_background_server"; port?: number; taskId?: string }
+	/**
+	 * 清掉一条**已结束**的后台任务记录（面板上的「清除」）：不杀进程（早就没了），只是不再回看。
+	 * 运行中的行走 `kill_background_server` —— 两件事语义不同，别合并成一个消息。
+	 */
+	| { type: "forget_bg_job"; taskId: string }
 	| { type: "kill_background_servers" }
 	| { type: "list_bg_servers" }
 	| { type: "project_scripts"; cwd?: string }
@@ -1466,6 +1330,8 @@ export type ClientMessage =
 			ephemeral?: boolean;
 			requestId?: string;
 			independent?: boolean;
+			/** 指定新建对话使用的引擎；缺省沿用当前活动引擎。 */
+			engine?: EngineId;
 			/** 目标工作目录：服务端先切到该目录并核验，再建会话；切不过去就不建（`ok:false`）。 */
 			cwd?: string;
 			/** 私聊：把会话绑定到本机这个 Bot（普通对话 + Bot 身份；群聊仍走房间与 @ 路由）。 */
@@ -1523,8 +1389,8 @@ export type ClientMessage =
 	| { type: "get_tool_info"; name: string }
 	| { type: "get_tool_prompt"; name: string }
 	| { type: "list_sessions"; path?: string; limit?: number }
-	| { type: "switch_session"; path: string; sessionId?: string; independent?: boolean }
-	| { type: "switch_conversation"; id: string }
+	| { type: "switch_session"; path: string; sessionId?: string; independent?: boolean; engine?: EngineId }
+	| { type: "switch_conversation"; id: string; engine?: EngineId }
 	| { type: "take_over_conversation"; owner: string; id: string }
 	| { type: "peek_elsewhere_question"; owner: string; id: string }
 	| { type: "navigate_question"; id: string }
@@ -1539,14 +1405,14 @@ export type ClientMessage =
 	| { type: "file_copy"; src: string; destDir: string; move?: boolean }
 	| { type: "file_reveal"; path: string }
 	| { type: "file_open_default"; path: string }
-	| { type: "list_models" }
+	| { type: "list_models"; refresh?: boolean }
 	| { type: "set_model"; modelId: string }
 	| { type: "set_default_model"; modelId: string }
 	| { type: "clear_default_model" }
 	| { type: "set_thinking"; level: string }
-	| { type: "set_cwd"; path: string }
+	| { type: "set_cwd"; path: string; name?: string }
 	| { type: "complete_path"; path: string }
-	| { type: "make_dir"; path: string; setAsCwd?: boolean }
+	| { type: "make_dir"; path: string; setAsCwd?: boolean; name?: string }
 	| { type: "dialog_response"; id: number; value: string | boolean | null }
 	| { type: "tui_overlay_input"; id: number; data: string }
 	| { type: "tui_overlay_resize"; id: number; cols: number; rows: number }
@@ -1555,7 +1421,7 @@ export type ClientMessage =
 	| { type: "check_updates_all"; force?: true }
 	| { type: "check_plugin_updates" }
 	| { type: "restart_service" }
-	| { type: "switch_engine"; engine: EngineId }
+	| { type: "switch_engine"; engine: EngineId; handoff?: boolean }
 	| { type: "check_engines"; force?: boolean }
 	| { type: "update_engine"; engineId: string }
 	| { type: "uninstall_engine"; engineId: string }
@@ -1646,6 +1512,7 @@ export type ClientMessage =
 			promptOverrides?: Record<string, string>;
 			promptDisabled?: string[];
 			toolPromptOverrides?: Record<string, UiToolPromptOverride>;
+			toolBridge?: ToolBridgeSettingsPatch;
 			disabledSkills?: string[];
 			disabledExtensions?: string[];
 			disabledAgentTools?: string[];
@@ -1661,6 +1528,7 @@ export type ClientMessage =
 			readDirEnabled?: boolean;
 			bgAutoCleanupMin?: number;
 			toolLazyLoading?: boolean;
+			internalMcpEnabled?: boolean;
 			codemodeMode?: "on" | "only";
 			codemodeInlineBudget?: number;
 			questionnaireEnabled?: boolean;
@@ -1702,6 +1570,7 @@ export type ClientMessage =
 			quickAskThinking?: ThinkingLevel;
 			botDraftModel?: string | null;
 			botDraftThinking?: ThinkingLevel;
+			botDraftPrompt?: string;
 			quickAskSystemPrompt?: string;
 			quickAskExplainPrompt?: string;
 			quickAskTranslateEnabled?: boolean;
@@ -1810,18 +1679,12 @@ export type ClientMessage =
 			install?: boolean;
 			replace?: boolean;
 	  }
-	| { type: "dsh_patches_list" }
 	| { type: "dsh_preset_list" }
 	| { type: "dsh_preset_select"; preset: string }
 	| { type: "dsh_preset_default"; preset: string }
 	| { type: "dsh_permission_set"; preset: string }
 	| { type: "dsh_permission_default"; preset: string }
 	| { type: "claude_permission_mode"; mode: string }
-	| { type: "dsh_patches_rescan" }
-	| { type: "dsh_patch_install"; spec: string; id?: string }
-	| { type: "dsh_patch_toggle"; name: string; enabled: boolean }
-	| { type: "dsh_patch_delete"; name: string }
-	| { type: "dsh_market_fetch"; force?: boolean }
 	| {
 			type: "question_answer";
 			global?: boolean;
@@ -1933,6 +1796,7 @@ export type ClientMessage =
 			requestId?: string;
 	  }
 	| { type: "remove_project"; path: string }
+	| { type: "rename_project"; path: string; name: string }
 	| { type: "create_sandbox"; name?: string; sourcePath?: string; ephemeral?: boolean }
 	| { type: "reset_sandbox"; path?: string }
 	| { type: "persist_sandbox"; path?: string }
@@ -1943,7 +1807,8 @@ export type ClientMessage =
 	| { type: "refresh_worktrees" }
 	| { type: "switch_worktree"; path: string }
 	| { type: "remove_worktree"; path: string; force?: boolean }
-	| { type: "delete_session"; path: string }
+	| { type: "delete_session"; path: string; engine?: EngineId; force?: boolean }
+	| { type: "delete_project_sessions"; path: string }
 	| { type: "rename_session"; path: string; name: string }
 	| { type: "rename_conversation"; id: string; name: string }
 	| { type: "dismiss_conversation"; id: string; withFinishedSubagents?: boolean; force?: boolean; owner?: string }
@@ -1956,11 +1821,7 @@ export type ClientMessage =
 	| { type: "schedule_delete"; id: string }
 	| { type: "schedule_run"; id: string }
 	| { type: "schedule_toggle"; id: string; enabled: boolean }
-	| {
-			type: "get_compacted_messages";
-			compactionMessageId: string;
-			conversationId?: string;
-	  }
+	| { type: "get_compacted_messages"; compactionMessageId: string; conversationId?: string }
 	| {
 			type: "remote_ssh_probe";
 			reqId?: string;
@@ -2062,6 +1923,7 @@ export interface RemoteSshProfileSummary {
 }
 
 export interface SessionSummary {
+	engine?: EngineId;
 	nativeCli?: NativeCliConfig;
 	path: string;
 	sessionId?: string;
@@ -2073,6 +1935,7 @@ export interface SessionSummary {
 	modified: number;
 	source?: "web" | "tui";
 	pinned?: boolean;
+	unread?: boolean;
 	parentSessionPath?: string;
 }
 
@@ -2129,6 +1992,7 @@ export interface WorktreeInfo {
 export interface ProjectSummary {
 	path: string;
 	lastUsed: number;
+	name?: string;
 	sandbox?: SandboxInfo;
 }
 
@@ -2136,21 +2000,15 @@ export interface UiQuestionOption {
 	label: string;
 	description?: string;
 	preview?: string;
-	recommended?: boolean;
 }
 
 export interface UiQuestion {
 	id: string;
 	question: string;
-	detail?: string;
 	header?: string;
+	detail?: string;
 	options?: UiQuestionOption[];
 	multiSelect?: boolean;
-	dependsOn?: {
-		questionId: string;
-		value?: string | string[];
-	};
-	optionsMap?: Record<string, UiQuestionOption[]>;
 }
 
 export interface DeviceTaskInteractionBinding {
@@ -2290,24 +2148,6 @@ export interface PlanState {
 	sourceEntryId?: string;
 }
 
-export interface BgServer {
-	port?: number;
-	pid?: number;
-	taskId?: string;
-	plugin?: string;
-	since: number;
-	name?: string;
-	command?: string;
-	status?: string;
-	keep?: boolean;
-	/** 行来源：port（监听端口的进程）/ plugin（插件常驻任务）/ job（bash background 的后台任务） */
-	kind?: "port" | "plugin" | "job";
-	/** job 行：发起归属（对话 id），多对话并行时用来区分是谁起的 */
-	origin?: string;
-	/** job 行：日志文件路径（面板上可直接复制去 read） */
-	logPath?: string;
-}
-
 export interface SchedulerRunInfo {
 	target?: "conversation" | "canvas";
 	graphId?: string;
@@ -2427,6 +2267,12 @@ export interface ModelInfo {
 	reasoning: boolean;
 	vision: boolean;
 	enabled?: boolean;
+	input?: string[];
+	supportedThinkingLevels?: string[];
+	defaultThinkingLevel?: string;
+	contextWindow?: number;
+	contextWindowSource?: "discovered" | "override" | "unknown";
+	discoverySource?: "discovered" | "override" | "cache" | "builtin";
 }
 
 export interface GoalRoleRef {
@@ -2840,6 +2686,7 @@ export interface ProviderKeyInfo {
  *  PLUS the ACTIVE one once it has content (issue #140: the chat you are
  *  looking at must not be missing; a blank new chat stays out). cwd groups. */
 export interface ConversationSummary {
+	engine?: EngineId;
 	nativeCli?: NativeCliConversation;
 	independent?: boolean;
 	id: string;
@@ -2849,6 +2696,8 @@ export interface ConversationSummary {
 	isStreaming: boolean;
 	completionPending?: boolean;
 	isSubagent: boolean;
+	/** Native subagent sessions are view only: the client cannot prompt them. */
+	readOnly?: boolean;
 	agentPreset?: string;
 	presetLocked?: boolean;
 	/** 私聊会话绑定的 Bot（普通对话 + Bot 身份）；普通对话/群任务无此字段。 */
@@ -3144,6 +2993,38 @@ export interface UiToolPromptOverride {
 	promptGuidelines?: string[];
 }
 
+export interface UiBridgedToolInfo {
+	name: string;
+	label?: string;
+	description?: string;
+	source: "host" | "plugin" | "engine";
+	pluginId?: string;
+}
+
+export type ToolBridgeEngineId = Exclude<EngineId, "pi">;
+export type ToolBridgeTransport = "http-mcp" | "in-process" | "none";
+
+export interface UiToolBridgeConfig {
+	enabled: boolean;
+	disabledHostTools: string[];
+	disabledPluginTools: string[];
+}
+
+export interface UiToolBridgeState extends UiToolBridgeConfig {
+	engine: ToolBridgeEngineId;
+	tools: UiBridgedToolInfo[];
+	supported: boolean;
+	transport: ToolBridgeTransport;
+	blockedReason?: string;
+}
+
+export interface ToolBridgeSettingsPatch {
+	engine: ToolBridgeEngineId;
+	enabled?: boolean;
+	disabledHostTools?: string[];
+	disabledPluginTools?: string[];
+}
+
 export interface QuickAskAttachment {
 	id: string;
 	kind: "file" | "directory" | "conversation";
@@ -3185,6 +3066,7 @@ export interface UiSettingsState {
 	promptOverrides: Record<string, string>;
 	promptDisabled: string[];
 	toolPromptOverrides: Record<string, UiToolPromptOverride>;
+	toolBridge?: UiToolBridgeState;
 	disabledSkills: string[];
 	disabledExtensions: string[];
 	disabledAgentTools: string[];
@@ -3202,6 +3084,7 @@ export interface UiSettingsState {
 	readDirEnabled: boolean;
 	bgAutoCleanupMin: number;
 	toolLazyLoading: boolean;
+	internalMcpEnabled?: boolean;
 	codemodeMode: "on" | "only";
 	codemodeInlineBudget: number;
 	questionnaireEnabled: boolean;
@@ -3243,6 +3126,7 @@ export interface UiSettingsState {
 	quickAskThinking: ThinkingLevel;
 	botDraftModel: string | null;
 	botDraftThinking: ThinkingLevel;
+	botDraftPrompt: string;
 	quickAskSystemPrompt: string;
 	quickAskExplainPrompt: string;
 	quickAskTranslateModel: string | null;
@@ -3266,6 +3150,7 @@ export interface UiSettingsState {
 	visionBridgeDefaultPrompt: string;
 	scmCommitMsgDefaultPrompt: string;
 	planModeDefaultPrompt: string;
+	botDraftDefaultPrompt: string;
 	visionModels: UiVisionBridgeModel[];
 	skills: UiSkillInfo[];
 	reviewSkills: UiSkillInfo[];
@@ -3295,28 +3180,6 @@ export interface UiSettingsState {
 	mcpProjectConfigPath?: string;
 }
 
-export interface DshPatchFileInfo {
-	name: string;
-	path: string;
-	size: number;
-	mtimeMs: number;
-	disabled?: boolean;
-}
-
-export interface DshMarketPlugin {
-	name: string;
-	owner?: string;
-	url?: string;
-	category?: string;
-	description?: { en?: string; zh?: string };
-	npm?: string;
-	version?: string;
-	stars?: number;
-	downloads?: number;
-	capabilities?: string[];
-	install?: string;
-}
-
 export type UpdateItemKind = "webui" | "pi-core" | "package" | "git-extension" | "plugin" | "engine";
 
 export type ServerMessage =
@@ -3333,6 +3196,23 @@ export type ServerMessage =
 	| {
 			type: "canvas_cards_state";
 			cards: CanvasCustomCard[];
+	  }
+	| {
+			type: "canvas_trigger_result";
+			requestId: string;
+			ok: boolean;
+			triggers?: CanvasTriggerView[];
+			trigger?: CanvasTriggerView;
+			token?: string;
+			runId?: string;
+			queued?: boolean;
+			duplicate?: boolean;
+			error?: string;
+			messageI18n?: CanvasMessage;
+	  }
+	| {
+			type: "canvas_trigger_state";
+			triggers: CanvasTriggerView[];
 	  }
 	| {
 			type: "canvas_error";
@@ -3495,7 +3375,7 @@ export type ServerMessage =
 			exitCode: number | null;
 			ownerKind?: "client" | "conversation";
 	  }
-	| { type: "terminal_list"; conversationId?: string; terminals: TerminalInfo[] }
+	| { type: "terminal_list"; conversationId?: string; scope?: "client" | "conversation"; terminals: TerminalInfo[] }
 	| { type: "terminal_cli_paste_result"; requestId: string; terminalId: string; ok: boolean; error?: string }
 	| {
 			type: "native_cli_prompt_submitted";
@@ -3559,6 +3439,7 @@ export type ServerMessage =
 	  }
 	| { type: "file_changed"; path: string }
 	| { type: "file_upload_result"; uploadId: string; ok: boolean; error?: string }
+	| { type: "file_write_result"; path: string; ok: boolean; error?: string }
 	| {
 			type: "file_content";
 			path: string;
@@ -3870,14 +3751,6 @@ export type ServerMessage =
 			installed?: { id: string; ok: boolean; error?: string }[];
 	  }
 	| {
-			type: "dsh_market_data";
-			count: number;
-			updated?: string;
-			categories: Record<string, { en: string; zh: string }>;
-			plugins: DshMarketPlugin[];
-	  }
-	| { type: "dsh_patches"; patchDir: string; files: DshPatchFileInfo[] }
-	| {
 			type: "dsh_presets";
 			presets: UiAgentPreset[];
 			defaultPreset: string;
@@ -3946,7 +3819,14 @@ export type ServerMessage =
 			timeoutMs: number;
 	  }
 	| { type: "bg_servers"; servers: BgServer[] }
-	| { type: "project_scripts"; cwd: string; scripts: Record<string, string>; error?: string }
+	| {
+			type: "project_scripts";
+			cwd: string;
+			scripts: Record<string, string>;
+			packageManager?: "npm" | "pnpm" | "yarn" | "bun";
+			extraCommands?: Array<{ name: string; command: string; description?: string; source?: string }>;
+			error?: string;
+	  }
 	| { type: "scheduler_tasks"; tasks: SchedulerTaskView[] }
 	| {
 			type: "compacted_messages_result";
@@ -4009,6 +3889,8 @@ export type ServerMessage =
 			type: "remote_ssh_profiles_result";
 			reqId?: string;
 			profiles: RemoteSshProfileSummary[];
+			/** 本地 `~/.ssh` 自动检测到的可用私钥路径列表（按推荐优先级排序）。 */
+			localKeys?: string[];
 			/** 存储文件版本不认识 / 读不出时，列表是只读视图，这里说明原因。 */
 			error?: string;
 	  }
@@ -4087,7 +3969,6 @@ export interface DeviceBlockedTaskSnapshot {
 	botId: string;
 	reason: DeviceBlockedTaskReason;
 }
-
 export interface DeviceTaskSchedulerSnapshot {
 	settings: DeviceExecutionSettings;
 	activeCount: number;
@@ -4097,7 +3978,6 @@ export interface DeviceTaskSchedulerSnapshot {
 	waiting: DeviceWaitingTaskSnapshot[];
 	blocked: DeviceBlockedTaskSnapshot[];
 }
-
 export interface DeviceFileTransferProgress {
 	transferId: string;
 	roomId: string;
@@ -4113,7 +3993,6 @@ export interface DeviceFileTransferProgress {
 	percent: number;
 	error?: string;
 }
-
 export interface DeviceFileTransferPreviewItem {
 	path: string;
 	size: number;

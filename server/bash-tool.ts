@@ -9,7 +9,8 @@ import { pick, type ServerLang } from "./i18n.js";
 import { applyHeadTail } from "./terminals.js";
 import { BASH_DESCRIPTION, BASH_PARAMETERS, BASH_PROMPT_GUIDELINES, BASH_PROMPT_SNIPPET } from "./tool-prompts.js";
 import { resolveBackgroundTimeoutSec, withDefaultBashTimeout } from "./bash-timeout.js";
-import type { JobRegistry } from "./job-runner.js";
+import type { BackgroundJobsPort } from "./bg-tasks/index.js";
+import { bgJobRow } from "../packages/keel/src/bg-job-row.js";
 import {
 	getGlobalRemoteSshService,
 	isRemoteWorkspaceUri,
@@ -34,7 +35,7 @@ export function makeKillableBashTool(
 	cwd: string,
 	kills: Set<AbortController>,
 	lang: () => ServerLang = () => "en",
-	jobs?: JobRegistry,
+	jobs?: BackgroundJobsPort,
 	origin?: () => string | undefined,
 ): ToolDefinition {
 	// shellPath 必须透传：不传时 SDK 只认 %ProgramFiles%\Git 和 PATH，配置被静默吞掉。
@@ -136,6 +137,9 @@ export function makeKillableBashTool(
 						logPath: job.logPath,
 						timeoutSec,
 						tail: head.slice(0, 4000),
+						// 与 `bg_task` / `bg_servers` 同一种行：前端按**形状**认（不再按工具名），
+						// 所以 bash 的后台回执也能直接长成聊天里的任务卡片。
+						job: bgJobRow(job),
 					},
 				} as never;
 			}

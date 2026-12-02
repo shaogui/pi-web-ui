@@ -115,7 +115,7 @@ export interface ShellPathResult {
 	/** PATH 里实际新增了几个条目。 */
 	added: number;
 	ms: number;
-	/** 本次实际使用的硬超时（`PI_WEB_PATH_CAPTURE_TIMEOUT_MS` 归一后），排查「启动慢」时看它。 */
+	/** 本次实际使用的硬超时（`KEEL_PATH_CAPTURE_TIMEOUT_MS` 归一后），排查「启动慢」时看它。 */
 	timeoutMs: number;
 }
 
@@ -123,7 +123,7 @@ const CAPTURE_TIMEOUT_MIN_MS = 200;
 const CAPTURE_TIMEOUT_MAX_MS = 10_000;
 
 /**
- * `PI_WEB_PATH_CAPTURE_TIMEOUT_MS` 的归一：显式入参（测试）> 环境变量 > 默认 1500ms，
+ * `KEEL_PATH_CAPTURE_TIMEOUT_MS` 的归一：显式入参（测试）> 环境变量 > 默认 1500ms，
  * 一律夹到 200ms～10s（再低不可能完成一次 shell 启动，再高就是把启动卡住了）。
  * 非数字 / 非正数不是错误，静默回落默认值——启动路径上没必要为了一个错字拒绝服务。
  */
@@ -131,7 +131,7 @@ export function resolveCaptureTimeoutMs(env: NodeJS.ProcessEnv = process.env, ex
 	const clamp = (value: number) =>
 		Math.min(CAPTURE_TIMEOUT_MAX_MS, Math.max(CAPTURE_TIMEOUT_MIN_MS, Math.round(value)));
 	if (typeof explicit === "number" && Number.isFinite(explicit) && explicit > 0) return clamp(explicit);
-	const raw = (env.PI_WEB_PATH_CAPTURE_TIMEOUT_MS ?? "").trim();
+	const raw = (env.KEEL_PATH_CAPTURE_TIMEOUT_MS ?? "").trim();
 	if (!raw) return DEFAULT_CAPTURE_TIMEOUT_MS;
 	const parsed = Number(raw);
 	if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_CAPTURE_TIMEOUT_MS;
@@ -143,8 +143,8 @@ export function resolveCaptureTimeoutMs(env: NodeJS.ProcessEnv = process.env, ex
  * 坑：`-lc` 读不到 `.bashrc` 里的 `fnm env`）。抓到了就把 shell 的 PATH 合进进程环境 —— 从此
  * server 与用户的交互终端看到同一套 node，不再靠我们枚举版本管理器目录。
  *
- * 只在「确实缺 npm」时触发：正常机器零成本；`PI_WEB_PATH_CAPTURE=off` 直接关掉；
- * `PI_WEB_PATH_CAPTURE_TIMEOUT_MS` 调硬超时（profile 慢的机器能单独放宽，不必整层关）。
+ * 只在「确实缺 npm」时触发：正常机器零成本；`KEEL_PATH_CAPTURE=off` 直接关掉；
+ * `KEEL_PATH_CAPTURE_TIMEOUT_MS` 调硬超时（profile 慢的机器能单独放宽，不必整层关）。
  */
 export async function augmentNodePathFromShell(
 	options: NodePathOptions & { timeoutMs?: number } = {},
@@ -153,7 +153,7 @@ export async function augmentNodePathFromShell(
 	const platform = options.platform ?? process.platform;
 	const env = options.env ?? process.env;
 	const timeoutMs = resolveCaptureTimeoutMs(env, options.timeoutMs);
-	const switchValue = (env.PI_WEB_PATH_CAPTURE ?? "").trim().toLowerCase();
+	const switchValue = (env.KEEL_PATH_CAPTURE ?? "").trim().toLowerCase();
 	if (["off", "0", "false", "no"].includes(switchValue)) return { reason: "skipped", added: 0, ms: 0, timeoutMs };
 	if (binOnPath("npm", env, platform)) return { reason: "skipped", added: 0, ms: 0, timeoutMs };
 	const captured = await captureShellPath({ platform, env, timeoutMs });

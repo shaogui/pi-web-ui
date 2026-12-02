@@ -1,7 +1,7 @@
 /**
  * bash 工具的默认硬超时（秒）。
  * 模型漏传 `timeout` 时兜底：否则该次调用毫无时限，只能等会话级工具看门狗（默认 20 分钟）收尸，
- * 期间工具卡片一直转、用户看到的是"卡死"。默认值可用 `PI_WEB_BASH_TIMEOUT_SEC` 覆盖。
+ * 期间工具卡片一直转、用户看到的是"卡死"。默认值可用 `KEEL_BASH_TIMEOUT_SEC` 覆盖。
  */
 export const DEFAULT_BASH_TIMEOUT_SEC = 120;
 
@@ -12,7 +12,7 @@ export const DEFAULT_BASH_TIMEOUT_SEC = 120;
 export const MAX_BASH_TIMEOUT_SEC = 3600;
 
 export function defaultBashTimeoutSec(): number {
-	const raw = Number(process.env.PI_WEB_BASH_TIMEOUT_SEC);
+	const raw = Number(process.env.KEEL_BASH_TIMEOUT_SEC);
 	if (!Number.isFinite(raw) || raw <= 0) return DEFAULT_BASH_TIMEOUT_SEC;
 	return Math.min(Math.ceil(raw), MAX_BASH_TIMEOUT_SEC);
 }

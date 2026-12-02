@@ -232,10 +232,10 @@ function restore(value: unknown): State {
 /** JPush acceptance is not a device delivery receipt. No credentials are persisted or returned. */
 export function createMobilePushService(options: MobilePushOptions): MobilePushService {
 	const env = options.env ?? process.env;
-	const key = env.PI_WEB_JPUSH_APP_KEY?.trim();
-	const secret = env.PI_WEB_JPUSH_MASTER_SECRET?.trim();
+	const key = env.KEEL_JPUSH_APP_KEY?.trim();
+	const secret = env.KEEL_JPUSH_MASTER_SECRET?.trim();
 	const configured = Boolean(key && secret);
-	const apns = env.PI_WEB_JPUSH_APNS_PRODUCTION;
+	const apns = env.KEEL_JPUSH_APNS_PRODUCTION;
 	const apnsProduction = apns === "true" ? true : apns === "false" ? false : null;
 	const authorization = configured ? `Basic ${Buffer.from(`${key}:${secret}`).toString("base64")}` : "";
 	const fetchPush = options.fetch ?? globalThis.fetch;

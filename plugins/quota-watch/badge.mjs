@@ -21,7 +21,7 @@ const MODEL_RULES = [
 ];
 
 /** 徽标里的短名（底栏空间小）。 */
-const SHORT = { claude: "CL", codex: "CX", deepseek: "DS", opencode: "OC" };
+const SHORT = { claude: "CL", codex: "CX", deepseek: "DS", opencode: "OC", agy: "AG" };
 
 /** 中文/英文展示名。 */
 const LABEL = {
@@ -29,6 +29,16 @@ const LABEL = {
 	codex: { zh: "Codex", en: "Codex" },
 	deepseek: { zh: "DeepSeek", en: "DeepSeek" },
 	opencode: { zh: "OpenCode", en: "OpenCode" },
+	agy: { zh: "Antigravity", en: "Antigravity" },
+};
+
+/** 原生 CLI 引擎 → 额度来源：这类引擎自己就是执行者，花的是它自己的订阅，与模型名叫什么无关。 */
+const ENGINE_TO_PROVIDER = {
+	codex: "codex",
+	claude: "claude",
+	// 驱动自报的 id 是 `claude-code`，快照里的引擎 id 是 `claude`，两种写法都认
+	"claude-code": "claude",
+	agy: "agy",
 };
 
 /**
@@ -52,6 +62,25 @@ export function providerFromModel(model) {
 		if (rule.test.test(text)) return rule.id;
 	}
 	return "";
+}
+
+/**
+ * 结合「当前模型 + 当前引擎」识别额度来源。
+ *
+ * 引擎优先：`codex` / `claude` / `agy` 这类原生 CLI 自己就是执行者，花的是它自己的订阅 ——
+ * 例如 Antigravity 也会跑 `claude-sonnet-4-6`，那时该查的是 Antigravity 的额度，不是 Claude Code 的。
+ * 其余引擎（pi / dsh / durable）不是订阅方，按模型名认。
+ * @param {unknown} model
+ * @param {unknown} engine
+ * @returns {string}
+ */
+export function providerFromContext(model, engine) {
+	const eng = String(engine ?? "")
+		.trim()
+		.toLowerCase();
+	const byEngine = ENGINE_TO_PROVIDER[eng];
+	if (byEngine) return byEngine;
+	return providerFromModel(model);
 }
 
 /**
@@ -123,6 +152,12 @@ function describeProvider(provider, zh) {
 	// 底栏 tooltip 单串双语：调用方按界面语言传 zh，中文走中文文案、英文走英文文案。
 	if (provider?.status === "signed-out")
 		return { text: "—", detail: zh ? `${name}：未登录` : `${name}: signed out`, ok: false };
+	if (provider?.status === "unsupported")
+		return {
+			text: "N/A",
+			detail: zh ? `${name}：${provider?.hint || "暂不支持"}` : `${name}: ${provider?.hintEn || "unsupported"}`,
+			ok: false,
+		};
 	if (provider?.status === "error")
 		return {
 			text: "!",

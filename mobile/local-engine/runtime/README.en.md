@@ -31,12 +31,12 @@ On the same Linux machine:
 
 ```bash
 chroot out-rootfs env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root \
-  PI_WEB_HOST=127.0.0.1 PI_WEB_PORT=0 PI_WEB_DATA_DIR=/tmp/pwu-data PI_WEB_CWD=/tmp/pwu-ws \
+  KEEL_HOST=127.0.0.1 KEEL_PORT=0 KEEL_DATA_DIR=/tmp/pwu-data \
   node --import /usr/local/lib/node_modules/pi-web-ui/dist/server/resolve-global-sdk.js \
        /usr/local/lib/node_modules/pi-web-ui/dist/server/index.js
 ```
 
-Acceptance: `node-pty` loads, the home page is reachable, `PI_WEB_TOKEN` takes effect. Real-device verification of the proot form happens in phase B/C.
+Acceptance: `node-pty` loads, the home page is reachable, `KEEL_TOKEN` takes effect. Real-device verification of the proot form happens in phase B/C.
 
 ## Known limitations (MVP)
 

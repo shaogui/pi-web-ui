@@ -1,7 +1,7 @@
 /**
- * 测试进程卫生（单一实现，`run-smoke` 与手工清理脚本共用）。
+ * 测试进程卫生（单一实现，`tests/e2e-ui/run.mjs`、旧套件与手工清理脚本共用）。
  *
- * 为什么需要它：冒烟用例各自 `spawn(node, dist/server/index.js)` 再 `server.kill()`。这有三处漏：
+ * 为什么需要它：用例各自 `spawn(node, dist/server/index.js)` 再 `server.kill()`。这有三处漏：
  *
  * 1. **只杀直接子进程**：server 自己再 spawn 的子进程（PTY / hub / 插件子进程）留在进程表里；
  * 2. **runner 被中断**：Ctrl-C / 上一条命令超时被 kill / 终端关掉 —— 测试进程成孤儿，它的 server 继续占端口；
@@ -15,10 +15,12 @@ import { execFileSync } from "node:child_process";
 
 /** 残留判定：匹配的是**进程命令行**，不是端口。 */
 const TEST_PROCESS_PATTERNS = [
-	// 用例脚本本体
-	/[\\/]tests[\\/][\w.-]+-test\.mjs\b/,
-	// 冒烟 runner 本体
-	/[\\/]tests[\\/]run-smoke\.mjs\b/,
+	// 旧套件已移出仓库（`D:\\pi-web-ui-local\\tests-legacy\\`），手工跑它们的进程同样要能扫到
+	/[\\/]tests(?:-legacy)?[\\/][\w.-]+-test\.mjs\b/,
+	// 旧冒烟跑器本体
+	/[\\/]tests(?:-legacy)?[\\/]run-smoke\.mjs\b/,
+	// 现役 UI E2E：`tests/e2e-ui/NN-xxx.mjs` 每条旅程自己 spawn 服务与浏览器
+	/[\\/]tests[\\/]e2e-ui[\\/]\d{2}-[^\\/]+\.mjs\b/,
 ];
 
 /** 用例 spawn 的服务端：只认**仓库里**的产物（`node_modules/pi-web-ui/...` 是装好的正式服务，别杀）。 */

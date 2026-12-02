@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { DshClientSession } from "../../server/dsh/dsh-agent-service";
 import { UniversalSession } from "../../server/universal/universal-session";
 
 describe("引擎接口一致性门禁 (DispatchSession Interface Conformance)", () => {
@@ -31,13 +30,6 @@ describe("引擎接口一致性门禁 (DispatchSession Interface Conformance)", 
 		"flushSnapshot",
 		"pushSettings",
 	] as const;
-
-	it("DSH 引擎 (DshClientSession) 完整实现核心平台契约", () => {
-		const proto = DshClientSession.prototype as unknown as Record<string, unknown>;
-		for (const method of CORE_PLATFORM_METHODS) {
-			expect(typeof proto[method], `DshClientSession 必须实现 ${method}`).toBe("function");
-		}
-	});
 
 	it("Universal / Claude 引擎 (UniversalSession) 完整实现核心平台契约", () => {
 		const proto = UniversalSession.prototype as unknown as Record<string, unknown>;
@@ -74,27 +66,7 @@ describe("引擎接口一致性门禁 (DispatchSession Interface Conformance)", 
 		expect(typeof proto.rollbackSession, "UniversalSession 必须实现 rollbackSession").toBe("function");
 	});
 
-	it("DSH 与 Universal 引擎均提供定制的会话展示名解析回调 (resolveSessionDisplayName)", () => {
-		const dshProto = DshClientSession.prototype as any;
-		expect(typeof dshProto.resolveSessionDisplayName, "DSH 必须提供 resolveSessionDisplayName 回调").toBe("function");
-
-		const dshMockSession = {
-			defaultTitle: () => "新对话",
-		};
-		const dshName1 = dshProto.resolveSessionDisplayName.call(
-			dshMockSession,
-			"chat-1",
-			"Dockerfile 解析",
-			"@Dockerfile 这是啥",
-		);
-		expect(dshName1).toBe("Dockerfile 解析");
-
-		const dshName2 = dshProto.resolveSessionDisplayName.call(dshMockSession, "chat-2", undefined, "@Dockerfile 这是啥");
-		expect(dshName2).toBe("@Dockerfile 这是啥");
-
-		const dshName3 = dshProto.resolveSessionDisplayName.call(dshMockSession, "chat-3", undefined, undefined);
-		expect(dshName3).toBe("新对话");
-
+	it("Universal 引擎提供定制的会话展示名解析回调 (resolveSessionDisplayName)", () => {
 		const universalProto = UniversalSession.prototype as any;
 		expect(typeof universalProto.resolveSessionDisplayName, "Universal 必须提供 resolveSessionDisplayName 回调").toBe(
 			"function",
@@ -116,44 +88,6 @@ describe("引擎接口一致性门禁 (DispatchSession Interface Conformance)", 
 		expect(uniName2).toBe("首条长文本内容这是一段非常长的主题描述超过三十个字符的内容测…");
 	});
 
-	it("DSH 引擎重命名回调能同步内存标题、持久化至 stateStore 并触发刷新", async () => {
-		const dshProto = DshClientSession.prototype as any;
-		let savedCwd = "";
-		let savedKey = "";
-		let savedTitle = "";
-		const conv = {
-			id: "c-rename-1",
-			sessionId: "web-test-sid-1",
-			sessionFile: "C:/fake/path/session.jsonl",
-			title: "旧标题",
-		};
-		const mockSession = {
-			cwd: "E:/my-project",
-			convs: new Map([["c-rename-1", conv]]),
-			stateStore: {
-				saveSessionTitle: vi.fn((cwd, key, title) => {
-					savedCwd = cwd;
-					savedKey = key;
-					savedTitle = title;
-				}),
-				getSessionTitle: vi.fn((cwd, key) => (key === savedKey ? savedTitle : undefined)),
-			},
-			emitConversations: vi.fn(),
-			flushSnapshot: vi.fn(),
-			pushSessions: vi.fn(async () => {}),
-		};
-
-		await dshProto.renameConversation.call(mockSession, "c-rename-1", "新的项目分析标题");
-
-		expect(conv.title).toBe("新的项目分析标题");
-		expect(mockSession.stateStore.saveSessionTitle).toHaveBeenCalled();
-		expect(savedTitle).toBe("新的项目分析标题");
-		expect(savedCwd).toBe("E:/my-project");
-		expect(mockSession.emitConversations).toHaveBeenCalled();
-		expect(mockSession.flushSnapshot).toHaveBeenCalled();
-		expect(mockSession.pushSessions).toHaveBeenCalled();
-	});
-
 	it("Universal 引擎接入 MarkerService 并支持模型 [[conv:rename:...]] 内联重命名生效", async () => {
 		const uniProto = UniversalSession.prototype as any;
 		let savedStoreTitle = "";
@@ -168,6 +102,11 @@ describe("引擎接口一致性门禁 (DispatchSession Interface Conformance)", 
 			cwd: "E:/test-cwd",
 			activeConvId: "uconv-test-1",
 			conversations: new Map([["uconv-test-1", conv]]),
+			resolveConversationAcrossProjects: (id: string) => ({
+				conv: id === "uconv-test-1" ? conv : undefined,
+				cwd: "E:/test-cwd",
+			}),
+			emitConversations: vi.fn(),
 			store: {
 				saveConversation: vi.fn((_cwd, c) => {
 					savedStoreTitle = c.title;

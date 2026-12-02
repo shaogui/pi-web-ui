@@ -25,6 +25,7 @@ export interface PromptEntrySessions {
  */
 export interface PromptEntryDeps {
 	clientId: string;
+	currentCwd?: () => string;
 	registry: ConversationRegistry<Conversation>;
 	/** 连接已经被换掉 / 卸掉：之后一律不再出帧、不再喂轮。 */
 	isDisposed(): boolean;
@@ -66,7 +67,7 @@ export interface PromptEntry {
 	 * `new_chat`：空白对话复用，否则真建一条；两边都出帧。返回收尾后的活动对话。
 	 * `allowReuse: false` = 临时对话（老实现 `ephemeral` 分支**不**复用空白对话：它要的是一条新记录）。
 	 */
-	startNewChat(botId?: string, allowReuse?: boolean, botName?: string): Conversation;
+	startNewChat(botId?: string, allowReuse?: boolean, botName?: string, ephemeral?: boolean): Conversation;
 	publishNewChat(forceFull?: boolean): void;
 	/** 附件 asides（`prompt` 与编辑重问共用）：`conv` 缺省 = 当前对话。 */
 	deliverAttachments(attachments?: readonly PromptAttachment[], conv?: Conversation): Promise<void>;
@@ -100,16 +101,16 @@ export function createPromptEntry(deps: PromptEntryDeps): PromptEntry {
 		deps.publisher.flush({ forceFull });
 	};
 
-	const startNewChat = (botId?: string, allowReuse = true, botName?: string): Conversation => {
+	const startNewChat = (botId?: string, allowReuse = true, botName?: string, ephemeral = !allowReuse): Conversation => {
 		const active = deps.registry.activeConv();
 		if (allowReuse && !botId && active && active.meta.kind === "user" && isBlank(active)) {
 			publishNewChat(true);
 			return active;
 		}
-		// 临时对话（`allowReuse: false`）：会话开在内存里，不写 `.jsonl`（`persist_conversation` 才转正）。
+		// 临时对话（`ephemeral: true`）：会话开在内存里，不写 `.jsonl`（`persist_conversation` 才转正）。
 		const conv = deps.createConversation({
 			...(botId ? { kind: "bot" as const, botId, ...(botName ? { botName, title: botName } : {}) } : {}),
-			...(allowReuse ? {} : { ephemeral: true }),
+			...(ephemeral ? { ephemeral: true } : {}),
 		});
 		return conv;
 	};
@@ -141,6 +142,10 @@ export function createPromptEntry(deps: PromptEntryDeps): PromptEntry {
 
 	// 两个入口互引（`/new <提示>` 的首条提示要再走一遍斜杠解析）：用函数声明把顺序交给提升。
 	async function submit(text: string, attachments?: PromptAttachment[], queue?: boolean): Promise<void> {
+		if (deps.currentCwd && !deps.currentCwd()) {
+			notice("error", "请先打开一个项目再开始对话。", "Please open a project before starting a conversation.");
+			return;
+		}
 		const active = deps.registry.activeConv();
 		if (active?.meta.readOnly) {
 			notice(
@@ -154,6 +159,14 @@ export function createPromptEntry(deps: PromptEntryDeps): PromptEntry {
 		if (deps.dispatchDelegate && (await deps.dispatchDelegate(text))) return;
 		// 附件先落进会话（老实现同序：asides → `sendCustomMessage(nextTurn)` → 喂轮）。
 		await deliverAttachments(attachments);
+		if (active && deps.registry.activeConv()?.id !== active.id) {
+			notice(
+				"warning",
+				"处理附件期间已切换对话，已取消本次发送",
+				"Conversation changed while preparing attachments; message send cancelled",
+			);
+			return;
+		}
 		// 老 `promptedSinceActive = true`：在这一条对话里真的喂过轮 = 用户用过它，
 		// 换对话时据此保留（否则��过的对话一切走就被退役）。
 		if (active) deps.markPrompted?.(active.id);
